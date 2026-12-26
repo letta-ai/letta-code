@@ -1,6 +1,11 @@
 import { readdir, stat } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import picomatch from "picomatch";
+import {
+  assertPathAllowed,
+  filePolicyRules,
+  isPathBlocked,
+} from "@/permissions/org-file-policy";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
 import LSSchema from "@/tools/schemas/LS.json";
 import { LIMITS } from "./truncation.js";
@@ -26,14 +31,15 @@ export async function ls(
     "LS",
   );
   const { path: inputPath, ignore = [] } = args;
-  const userCwd = getCurrentWorkingDirectory();
-  const dirPath = isAbsolute(inputPath)
-    ? inputPath
-    : resolve(userCwd, inputPath);
+  const dirPath = resolve(getCurrentWorkingDirectory(), inputPath);
   try {
+    assertPathAllowed(dirPath);
     const items = await readdir(dirPath);
+    const rules = filePolicyRules();
     const filteredItems = items.filter(
-      (item) => !ignore.some((pattern) => picomatch.isMatch(item, pattern)),
+      (item) =>
+        !ignore.some((pattern) => picomatch.isMatch(item, pattern)) &&
+        (!rules.length || !isPathBlocked(join(dirPath, item), rules)),
     );
     const fileInfos: FileInfo[] = await Promise.all(
       filteredItems.map(async (item) => {
@@ -83,19 +89,17 @@ function formatTree(
   truncated: boolean,
   totalEntries: number,
 ): string {
-  if (items.length === 0) return `${basePath}/ (empty directory)`;
-  const lines: string[] = [];
-  const pathParts = basePath.split("/");
-  const lastPart = pathParts[pathParts.length - 1] || "/";
-  const parentPath = pathParts.slice(0, -1).join("/") || "/";
-  lines.push(`- ${parentPath}/`);
-  lines.push(`  - ${lastPart}/`);
-  items.forEach((item) => {
-    const prefix = "    ";
+  if (items.length === 0) return `${join(basePath, sep)} (empty directory)`;
+  const parent = dirname(basePath);
+  const isRoot = parent === basePath;
+  const lines = [`- ${join(parent, sep)}`];
+  if (!isRoot) lines.push(`  - ${basename(basePath)}${sep}`);
+  const prefix = isRoot ? "  " : "    ";
+  for (const item of items) {
     lines.push(
-      `${prefix}- ${item.name}${item.type === "directory" ? "/" : ""}`,
+      `${prefix}- ${item.name}${item.type === "directory" ? sep : ""}`,
     );
-  });
+  }
 
   if (truncated) {
     lines.push("");

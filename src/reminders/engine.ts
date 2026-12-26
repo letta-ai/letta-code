@@ -11,6 +11,8 @@ import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
 import { experimentManager } from "@/experiments/manager";
 import { getMcpScopeAgentId, type ParentAgentLookup } from "@/mcp-scope";
 import { permissionMode } from "@/permissions/mode";
+import { workspaceTrustPreview } from "@/permissions/workspace-trust";
+import { getCurrentWorkingDirectory } from "@/runtime-context";
 import { settingsManager } from "@/settings-manager";
 import { discoverBrowserBridgeConfig } from "@/tools/impl/browser-bridge-config";
 import { debugLog } from "@/utils/debug";
@@ -68,19 +70,23 @@ async function buildAgentInfoReminder(
     const scopeAgentId = await getMcpScopeAgentId(context.agent.id);
     if (scopeAgentId !== context.agent.id) parentAgentId = scopeAgentId;
   } catch {}
-  const reminder = buildAgentInfo({
-    parentAgentId,
-    agentInfo: {
-      id: context.agent.id,
-      name: context.agent.name,
-      description: context.agent.description,
-      lastRunAt: context.agent.lastRunAt,
-    },
-    conversationId: context.agent.conversationId,
-  });
+  const buildReminder = (lastRunAt: string | null | undefined) =>
+    buildAgentInfo({
+      parentAgentId,
+      agentInfo: {
+        id: context.agent.id,
+        name: context.agent.name,
+        description: context.agent.description,
+        lastRunAt,
+      },
+      conversationId: context.agent.conversationId,
+    });
+  const key = buildReminder(null);
+  const unchanged = context.state.lastSentAgentInfoKey === key;
 
   context.state.hasSentAgentInfo = true;
-  return reminder || null;
+  context.state.lastSentAgentInfoKey = key;
+  return unchanged ? null : buildReminder(context.agent.lastRunAt) || null;
 }
 
 export async function listAvailableSecretNames(
@@ -98,11 +104,19 @@ export async function listAvailableSecretNames(
       lookupParent,
     );
     if (scopeAgentId !== agentId) {
-      await ensureSecretsLoaded(scopeAgentId);
+      await ensureSecretsLoaded(scopeAgentId, { backgroundIfCached: true });
       for (const name of listSecretNames(scopeAgentId)) names.add(name);
     }
   } catch {}
   return [...names].sort();
+}
+
+async function hasLoadedAvailableSecrets(agentId: string): Promise<boolean> {
+  const { hasLoadedSecrets } = await import("@/utils/secrets-store");
+  return (
+    hasLoadedSecrets(agentId) &&
+    hasLoadedSecrets(await getMcpScopeAgentId(agentId))
+  );
 }
 
 async function buildSecretsInfoReminder(
@@ -117,6 +131,10 @@ async function buildSecretsInfoReminder(
       context.state.lastSentSecretNamesKey !== namesKey;
 
     if (context.state.hasSentSecretsInfo && !isRefresh && !namesChanged) {
+      return null;
+    }
+
+    if (namesChanged && !(await hasLoadedAvailableSecrets(context.agent.id))) {
       return null;
     }
 
@@ -140,7 +158,7 @@ async function buildSecretsInfoReminder(
       process.platform === "win32"
         ? "`$env:API_KEY = $API_KEY; python script.py`\n`$env:API_KEY = $API_KEY; bun run script.ts`"
         : '`API_KEY="$API_KEY" python3 script.py`\n`API_KEY="$API_KEY" bun run script.ts`';
-    return `${SYSTEM_REMINDER_OPEN}\n${intro}\n${list}\n\nWhen a shell command contains \`$NAME\`, the harness loads the matching secret into the child shell's environment; it does not rewrite the command text. The shell expands \`$NAME\` at execution time. If a program needs a secret but the command would not otherwise reference it, include it on the launch line so the harness can detect it:\n\n${launchExamples}\n\nInside the program, read it normally with \`os.environ["API_KEY"]\` or \`process.env.API_KEY\`.\n\nYou cannot read secret values. Tool output shows \`NAME=<REDACTED>\` when a value was injected and then scrubbed from model-visible output. An empty direct \`$NAME\` expansion means that secret was not available to that invocation; do not describe it as command-string replacement.\n\nA secret's value is redacted wherever it appears in context, so store only credentials as secrets. Put usernames, emails, URLs and other non-sensitive values in variables (\`letta variable set\`), which you can read and which are never redacted.\n${SYSTEM_REMINDER_CLOSE}`;
+    return `${SYSTEM_REMINDER_OPEN}\n${intro}\n${list}\n\nWhen a shell command contains \`$NAME\`, the harness loads the matching secret into the child shell's environment; it does not rewrite the command text. The shell expands \`$NAME\` at execution time. If a program needs a secret but the command would not otherwise reference it, include it on the launch line so the harness can detect it:\n\n${launchExamples}\n\nInside the program, read it normally with \`os.environ["API_KEY"]\` or \`process.env.API_KEY\`.\n\nYou cannot read secret values. Do not dump environment variables or process command lines (\`env\`, \`printenv\`, \`ps\` args); instead, check whether a named variable is set without printing values. Tool output shows \`NAME=<REDACTED>\` when a value was injected and then scrubbed from model-visible output. An empty direct \`$NAME\` expansion means that secret was not available to that invocation; do not describe it as command-string replacement.\n\nA secret's value is redacted wherever it appears in context, so store only credentials as secrets. Put usernames, emails, URLs and other non-sensitive values in variables (\`letta variable set\`), which you can read and which are never redacted.\n${SYSTEM_REMINDER_CLOSE}`;
   } catch (error) {
     debugLog(
       "secrets",
@@ -307,6 +325,17 @@ async function buildMcpServersInfoReminder(
   context: SharedReminderContext,
 ): Promise<string | null> {
   return buildMcpServersInfoReminderText(context);
+}
+
+async function buildWorkspaceTrustReminder(
+  context: SharedReminderContext,
+): Promise<string | null> {
+  const directory = context.workingDirectory ?? getCurrentWorkingDirectory();
+  if (context.state.workspaceTrustDirectory === directory) return null;
+  context.state.workspaceTrustDirectory = directory;
+  const preview = await workspaceTrustPreview(directory);
+  if (preview.status !== "ready") return null;
+  return `${SYSTEM_REMINDER_OPEN}Project hooks or permissions in .letta/settings.json or .letta/settings.local.json were skipped because this workspace is untrusted. Call TrustWorkspace to request human approval, or the user can run \`letta trust\`.${SYSTEM_REMINDER_CLOSE}`;
 }
 
 async function buildSessionContextReminder(
@@ -531,6 +560,7 @@ export const sharedReminderProviders: Record<
   "variables-info": buildVariablesInfoReminder,
   "mcp-servers-info": buildMcpServersInfoReminder,
   "session-context": buildSessionContextReminder,
+  "workspace-trust": buildWorkspaceTrustReminder,
   "permission-mode": buildPermissionModeReminder,
   "command-io": buildCommandIoReminder,
   "toolset-change": buildToolsetChangeReminder,

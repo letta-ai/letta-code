@@ -1,13 +1,15 @@
 import { createHash } from "node:crypto";
 import { type FSWatcher, readFileSync, watch } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
+import { allowedProjectSettingsPath } from "@/permissions/org-file-policy";
+import { settingsManager } from "@/settings-manager";
 import { getErrorMessage } from "@/utils/error";
 import { exists, readFile, writeFile } from "@/utils/fs.js";
 import {
+  canonicalize,
   hasGlobalConfigDirOverride,
   isHomeWorkingDirectory,
-  isProjectSettingsPathGlobal,
   resolveGlobalSettingsPath,
 } from "@/utils/settings-path";
 import { isRecord } from "@/utils/type-guards";
@@ -47,7 +49,7 @@ export function getUserSettingsPaths(options: UserSettingsPathsOptions = {}): {
   canonical: string;
   legacy?: string;
 } {
-  const homeDir = options.homeDir || homedir();
+  const homeDir = options.homeDir || process.env.HOME || homedir();
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: homeDir };
   if (options.configDir !== undefined) {
     env.LETTA_CONFIG_DIR = options.configDir;
@@ -71,13 +73,11 @@ function getPermissionSourcePaths(workingDirectory: string): string[] {
   const sources = [legacyUserSettingsPath, userSettingsPath].filter(
     (path): path is string => Boolean(path),
   );
-  if (!isProjectSettingsPathGlobal(workingDirectory))
-    sources.push(join(workingDirectory, ".letta", "settings.json"));
-  if (
-    !hasGlobalConfigDirOverride() ||
-    !isHomeWorkingDirectory(workingDirectory)
-  )
-    sources.push(join(workingDirectory, ".letta", "settings.local.json"));
+  if (!settingsManager.isWorkspaceTrusted(workingDirectory)) return sources;
+  for (const scope of ["project", "local"] as const) {
+    const path = allowedProjectSettingsPath(workingDirectory, scope);
+    if (path) sources.push(path);
+  }
   return sources;
 }
 
@@ -92,7 +92,7 @@ function readSettings(path: string): string | undefined {
   }
 }
 
-function parseSettings(content: string, path: string): SettingsFile {
+export function parseSettings(content: string, path: string): SettingsFile {
   try {
     let settings: unknown;
     try {
@@ -245,8 +245,8 @@ export function resetPermissionLoaderCacheForTests(): void {
 export async function loadPermissions(
   workingDirectory: string = process.cwd(),
 ): Promise<PermissionRules> {
-  const normalizedWorkingDirectory = resolve(workingDirectory);
-  const sources = getPermissionSourcePaths(normalizedWorkingDirectory);
+  const normalizedWorkingDirectory = canonicalize(workingDirectory);
+  const sources = getPermissionSourcePaths(workingDirectory);
   const settingsFiles = new Map<string, string>();
   const signatures = new Map<string, string>();
   for (const source of sources) {
@@ -351,28 +351,21 @@ export async function savePermissionRule(
     );
   }
 
-  const normalizedWorkingDirectory = resolve(workingDirectory);
+  const normalizedWorkingDirectory = canonicalize(workingDirectory);
 
-  let settingsPath: string;
-  switch (scope) {
-    case "user":
-      settingsPath = getUserSettingsPaths().canonical;
-      break;
-    case "project":
-      settingsPath = join(
-        normalizedWorkingDirectory,
-        ".letta",
-        "settings.json",
-      );
-      break;
-    case "local":
-      settingsPath = join(
-        normalizedWorkingDirectory,
-        ".letta",
-        "settings.local.json",
-      );
-      break;
+  if (
+    scope !== "user" &&
+    !settingsManager.isWorkspaceTrusted(normalizedWorkingDirectory)
+  ) {
+    throw new Error("Run `letta trust` before saving project permissions.");
   }
+
+  const settingsPath =
+    scope === "user"
+      ? getUserSettingsPaths().canonical
+      : allowedProjectSettingsPath(normalizedWorkingDirectory, scope);
+  if (!settingsPath)
+    throw new Error("Cannot save permissions outside the workspace.");
 
   const content = readSettings(settingsPath);
   const settings =

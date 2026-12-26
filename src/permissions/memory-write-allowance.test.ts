@@ -96,3 +96,78 @@ test("strict mode does not auto-allow memory checkout edits", () => {
   );
   expect(result.decision).toBe("ask");
 });
+
+test("acceptEdits prompts for Letta files and patch destinations while allowing ordinary and own-memory edits", () => {
+  const dir = mkdtempSync(join(tmpdir(), "letta-writes-"));
+  const cwd = join(dir, "project");
+  const config = join(dir, "config");
+  const mods = join(dir, "mods");
+  const extensions = join(dir, "extensions");
+  const env = {
+    LETTA_CONFIG_DIR: config,
+    LETTA_HOME: join(dir, "state"),
+    LETTA_MODS_DIR: mods,
+    LETTA_EXTENSIONS_DIR: extensions,
+  };
+  const previous = Object.entries(env).map(
+    ([key]) => [key, process.env[key]] as const,
+  );
+  Object.assign(process.env, env);
+  const check = (tool: string, args: Record<string, unknown>) =>
+    checkPermission(tool, args, {}, cwd, { mode: "acceptEdits" }, "agent-self")
+      .decision;
+  try {
+    mkdirSync(cwd);
+    mkdirSync(config);
+    symlinkSync(
+      config,
+      join(cwd, "link"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    for (const file_path of [
+      join(config, "remote-settings.json"),
+      join(config, "mods", "index.ts"),
+      join(mods, "index.ts"),
+      join(extensions, "index.ts"),
+      "link/new/settings.json",
+      ".letta/agents/worker.md",
+    ]) {
+      expect(check("Write", { file_path })).toBe("ask");
+    }
+    expect(check("NotebookEdit", { notebook_path: ".letta/data.ipynb" })).toBe(
+      "ask",
+    );
+    expect(
+      check("ApplyPatch", {
+        input:
+          "*** Begin Patch\n*** Update File: a.ts\n*** Move to: .letta/mods/a.ts\n*** End Patch",
+      }),
+    ).toBe("ask");
+    expect(check("Edit", { file_path: ".letta-other/file" })).toBe("allow");
+    expect(
+      check("Edit", {
+        file_path: join(
+          getScopedMemoryFilesystemRoot("agent-self"),
+          "notes.md",
+        ),
+      }),
+    ).toBe("allow");
+    expect(
+      checkPermission("Write", { file_path: ".letta/settings.json" }, {}, cwd, {
+        mode: "unrestricted",
+      }).decision,
+    ).toBe("allow");
+    delete process.env.LETTA_CONFIG_DIR;
+    expect(
+      check("Write", {
+        file_path: join(env.LETTA_HOME, "remote-settings.json"),
+      }),
+    ).toBe("ask");
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

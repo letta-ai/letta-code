@@ -69,8 +69,10 @@ describe("client tool foreground budget", () => {
     expect((notifications[0] as { text: string }).text).toContain("stopped");
   });
 
-  test("TaskStop aborts a local call, retains output, and suppresses its notification", async () => {
+  test("a background call survives turn abort until TaskStop stops it", async () => {
     const notifications: unknown[] = [];
+    const turn = new AbortController();
+    let backgroundFile: string | undefined;
     let signal!: AbortSignal;
     let progress!: (chunk: string, stream: "stdout" | "stderr") => void;
     const receipt = await autoBackgroundClientTool(
@@ -86,11 +88,18 @@ describe("client tool foreground budget", () => {
       },
       {
         yieldMs: 1,
+        signal: turn.signal,
+        onBackground: (file) => {
+          backgroundFile = file;
+        },
         runtimeScope: scope,
         enqueue: (message) => notifications.push(message),
       },
     );
     const [id, entry] = backgroundEntry(receipt);
+    turn.abort();
+    expect(signal.aborted).toBe(false);
+    expect(backgroundFile).toBe(entry.outputFile);
     progress("searching\n", "stdout");
     expect(readFileSync(entry.outputFile as string, "utf8")).toContain(
       "searching",

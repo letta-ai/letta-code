@@ -1,5 +1,9 @@
 import { posix } from "node:path";
-import { getOrderedSandboxPathRules, type SandboxSpec } from "./spec";
+import {
+  getOrderedSandboxPathRules,
+  pathExpression,
+  type SandboxSpec,
+} from "./spec";
 
 export const SANDBOX_EXEC_PATH = "/usr/bin/sandbox-exec";
 
@@ -102,6 +106,36 @@ export function buildSeatbeltProfile(spec: SandboxSpec): {
     defines.push({ name, value });
     lines.push(
       `(deny process-exec* file-read* file-write* file-link file-clone (literal (param "${name}")))`,
+    );
+  }
+
+  const denyFiles = "deny file-read* file-write* file-link file-clone";
+  const ancestors = new Set<string>();
+  for (const pattern of [
+    ...(spec.blockedPaths ?? []),
+    ...(spec.blockedPathGlobs ?? []),
+  ]) {
+    const absolute = posix.isAbsolute(pattern);
+    const regex = pathExpression(pattern, { absolute, ignoreCase: true });
+    lines.push(`(${denyFiles} (regex #"${regex.replaceAll('"', '\\"')}"))`);
+    const wildcard = pattern.search(/[?*]/);
+    const prefix = wildcard < 0 ? pattern : pattern.slice(0, wildcard + 1);
+    for (
+      let dir = posix.dirname(prefix);
+      dir !== "/" && dir !== ".";
+      dir = posix.dirname(dir)
+    ) {
+      ancestors.add(dir);
+    }
+  }
+  for (const dir of ancestors) {
+    const regex = pathExpression(dir, {
+      absolute: posix.isAbsolute(dir),
+      ignoreCase: true,
+      exact: true,
+    });
+    lines.push(
+      `(deny file-write-unlink (regex #"${regex.replaceAll('"', '\\"')}"))`,
     );
   }
 

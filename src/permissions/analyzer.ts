@@ -1,12 +1,12 @@
 import { homedir } from "node:os";
 import { dirname, relative, resolve, win32 } from "node:path";
+import { settingsManager } from "@/settings-manager";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import {
   canonicalToolName,
   isFileToolName,
   toolNameForPermissionCheck,
 } from "./canonical";
-import { shellPermissionCommand } from "./exec-shell-permissions";
 import {
   isReadOnlyShellCommand,
   SAFE_GH_COMMANDS,
@@ -24,6 +24,7 @@ import {
 const SAFE_GIT_COMMANDS: readonly string[] = SAFE_GIT_SUBCOMMAND_LIST;
 
 export interface ApprovalContext {
+  workspaceTrust?: string;
   recommendedRule: string;
 
   ruleDescription: string;
@@ -108,6 +109,31 @@ export function analyzeApprovalContext(
   toolArgs: ToolArgs,
   workingDirectory: string,
 ): ApprovalContext {
+  if (toolName === "TrustWorkspace") {
+    return {
+      recommendedRule: "",
+      ruleDescription: "Trust this workspace",
+      approveAlwaysText: "",
+      defaultScope: "user",
+      allowPersistence: false,
+      safetyLevel: "dangerous",
+    };
+  }
+  const context = suggestApproval(toolName, toolArgs, workingDirectory);
+  if (
+    context.defaultScope === "project" &&
+    !settingsManager.isWorkspaceTrusted(workingDirectory)
+  ) {
+    return { ...context, allowPersistence: false };
+  }
+  return context;
+}
+
+function suggestApproval(
+  toolName: string,
+  toolArgs: ToolArgs,
+  workingDirectory: string,
+): ApprovalContext {
   const canonicalTool = canonicalToolName(
     toolNameForPermissionCheck(toolName, toolArgs),
   );
@@ -132,23 +158,20 @@ export function analyzeApprovalContext(
         return {
           recommendedRule: "Bash(write_stdin)",
           ruleDescription: "terminal input",
-          approveAlwaysText: "Yes, allow terminal input during this session",
+          approveAlwaysText: "",
           defaultScope: "session",
-          allowPersistence: true,
+          allowPersistence: false,
           safetyLevel: "moderate",
         };
       }
       return analyzeBashApproval(
-        shellPermissionCommand(
-          typeof toolArgs.cmd === "string"
-            ? toolArgs.cmd
-            : typeof toolArgs.command === "string"
-              ? toolArgs.command
-              : Array.isArray(toolArgs.command)
-                ? toolArgs.command.join(" ")
-                : "",
-          toolArgs,
-        ),
+        typeof toolArgs.cmd === "string"
+          ? toolArgs.cmd
+          : typeof toolArgs.command === "string"
+            ? toolArgs.command
+            : Array.isArray(toolArgs.command)
+              ? toolArgs.command.join(" ")
+              : "",
         workingDirectory,
       );
 

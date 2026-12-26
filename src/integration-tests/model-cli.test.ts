@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import Letta from "@letta-ai/letta-client";
+import { createCloudFixture } from "@/test-utils/cloud-fixture-retry";
 
 const API_REQUEST_TIMEOUT_MS = 15_000;
 const INFERENCE_TIMEOUT_MS = 60_000;
@@ -16,20 +17,24 @@ async function verifyCloudModelCli(verifyInference: boolean) {
   });
   const home = await mkdtemp(join(tmpdir(), "letta-cloud-set-model-"));
   const model = "openai/gpt-5.6-luna";
-  const agent = await client.agents.create({
-    name: "CLI set-model integration",
-    agent_type: "letta_v1_agent",
-    model: "anthropic/claude-sonnet-4-6",
-    system: "Reply concisely. Do not call tools.",
-    include_base_tools: false,
-    include_base_tool_rules: false,
-    initial_message_sequence: [],
-  });
+  const agent = await createCloudFixture(() =>
+    client.agents.create({
+      name: "CLI set-model integration",
+      agent_type: "letta_v1_agent",
+      model: "anthropic/claude-sonnet-4-6",
+      system: "Reply concisely. Do not call tools.",
+      include_base_tools: false,
+      include_base_tool_rules: false,
+      initial_message_sequence: [],
+    }),
+  );
   let conversationId: string | undefined;
   try {
-    const conversation = await client.conversations.create({
-      agent_id: agent.id,
-    });
+    const conversation = await createCloudFixture(() =>
+      client.conversations.create({
+        agent_id: agent.id,
+      }),
+    );
     conversationId = conversation.id;
     async function cli(args: string[]) {
       const child = Bun.spawn(
@@ -82,15 +87,17 @@ async function verifyCloudModelCli(verifyInference: boolean) {
       JSON.parse(changed.stdout).conversation.context_window_limit,
     ).toBeGreaterThan(0);
 
-    await client.conversations.update(conversationId, {
-      context_window_limit: 64000,
-      model_settings: {
-        ...saved.model_settings,
-        temperature: 0.23,
-        max_output_tokens: 8192,
-        parallel_tool_calls: false,
-      },
-    } as Parameters<typeof client.conversations.update>[1]);
+    await createCloudFixture(() =>
+      client.conversations.update(conversation.id, {
+        context_window_limit: 64000,
+        model_settings: {
+          ...saved.model_settings,
+          temperature: 0.23,
+          max_output_tokens: 8192,
+          parallel_tool_calls: false,
+        },
+      } as Parameters<typeof client.conversations.update>[1]),
+    );
     const effortOnly = await cli(["set", "--reasoning", "low"]);
     expect(effortOnly.code, effortOnly.stderr).toBe(0);
     const preserved = JSON.parse(effortOnly.stdout).effective;
@@ -164,19 +171,16 @@ async function verifyCloudModelCli(verifyInference: boolean) {
     const step = await client.steps.retrieve(stepId as string);
     expect(step.model_handle).toBe(model);
   } finally {
-    if (conversationId)
-      await client.conversations
-        .delete(conversationId, {
-          timeout: CLEANUP_TIMEOUT_MS,
-          maxRetries: 0,
-        })
-        .catch(() => undefined);
-    await client.agents
-      .delete(agent.id, {
-        timeout: CLEANUP_TIMEOUT_MS,
-        maxRetries: 0,
-      })
-      .catch(() => undefined);
+    const cleanupOptions = { timeout: CLEANUP_TIMEOUT_MS, maxRetries: 0 };
+    if (conversationId) {
+      const id = conversationId;
+      await createCloudFixture(() =>
+        client.conversations.delete(id, cleanupOptions),
+      ).catch(() => undefined);
+    }
+    await createCloudFixture(() =>
+      client.agents.delete(agent.id, cleanupOptions),
+    ).catch(() => undefined);
     await rm(home, { recursive: true, force: true });
   }
 }
@@ -185,3 +189,41 @@ test.skipIf(!process.env.LETTA_API_KEY)(
   () => verifyCloudModelCli(true),
   180000,
 );
+
+test("local model list distinguishes each selectable reasoning effort", async () => {
+  const home = await mkdtemp(join(tmpdir(), "letta-local-model-list-"));
+  try {
+    const rows: {
+      handle: string;
+      description: string;
+      reasoning_effort: string | null;
+      reasoning_levels: string[];
+    }[] =
+      await Bun.$`${process.execPath} src/index.ts --backend local model list`
+        .cwd(resolve(import.meta.dir, "../.."))
+        .env({
+          PATH: process.env.PATH,
+          HOME: home,
+          USERPROFILE: home,
+          LETTA_CONFIG_DIR: join(home, "config"),
+          LETTA_LOCAL_BACKEND_DIR: join(home, "backend"),
+          LETTA_DISABLE_MODS: "1",
+          OPENAI_API_KEY: "fixture",
+        })
+        .json();
+    const model = rows.find((row) => row.reasoning_levels.length > 1);
+    if (!model) throw new Error("No local reasoning variants found");
+    const variants = rows.filter((row) => row.handle === model.handle);
+    expect(variants.map((row) => row.reasoning_effort)).toEqual(
+      model.reasoning_levels,
+    );
+    expect(new Set(variants.map((row) => row.description)).size).toBe(
+      variants.length,
+    );
+    expect(
+      rows.find((row) => row.reasoning_levels.length <= 1)?.reasoning_effort,
+    ).toBeNull();
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});

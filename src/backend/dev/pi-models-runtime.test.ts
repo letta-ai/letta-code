@@ -6,6 +6,7 @@ import { listLocalModels } from "@/backend/local/local-model-config";
 import { createOrUpdateLocalProvider } from "@/backend/local/local-provider-auth-store";
 import { resolvePiModelForAgent } from "./pi-model-factory";
 import { LocalPiModelsRuntime } from "./pi-models-runtime";
+import { getPiProviderSpec } from "./pi-provider-registry";
 
 interface FakeOllamaModel {
   id: string;
@@ -249,7 +250,7 @@ describe("LocalPiModelsRuntime + Ollama provider", () => {
 
       await runtime.refreshAll();
       expect(runtime.getModel("radius", "account-a-model")).toBeUndefined();
-      expect(runtime.getModel("radius", "balanced")).toBeDefined();
+      expect(runtime.getModel("radius", "deepseek-v4.1-flash")).toBeDefined();
     } finally {
       globalThis.fetch = realFetch;
     }
@@ -462,5 +463,502 @@ describe("LocalPiModelsRuntime + Ollama provider", () => {
       .result();
     expect(result.stopReason).toBe("stop");
     expect(authorizations).toEqual([null, null]);
+  });
+
+  test("env-configured OpenAI-compatible discovery preserves advertised context and output limits with bearer auth", async () => {
+    const authorizations: Array<string | null> = [];
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        authorizations.push(request.headers.get("authorization"));
+        const url = new URL(request.url);
+        if (url.pathname === "/v1/models") {
+          return Response.json({
+            data: [
+              {
+                id: "policy",
+                context_length: 262136,
+                max_output_tokens: 32768,
+                reasoning: { default_enabled: true },
+              },
+              {
+                id: "vllm-model",
+                max_model_len: 196608,
+                reasoning: true,
+              },
+              {
+                id: "minimal-model",
+              },
+            ],
+          });
+        }
+        if (url.pathname === "/v1/chat/completions") {
+          return sseChatResponse("policy");
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    servers.push({ url: "", chatBodies: [], stop: () => server.stop(true) });
+    const storageDir = await mkdtemp(
+      join(tmpdir(), "pi-openai-compatible-env-"),
+    );
+    storageDirs.push(storageDir);
+    const prevBase = process.env.OPENAI_COMPATIBLE_BASE_URL;
+    const prevKey = process.env.OPENAI_COMPATIBLE_API_KEY;
+    process.env.OPENAI_COMPATIBLE_BASE_URL = `http://127.0.0.1:${server.port}/v1`;
+    process.env.OPENAI_COMPATIBLE_API_KEY = "proxy-secret";
+    try {
+      const runtime = new LocalPiModelsRuntime({ storageDir });
+      const resolved = await resolvePiModelForAgent(
+        "openai-compatible/policy",
+        {},
+        { localProviderAuthStorageDir: storageDir, modelsRuntime: runtime },
+      );
+      expect(resolved.model.contextWindow).toBe(262136);
+      expect(resolved.model.maxTokens).toBe(32768);
+      expect(resolved.model.reasoning).toBe(true);
+      expect(runtime.getModel("openai-compatible", "vllm-model")).toMatchObject(
+        {
+          contextWindow: 196608,
+          maxTokens: 32000,
+          reasoning: true,
+        },
+      );
+      expect(
+        runtime.getModel("openai-compatible", "minimal-model"),
+      ).toMatchObject({
+        contextWindow: 128000,
+        maxTokens: 32000,
+        reasoning: false,
+      });
+
+      const listed = await listLocalModels(storageDir, {
+        modelsRuntime: runtime,
+      });
+      expect(listed).toContainEqual(
+        expect.objectContaining({
+          handle: "openai-compatible/policy",
+          max_context_window: 262136,
+          max_tokens: 32768,
+        }),
+      );
+
+      const result = await runtime
+        .streamSimple(
+          resolved.model,
+          {
+            messages: [
+              { role: "user", content: "hello", timestamp: Date.now() },
+            ],
+          },
+          { apiKey: resolved.apiKey, maxRetries: 0 },
+        )
+        .result();
+      expect(result.stopReason).toBe("stop");
+      expect(authorizations).toContain("Bearer proxy-secret");
+      expect(authorizations.every((h) => h === "Bearer proxy-secret")).toBe(
+        true,
+      );
+    } finally {
+      if (prevBase === undefined) delete process.env.OPENAI_COMPATIBLE_BASE_URL;
+      else process.env.OPENAI_COMPATIBLE_BASE_URL = prevBase;
+      if (prevKey === undefined) delete process.env.OPENAI_COMPATIBLE_API_KEY;
+      else process.env.OPENAI_COMPATIBLE_API_KEY = prevKey;
+    }
+  });
+
+  test("env-configured keyless OpenAI-compatible omits auth and api-key-only never probes relative paths", async () => {
+    const authorizations: Array<string | null> = [];
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        authorizations.push(request.headers.get("authorization"));
+        if (new URL(request.url).pathname === "/v1/models") {
+          return Response.json({
+            data: [{ id: "keyless", context_length: 200000 }],
+          });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    servers.push({ url: "", chatBodies: [], stop: () => server.stop(true) });
+    const storageDir = await mkdtemp(
+      join(tmpdir(), "pi-openai-compatible-keyless-env-"),
+    );
+    storageDirs.push(storageDir);
+    const prevBase = process.env.OPENAI_COMPATIBLE_BASE_URL;
+    const prevKey = process.env.OPENAI_COMPATIBLE_API_KEY;
+    delete process.env.OPENAI_COMPATIBLE_BASE_URL;
+    process.env.OPENAI_COMPATIBLE_API_KEY = "orphan-key";
+    try {
+      const requested: string[] = [];
+      const recordingFetch = (async (input: string | URL | Request) => {
+        requested.push(String(input));
+        throw new Error("no endpoint");
+      }) as unknown as typeof fetch;
+      const idleRuntime = new LocalPiModelsRuntime({
+        storageDir,
+        fetchImpl: recordingFetch,
+      });
+      await idleRuntime.refreshAll();
+      expect(requested).not.toContain("/v1/models");
+
+      delete process.env.OPENAI_COMPATIBLE_API_KEY;
+      process.env.OPENAI_COMPATIBLE_BASE_URL = `http://127.0.0.1:${server.port}/v1`;
+      const runtime = new LocalPiModelsRuntime({ storageDir });
+      const resolved = await resolvePiModelForAgent(
+        "openai-compatible/keyless",
+        {},
+        { localProviderAuthStorageDir: storageDir, modelsRuntime: runtime },
+      );
+      expect(resolved.model.contextWindow).toBe(200000);
+      expect(resolved.apiKey).toBeUndefined();
+      expect(authorizations).toEqual([null]);
+    } finally {
+      if (prevBase === undefined) delete process.env.OPENAI_COMPATIBLE_BASE_URL;
+      else process.env.OPENAI_COMPATIBLE_BASE_URL = prevBase;
+      if (prevKey === undefined) delete process.env.OPENAI_COMPATIBLE_API_KEY;
+      else process.env.OPENAI_COMPATIBLE_API_KEY = prevKey;
+    }
+  });
+
+  test("llama.cpp and LM Studio keep live runtime context above 128k while capping architectural maxima", async () => {
+    const llamaServer = Bun.serve({
+      port: 0,
+      fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (path === "/models") {
+          return Response.json({
+            data: [
+              {
+                id: "loaded-256k",
+                status: { value: "loaded" },
+                meta: { n_ctx: 262136 },
+              },
+              {
+                id: "train-only-256k",
+                status: { value: "unloaded" },
+                meta: { n_ctx_train: 262144 },
+              },
+            ],
+          });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    const lmStudioServer = Bun.serve({
+      port: 0,
+      fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (path === "/api/v0/models") {
+          return Response.json({
+            data: [
+              {
+                id: "loaded-lms",
+                type: "llm",
+                state: "loaded",
+                loaded_context_length: 262144,
+                max_context_length: 262144,
+              },
+              {
+                id: "unloaded-lms",
+                type: "llm",
+                state: "not-loaded",
+                loaded_context_length: 262144,
+                max_context_length: 262144,
+              },
+            ],
+          });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    servers.push(
+      { url: "", chatBodies: [], stop: () => llamaServer.stop(true) },
+      { url: "", chatBodies: [], stop: () => lmStudioServer.stop(true) },
+    );
+    const storageDir = await mkdtemp(join(tmpdir(), "pi-served-ctx-"));
+    storageDirs.push(storageDir);
+    await createOrUpdateLocalProvider({
+      providerType: "llama_cpp",
+      providerName: "llama-cpp",
+      apiKey: "not-needed",
+      baseURL: `http://127.0.0.1:${llamaServer.port}/v1`,
+      storageDir,
+    });
+    await createOrUpdateLocalProvider({
+      providerType: "lmstudio_openai",
+      providerName: "lmstudio",
+      apiKey: "not-needed",
+      baseURL: `http://127.0.0.1:${lmStudioServer.port}/v1`,
+      storageDir,
+    });
+    const runtime = new LocalPiModelsRuntime({ storageDir });
+    await runtime.refresh("llama-cpp");
+    await runtime.refresh("lmstudio");
+
+    expect(runtime.getModel("llama-cpp", "loaded-256k")?.contextWindow).toBe(
+      262136,
+    );
+    expect(
+      runtime.getModel("llama-cpp", "train-only-256k")?.contextWindow,
+    ).toBe(128000);
+    expect(runtime.getModel("lmstudio", "loaded-lms")?.contextWindow).toBe(
+      262144,
+    );
+    expect(runtime.getModel("lmstudio", "unloaded-lms")?.contextWindow).toBe(
+      128000,
+    );
+  });
+
+  test("empty OPENAI_COMPATIBLE_API_KEY falls back to not-needed and whitespace base URLs do not mask defaults", async () => {
+    const authorizations: Array<string | null> = [];
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        authorizations.push(request.headers.get("authorization"));
+        const path = new URL(request.url).pathname;
+        if (path === "/v1/models") {
+          return Response.json({
+            data: [{ id: "empty-key-model", context_length: 196608 }],
+          });
+        }
+        if (path === "/v1/chat/completions") {
+          return sseChatResponse("empty-key-model");
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    servers.push({ url: "", chatBodies: [], stop: () => server.stop(true) });
+    const storageDir = await mkdtemp(
+      join(tmpdir(), "pi-openai-compatible-empty-env-"),
+    );
+    storageDirs.push(storageDir);
+    const savedEnv = {
+      OPENAI_COMPATIBLE_BASE_URL: process.env.OPENAI_COMPATIBLE_BASE_URL,
+      OPENAI_COMPATIBLE_API_KEY: process.env.OPENAI_COMPATIBLE_API_KEY,
+      OLLAMA_BASE_URL: process.env.OLLAMA_BASE_URL,
+      OLLAMA_LOCAL_API_KEY: process.env.OLLAMA_LOCAL_API_KEY,
+    };
+    try {
+      process.env.OPENAI_COMPATIBLE_BASE_URL = "   ";
+      process.env.OPENAI_COMPATIBLE_API_KEY = "";
+      process.env.OLLAMA_BASE_URL = "   ";
+      delete process.env.OLLAMA_LOCAL_API_KEY;
+
+      expect(getPiProviderSpec("openai-compatible").envConfigured?.()).toBe(
+        false,
+      );
+      expect(getPiProviderSpec("ollama").envConfigured?.()).toBe(false);
+      expect(getPiProviderSpec("ollama").baseUrlEnv?.()).toBeUndefined();
+
+      const requestedUrls: string[] = [];
+      const recordingFetch = (async (input: string | URL | Request) => {
+        requestedUrls.push(String(input));
+        throw new Error("no endpoint");
+      }) as unknown as typeof fetch;
+      const fallbackRuntime = new LocalPiModelsRuntime({
+        storageDir,
+        fetchImpl: recordingFetch,
+      });
+      await expect(fallbackRuntime.refresh("ollama")).rejects.toThrow();
+      expect(requestedUrls).toContain("http://localhost:11434/api/tags");
+
+      process.env.OPENAI_COMPATIBLE_BASE_URL = `http://127.0.0.1:${server.port}/v1`;
+      process.env.OPENAI_COMPATIBLE_API_KEY = "";
+      const runtime = new LocalPiModelsRuntime({ storageDir });
+      const auth = await runtime.getAuth("openai-compatible");
+      expect(auth?.auth).toEqual({
+        apiKey: "not-needed",
+        headers: { Authorization: null },
+      });
+
+      const resolved = await resolvePiModelForAgent(
+        "openai-compatible/empty-key-model",
+        {},
+        { localProviderAuthStorageDir: storageDir, modelsRuntime: runtime },
+      );
+      expect(resolved.apiKey).toBeUndefined();
+      const result = await runtime
+        .streamSimple(
+          resolved.model,
+          {
+            messages: [
+              { role: "user", content: "hello", timestamp: Date.now() },
+            ],
+          },
+          { apiKey: resolved.apiKey, maxRetries: 0 },
+        )
+        .result();
+      expect(result.stopReason).toBe("stop");
+      expect(authorizations).toEqual([null, null]);
+    } finally {
+      for (const [key, value] of Object.entries(savedEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  test("non-finite and non-positive context lengths in provider metadata are ignored", async () => {
+    const storageDir = await mkdtemp(join(tmpdir(), "pi-invalid-ctx-"));
+    storageDirs.push(storageDir);
+    await createOrUpdateLocalProvider({
+      providerType: "openai-compatible",
+      providerName: "openai-compatible",
+      apiKey: "not-needed",
+      baseURL: "http://compat.invalid/v1",
+      storageDir,
+    });
+    await createOrUpdateLocalProvider({
+      providerType: "llama_cpp",
+      providerName: "llama-cpp",
+      apiKey: "not-needed",
+      baseURL: "http://llama-native.invalid/v1",
+      storageDir,
+    });
+    await createOrUpdateLocalProvider({
+      providerType: "lmstudio_openai",
+      providerName: "lmstudio",
+      apiKey: "not-needed",
+      baseURL: "http://lmstudio.invalid/v1",
+      storageDir,
+    });
+
+    const jsonResponse = (payload: unknown): Response =>
+      ({
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        json: async () => payload,
+      }) as Response;
+
+    const metadataFetch = (async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.hostname === "compat.invalid" && url.pathname === "/v1/models") {
+        return jsonResponse({
+          data: [
+            {
+              id: "bad-compat",
+              context_length: Number.POSITIVE_INFINITY,
+              max_model_len: Number.NaN,
+              max_context_length: 0,
+              context_window: -1024,
+              max_output_tokens: Number.POSITIVE_INFINITY,
+              max_completion_tokens: -1,
+            },
+            {
+              id: "fallback-compat",
+              context_length: Number.POSITIVE_INFINITY,
+              max_model_len: 196608,
+              max_output_tokens: Number.NaN,
+              max_completion_tokens: 16384,
+            },
+          ],
+        });
+      }
+      if (
+        url.hostname === "llama-native.invalid" &&
+        url.pathname === "/models"
+      ) {
+        return jsonResponse({
+          data: [
+            {
+              id: "llama-inf",
+              status: { value: "loaded" },
+              meta: {
+                n_ctx: Number.POSITIVE_INFINITY,
+                n_ctx_train: Number.NaN,
+              },
+            },
+            {
+              id: "llama-nonpos",
+              status: { value: "loaded" },
+              meta: { n_ctx: 0, n_ctx_train: -4096 },
+            },
+          ],
+        });
+      }
+      if (
+        url.hostname === "llama-props.invalid" &&
+        url.pathname === "/v1/models"
+      ) {
+        return jsonResponse({ data: [{ id: "llama-props-inf" }] });
+      }
+      if (url.hostname === "llama-props.invalid" && url.pathname === "/props") {
+        return jsonResponse({
+          default_generation_settings: { n_ctx: Number.POSITIVE_INFINITY },
+        });
+      }
+      if (
+        url.hostname === "lmstudio.invalid" &&
+        url.pathname === "/api/v0/models"
+      ) {
+        return jsonResponse({
+          data: [
+            {
+              id: "lms-inf",
+              type: "llm",
+              state: "loaded",
+              loaded_context_length: Number.POSITIVE_INFINITY,
+              max_context_length: Number.NaN,
+            },
+            {
+              id: "lms-fallback",
+              type: "llm",
+              state: "loaded",
+              loaded_context_length: -100,
+              max_context_length: 65536,
+            },
+          ],
+        });
+      }
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const runtime = new LocalPiModelsRuntime({
+      storageDir,
+      fetchImpl: metadataFetch,
+    });
+    await runtime.refresh("openai-compatible");
+    await runtime.refresh("llama-cpp");
+    await runtime.refresh("lmstudio");
+
+    expect(runtime.getModel("openai-compatible", "bad-compat")).toMatchObject({
+      contextWindow: 128000,
+      maxTokens: 32000,
+    });
+    expect(
+      runtime.getModel("openai-compatible", "fallback-compat"),
+    ).toMatchObject({ contextWindow: 196608, maxTokens: 16384 });
+    expect(runtime.getModel("llama-cpp", "llama-inf")).toMatchObject({
+      contextWindow: 128000,
+      maxTokens: 128000,
+    });
+    expect(runtime.getModel("llama-cpp", "llama-nonpos")).toMatchObject({
+      contextWindow: 128000,
+      maxTokens: 128000,
+    });
+    expect(runtime.getModel("lmstudio", "lms-inf")).toMatchObject({
+      contextWindow: 128000,
+      maxTokens: 32000,
+    });
+    expect(runtime.getModel("lmstudio", "lms-fallback")).toMatchObject({
+      contextWindow: 65536,
+      maxTokens: 32000,
+    });
+
+    await createOrUpdateLocalProvider({
+      providerType: "llama_cpp",
+      providerName: "llama-cpp",
+      apiKey: "not-needed",
+      baseURL: "http://llama-props.invalid/v1",
+      storageDir,
+    });
+    await runtime.refresh("llama-cpp");
+    expect(runtime.getModel("llama-cpp", "llama-props-inf")).toMatchObject({
+      contextWindow: 128000,
+      maxTokens: 128000,
+    });
   });
 });

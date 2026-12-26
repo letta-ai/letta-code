@@ -26,8 +26,6 @@ import {
 } from "@/websocket/listener/turn-checkpoint";
 import {
   clearPendingApprovalBatchIds,
-  collectApprovalResultToolCallIds,
-  collectDecisionToolCallIds,
   rememberPendingApprovalBatchIds,
   requestApprovalOverWS,
   validateApprovalResultIds,
@@ -62,7 +60,6 @@ import {
   emitRuntimeStateUpdates,
 } from "./protocol-outbound";
 import { consumeQueuedTurn, prepareCommittedQueuedTurn } from "./queue";
-import { debugLogApprovalResumeState } from "./recovery";
 import type {
   RecoveryAuthorityStore,
   RecoveryEvidenceWriter,
@@ -368,7 +365,9 @@ export async function handleApprovalStop(params: {
         request: {
           subtype: "can_use_tool",
           tool_name: ac.approval.toolName,
-          input: ac.parsedArgs,
+          input: ac.context?.workspaceTrust
+            ? { description: ac.context.workspaceTrust }
+            : ac.parsedArgs,
           tool_call_id: ac.approval.toolCallId,
           ...buildApprovalSuggestionPayload(ac.context),
           blocked_path: null,
@@ -408,15 +407,17 @@ export async function handleApprovalStop(params: {
             workingDirectory: turnWorkingDirectory,
           });
           if (shouldInterrupt()) return interruptTermination();
-          const finalApproval = response.updated_input
-            ? {
-                ...ac.approval,
-                toolArgs: JSON.stringify(response.updated_input),
-              }
-            : ac.approval;
+          const finalApproval =
+            !ac.context?.workspaceTrust && response.updated_input
+              ? {
+                  ...ac.approval,
+                  toolArgs: JSON.stringify(response.updated_input),
+                }
+              : ac.approval;
           decisions.push({
             type: "approve",
             approval: finalApproval,
+            approvedWorkspace: ac.context?.workspaceTrust,
             reason: response.message,
           });
 
@@ -917,22 +918,6 @@ export async function handleApprovalStop(params: {
     runtime,
     decisions.map((decision) => decision.approval),
   );
-  if (agentId) {
-    await debugLogApprovalResumeState(runtime, {
-      agentId,
-      conversationId,
-      expectedToolCallIds: collectDecisionToolCallIds(
-        decisions.map((decision) => ({
-          approval: {
-            toolCallId: decision.approval.toolCallId,
-          },
-        })),
-      ),
-      sentToolCallIds: collectApprovalResultToolCallIds(
-        persistedExecutionResults,
-      ),
-    });
-  }
   markAwaitingAcceptedApprovalContinuationRunId(
     runtime,
     turnLease,

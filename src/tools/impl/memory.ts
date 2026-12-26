@@ -1,6 +1,6 @@
 import { constants, type Dirent } from "node:fs";
 import { access, open, opendir, realpath, stat } from "node:fs/promises";
-import { extname, join, sep } from "node:path";
+import { basename, dirname, extname, join, sep } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { getCurrentAgentId } from "@/agent/context";
 import { detectMemoryFormat } from "@/agent/memory-format";
@@ -8,7 +8,12 @@ import { getActiveMemoryDirectory } from "@/agent/memory-runtime";
 import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
 import { parseFrontmatter } from "@/utils/frontmatter";
 import { isMemoryUnavailable } from "@/utils/memory-access";
-import { latestMemoryMtime, memoryEditTimes } from "./memory-last-edited";
+import {
+  latestMemoryMtime,
+  memoryEditDate,
+  memoryEditTimes,
+  memoryLineDates,
+} from "./memory-last-edited";
 import { LIMITS, truncateByChars } from "./truncation.js";
 import { validateRequiredParams } from "./validation.js";
 
@@ -34,7 +39,7 @@ export function resolveMemoryToolDirectory(
 
 const MAX_FILE_BYTES = 10 * 1024 ** 2;
 const PREVIEW_BYTES = LIMITS.READ_OUTPUT_CHARS * 4;
-export const MEMORY_STALENESS_REMINDER = `\n\n${SYSTEM_REMINDER_OPEN}\nMemory notes can go stale. Before acting on or repeating a claim from memory (for example, a claim about how code behaves, or a linked GitHub issue, PR, or Linear ticket), verify it against the current code, ticket, or live state.\n${SYSTEM_REMINDER_CLOSE}`;
+export const MEMORY_STALENESS_REMINDER = `\n\n${SYSTEM_REMINDER_OPEN}\nMemory notes can go stale, and older summaries often lag newer entries or recent activity. Before acting on or repeating anything from memory that can be verified (especially fast-moving state like status, ownership, configs, code, or tickets), check newer entries and verify against the live source.\n${SYSTEM_REMINDER_CLOSE}`;
 
 async function readPreview(root: string, path: string, relPath?: string) {
   const target = await realpath(path);
@@ -73,7 +78,7 @@ async function readPreview(root: string, path: string, relPath?: string) {
       buffer.subarray(0, length),
       { stream: clipped },
     );
-    return { content, clipped };
+    return { content, clipped, mtime: info.mtimeMs };
   } finally {
     await file.close();
   }
@@ -140,20 +145,48 @@ function descriptionAttr(description: string | undefined): string {
     : "";
 }
 
+function memoryAge(date: string, now = new Date()): string {
+  const today = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate(),
+  );
+  const diffDays = (today - Date.parse(date)) / 86_400_000;
+  return diffDays <= 0 ? "today" : `${diffDays}d ago`;
+}
+
+function lastEditedAttr(time: number, now: Date): string {
+  const date = memoryEditDate(time);
+  return date ? ` last_edited="${date} (${memoryAge(date, now)})"` : "";
+}
+
 function clampContent(
   content: string,
   fullPath: string,
   maxChars: number,
   clipped: boolean,
+  dates: string[] = [],
+  now = new Date(),
 ): string {
   const lines = content.trimEnd().split("\n");
   const shown = lines.slice(0, LIMITS.READ_MAX_LINES);
+  const frontmatterEnd =
+    dates.length && shown[0]?.trim() === "---"
+      ? lines.findIndex((line, index) => index > 0 && line.trimEnd() === "---")
+      : -1;
+  let previousDate = "";
   let longLines = false;
   let result = shown
-    .map((line) => {
-      if (line.length <= LIMITS.READ_MAX_CHARS_PER_LINE) return line;
+    .map((line, index) => {
+      const date = dates[index];
+      const mark =
+        date && index > frontmatterEnd && line.trim() && date !== previousDate;
+      const prefix = mark ? `[${date}, ${memoryAge(date, now)}] ` : "";
+      if (mark) previousDate = date;
+      const limit = LIMITS.READ_MAX_CHARS_PER_LINE - prefix.length;
+      if (line.length <= limit) return prefix + line;
       longLines = true;
-      return `${line.slice(0, LIMITS.READ_MAX_CHARS_PER_LINE)}... [line truncated]`;
+      return `${prefix}${line.slice(0, limit)}... [line truncated]`;
     })
     .join("\n");
 
@@ -225,9 +258,10 @@ async function renderDirectory(
     if (shown.length > LIMITS.MEMORY_MAX_ENTRIES) shown.pop();
   }
 
+  const now = new Date();
   const fileLines: string[] = [];
   const dirLines: string[] = [];
-  for (const { entry } of shown) {
+  for (const { entry, time } of shown) {
     const directory = entry.isDirectory();
     let summary: string | undefined;
     if (directory || extname(entry.name) === ".md") {
@@ -241,7 +275,7 @@ async function renderDirectory(
     }
     const tag = directory ? "directory" : "file";
     (directory ? dirLines : fileLines).push(
-      `  <${tag}${descriptionAttr(summary)}>${escapeXmlText(`${relPath}/${entry.name}`)}</${tag}>`,
+      `  <${tag}${lastEditedAttr(time, now)}${descriptionAttr(summary)}>${escapeXmlText(`${relPath}/${entry.name}`)}</${tag}>`,
     );
   }
 
@@ -290,11 +324,25 @@ async function renderFile(
   root: string,
   relPath: string,
   fullPath: string,
+  signal: AbortSignal,
 ): Promise<string> {
-  const { content, clipped } = await readPreview(root, fullPath, relPath);
-  const open = `<memory_content path="${escapeXmlText(relPath).replace(/"/g, "&quot;")}"${descriptionAttr(description(content))}>`;
+  const { content, clipped, mtime } = await readPreview(
+    root,
+    fullPath,
+    relPath,
+  );
+  const name = basename(fullPath);
+  const [edited, dates] = await Promise.all([
+    memoryEditTimes(dirname(fullPath), new Set([name]), signal),
+    extname(relPath) === ".md"
+      ? memoryLineDates(root, relPath, mtime, LIMITS.READ_MAX_LINES, signal)
+      : [],
+  ]);
+  const now = new Date();
+  const time = edited?.get(name) ?? mtime;
+  const open = `<memory_content path="${escapeXmlText(relPath).replace(/"/g, "&quot;")}"${lastEditedAttr(time, now)}${descriptionAttr(description(content))}>`;
   const close = `</memory_content>${MEMORY_STALENESS_REMINDER}`;
-  return `${open}\n${clampContent(content, fullPath, LIMITS.READ_OUTPUT_CHARS - open.length - close.length - 2, clipped)}\n${close}`;
+  return `${open}\n${clampContent(content, fullPath, LIMITS.READ_OUTPUT_CHARS - open.length - close.length - 2, clipped, dates, now)}\n${close}`;
 }
 
 export async function memory(args: MemoryArgs): Promise<{ content: string }> {
@@ -384,5 +432,7 @@ export async function memory(args: MemoryArgs): Promise<{ content: string }> {
   if (!info.isFile()) {
     throw new Error(`Not a memory file or directory: ${relPath}`);
   }
-  return { content: await renderFile(realRoot, relPath, fullPath) };
+  return {
+    content: await renderFile(realRoot, relPath, fullPath, signal),
+  };
 }

@@ -545,6 +545,7 @@ export type ListenerRuntime = {
   _unsubscribeSubagentStreamEvents?: (() => void) | undefined;
   _unsubscribeBackgroundProcessState?: (() => void) | undefined;
   _stopDiskSpaceWatch?: (() => void) | undefined;
+  _stopWorkloadWatch?: (() => void) | undefined;
 };
 
 export interface InterruptPopulateInput {

@@ -1,7 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { parseFrontmatter } from "@/utils/frontmatter";
+import { generateFrontmatter, parseFrontmatter } from "@/utils/frontmatter";
 
 describe("parseFrontmatter", () => {
+  test("empty frontmatter ends before body text and horizontal rules", () => {
+    const header = generateFrontmatter({});
+    for (const body of ["", "Body", "Title: body text\n\n---\nMore text"]) {
+      expect(parseFrontmatter(body ? `${header}\n${body}` : header)).toEqual({
+        frontmatter: {},
+        body,
+      });
+    }
+  });
+
   test("parses BOM + CRLF frontmatter", () => {
     const content =
       "\uFEFF---\r\nname: reflection\r\ndescription: custom reflection\r\n---\r\nPrompt body";

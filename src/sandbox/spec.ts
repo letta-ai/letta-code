@@ -34,6 +34,9 @@ export interface SandboxProcessSpec {
 }
 
 export interface SandboxSpec {
+  blockedPaths?: string[];
+  fileBlocker?: string;
+  blockedPathGlobs?: string[];
   deniedExecutables?: string[];
   deniedExecutablePaths?: { path: string; target: string; blocker: string }[];
   enforcement: SandboxEnforcement;
@@ -70,6 +73,34 @@ interface SandboxPathRule {
   kind: SandboxPathRuleKind;
   root: string;
   index: number;
+}
+
+export function pathExpression(
+  pattern: string,
+  {
+    absolute,
+    ignoreCase,
+    exact,
+  }: { absolute: boolean; ignoreCase: boolean; exact?: boolean },
+): string {
+  let source = absolute ? "^" : "/";
+  for (let i = 0; i < pattern.length; i++) {
+    const char = pattern.charAt(i);
+    if (pattern.startsWith("**/", i)) {
+      source += "(.*/)?";
+      i += 2;
+    } else if (char === "*") {
+      source += "[^/]*";
+    } else if (char === "?") {
+      source += "[^/]";
+    } else if (ignoreCase && /[a-z]/i.test(char)) {
+      source += `[${char.toLowerCase()}${char.toUpperCase()}]`;
+    } else {
+      source += char.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+    }
+  }
+  if (exact) return `${source}$`;
+  return source + (pattern === "/" ? "" : "(/|$)");
 }
 
 export function normalizeSandboxPath(path: string): string {

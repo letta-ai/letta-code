@@ -17,6 +17,7 @@ const FOREGROUND_TOOLS = new Set([
   "ApplyPatch",
   "write_artifact_file",
   "SetWorkingDirectory",
+  "TrustWorkspace",
   "EnterWorktree",
   "ExitWorktree",
   "UpdatePlan",
@@ -123,6 +124,8 @@ export function autoBackgroundClientTool<
         abortController: controller,
         onBackground: (file) => {
           outputFile = file;
+          options.signal?.removeEventListener("abort", abort);
+          options.onBackground?.(file);
         },
         canBackground: () =>
           !events || events.hasHandlers?.("tool_end") === false,

@@ -1,10 +1,6 @@
-import { join } from "node:path";
 import type { PermissionRules } from "./permissions/types";
-import { exists, mkdir, readFile, writeFile } from "./utils/fs.js";
-import {
-  resolveGlobalSettingsPath,
-  shouldIsolateHomeProjectConfig,
-} from "./utils/settings-path.js";
+import { exists, readFile, writeFile } from "./utils/fs.js";
+import { resolveGlobalSettingsPath } from "./utils/settings-path.js";
 
 export interface Settings {
   lastAgent: string | null;
@@ -14,11 +10,6 @@ export interface Settings {
   env?: Record<string, string>;
   shiftEnterKeybindingInstalled?: boolean;
   wezTermDeleteFixInstalled?: boolean;
-}
-
-export interface ProjectSettings {
-  lastAgent: string | null;
-  permissions?: PermissionRules;
 }
 
 const DEFAULT_SETTINGS: Settings = {
@@ -78,54 +69,4 @@ export async function getSetting<K extends keyof Settings>(
 ): Promise<Settings[K]> {
   const settings = await loadSettings();
   return settings[key];
-}
-
-function getProjectSettingsPath(): string {
-  return join(process.cwd(), ".letta", "settings.local.json");
-}
-
-export async function loadProjectSettings(): Promise<ProjectSettings | null> {
-  if (shouldIsolateHomeProjectConfig(process.cwd())) return null;
-  const settingsPath = getProjectSettingsPath();
-
-  try {
-    if (!exists(settingsPath)) {
-      return null;
-    }
-
-    const content = await readFile(settingsPath);
-    const settings = JSON.parse(content) as ProjectSettings;
-    return settings;
-  } catch (error) {
-    console.error("Error loading project settings:", error);
-    return null;
-  }
-}
-
-export async function saveProjectSettings(
-  settings: ProjectSettings,
-): Promise<void> {
-  if (shouldIsolateHomeProjectConfig(process.cwd())) return;
-  const settingsPath = getProjectSettingsPath();
-  const dirPath = join(process.cwd(), ".letta");
-
-  try {
-    if (!exists(dirPath)) {
-      await mkdir(dirPath, { recursive: true });
-    }
-
-    await writeFile(settingsPath, JSON.stringify(settings, null, 2));
-  } catch (error) {
-    console.error("Error saving project settings:", error);
-    throw error;
-  }
-}
-
-export async function updateProjectSettings(
-  updates: Partial<ProjectSettings>,
-): Promise<ProjectSettings> {
-  const currentSettings = (await loadProjectSettings()) || { lastAgent: null };
-  const newSettings = { ...currentSettings, ...updates };
-  await saveProjectSettings(newSettings);
-  return newSettings;
 }

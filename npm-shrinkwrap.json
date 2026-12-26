@@ -1,6 +1,6 @@
 {
   "name": "@letta-ai/letta-code",
-  "version": "0.34.108",
+  "version": "0.34.123",
   "lockfileVersion": 3,
   "packages": {
     "node_modules/@alcalzone/ansi-tokenize": {
@@ -225,9 +225,9 @@
       }
     },
     "node_modules/@aws-sdk/credential-provider-sso/node_modules/@aws-sdk/token-providers": {
-      "version": "3.1194.0",
-      "resolved": "https://registry.npmjs.org/@aws-sdk/token-providers/-/token-providers-3.1194.0.tgz",
-      "integrity": "sha512-Ic9ioN5UamzY7EfT8tK5RnVfKYFDcYcE0ttMZ6Y9CqYOKZGA+993d+8J34tVEEfqK2Ag7uFpkfTnlYp8UnsGmQ==",
+      "version": "3.1197.0",
+      "resolved": "https://registry.npmjs.org/@aws-sdk/token-providers/-/token-providers-3.1197.0.tgz",
+      "integrity": "sha512-EpY4tCwWVPuP5f+w25TsKDt6UvewB/1PBbhb3KJp2+euNXkbW6OvcpBvwZfO5KYJnp5nYX4yc7u6oMCg+LsoZA==",
       "license": "Apache-2.0",
       "dependencies": {
         "@aws-sdk/core": "^3.982.2",
@@ -546,16 +546,16 @@
       }
     },
     "node_modules/@earendil-works/pi-ai": {
-      "version": "1.10.0",
-      "resolved": "https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.10.0.tgz",
-      "integrity": "sha512-hLqgzg3X5kNHgNAHo38LX/er0U3nDpsoO/bWRpGu79LcHzXv95oN1kuGx3xJBBIOu4TdEWhbZ0os2Bz7DEon8g==",
+      "version": "1.12.0",
+      "resolved": "https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.12.0.tgz",
+      "integrity": "sha512-JaQvaX24cTrreTFmMI9MvU2ISXCHlUe+S5NYRLhdjXkwpUEwUF8JWhNig3bqcZmQqWVj5Mvx+hMqkeWL28zSMw==",
       "license": "MIT",
       "dependencies": {
         "@anthropic-ai/sdk": "0.129.0",
         "@aws-sdk/client-bedrock-runtime": "3.1127.0",
         "@aws-sdk/credential-provider-node": "3.972.82",
-        "@earendil-works/pi-schema": "1.10.0",
-        "@earendil-works/pi-telemetry": "1.10.0",
+        "@earendil-works/pi-schema": "1.12.0",
+        "@earendil-works/pi-telemetry": "1.12.0",
         "@google/genai": "3.6.1",
         "@smithy/node-http-handler": "4.12.1",
         "http-proxy-agent": "9.1.0",
@@ -571,18 +571,18 @@
       }
     },
     "node_modules/@earendil-works/pi-schema": {
-      "version": "1.10.0",
-      "resolved": "https://registry.npmjs.org/@earendil-works/pi-schema/-/pi-schema-1.10.0.tgz",
-      "integrity": "sha512-G3moKAoiX9rrv6OXdT4JFyOuzJB7rqbqWE2iYFS+gu0brg+vttdL3iitEoTqztcmPBVMHwtmCSt0fDE1f7WCBQ==",
+      "version": "1.12.0",
+      "resolved": "https://registry.npmjs.org/@earendil-works/pi-schema/-/pi-schema-1.12.0.tgz",
+      "integrity": "sha512-S2EtyTUr3yatxbGNEOebOCQz7hY9UaRK7xps6Zmn00J2RYrkjejaqGWOxQRTMYOBWvn4HU0DGuT2JlPrS9IN6g==",
       "license": "MIT",
       "engines": {
         "node": ">=22.19.0"
       }
     },
     "node_modules/@earendil-works/pi-telemetry": {
-      "version": "1.10.0",
-      "resolved": "https://registry.npmjs.org/@earendil-works/pi-telemetry/-/pi-telemetry-1.10.0.tgz",
-      "integrity": "sha512-70R8gy/oSRns1e58w1JJQiQjOtWcUdd7+uw5JJmtwRXkPZRsQGsJsmrZVs2qzlzadUKv8eNS9H7E4odUTXIqHw==",
+      "version": "1.12.0",
+      "resolved": "https://registry.npmjs.org/@earendil-works/pi-telemetry/-/pi-telemetry-1.12.0.tgz",
+      "integrity": "sha512-URzs3Soo/BSWxmqT4A+TsrLGwnI7IzD6PQaNinovlsdeHbtrWq904gLtaEQkhqG1z0QSpBTa0lPUfuFhFjPEFw==",
       "license": "MIT",
       "engines": {
         "node": ">=22.19.0"
@@ -622,12 +622,12 @@
       }
     },
     "node_modules/@hono/node-server": {
-      "version": "2.1.13",
-      "resolved": "https://registry.npmjs.org/@hono/node-server/-/node-server-2.1.13.tgz",
-      "integrity": "sha512-/GunSCimhJKMmv3jREzs5qk1DlWxjETtyxlqsQBSEsG7LUUeVpD2VEwrDsCqU4jdedRodnhJpOHW/64iugnQiw==",
+      "version": "2.2.0",
+      "resolved": "https://registry.npmjs.org/@hono/node-server/-/node-server-2.2.0.tgz",
+      "integrity": "sha512-eRiJ2DMgLE5RPSUmU/MApJpXf5TqK3RnGdqXldPExzX/90FdXN4o92r4TDSXowMSEJ6HSNJB6XfBiuiGsqdP4g==",
       "license": "MIT",
       "engines": {
-        "node": ">=20"
+        "node": ">=22.12.0"
       },
       "peerDependencies": {
         "hono": "^4 || ^5.0.0-0"
@@ -1182,9 +1182,9 @@
       }
     },
     "node_modules/@isaacs/nonrecursive-glob-match": {
-      "version": "1.1.9",
-      "resolved": "https://registry.npmjs.org/@isaacs/nonrecursive-glob-match/-/nonrecursive-glob-match-1.1.9.tgz",
-      "integrity": "sha512-uXuV6TxU6czn7KUFnzIMwFCv4WJjOQWFViuBHIagewb5IVG4wvziEE6PIecZ68onEFrvfIRFoI1CqsQrKnC3tA==",
+      "version": "1.1.13",
+      "resolved": "https://registry.npmjs.org/@isaacs/nonrecursive-glob-match/-/nonrecursive-glob-match-1.1.13.tgz",
+      "integrity": "sha512-ap2HdFYRGVOtvlEWco4U6rroKG8eFIjVCZPggbCBzctGQ/b/U6AFpfYiQazEkpo7aHxf6e7rJjjuRttbcgCylQ==",
       "license": "BlueOak-1.0.0"
     },
     "node_modules/@letta-ai/letta-agent-sdk": {
@@ -1467,12 +1467,12 @@
       }
     },
     "node_modules/@shikijs/engine-javascript": {
-      "version": "4.6.1",
-      "resolved": "https://registry.npmjs.org/@shikijs/engine-javascript/-/engine-javascript-4.6.1.tgz",
-      "integrity": "sha512-d7Vncc6tOchNie/VwtPpGZwQkG3JObZssJW0Hx9/0aPYYxmYCHznV5nwr8UkYOIDqBcPgAluLQyVlvPnJCSpaQ==",
+      "version": "4.8.2",
+      "resolved": "https://registry.npmjs.org/@shikijs/engine-javascript/-/engine-javascript-4.8.2.tgz",
+      "integrity": "sha512-tcSrfkfTyEhDWTQfELVwN44Mnn0oDsjJ0mPEZlblkw7h+zlwusImgMnPqXHclwtoKBaClXJzgWLJj1BUPHarbQ==",
       "license": "MIT",
       "dependencies": {
-        "@shikijs/types": "4.6.1",
+        "@shikijs/types": "4.8.2",
         "@shikijs/vscode-textmate": "^10.1.0",
         "oniguruma-to-es": "^4.3.6"
       },
@@ -1481,9 +1481,9 @@
       }
     },
     "node_modules/@shikijs/engine-javascript/node_modules/@shikijs/types": {
-      "version": "4.6.1",
-      "resolved": "https://registry.npmjs.org/@shikijs/types/-/types-4.6.1.tgz",
-      "integrity": "sha512-0YTw9HSOBrPd+z8JzPr/z5HUWd8MqDDnud3zPtovcjtn+qxdEr03eWNRIN63PFDPZHfWeDEsi1J8r15LuENaPA==",
+      "version": "4.8.2",
+      "resolved": "https://registry.npmjs.org/@shikijs/types/-/types-4.8.2.tgz",
+      "integrity": "sha512-j1C8J7ZlbQSzjye9hN28dYqO5NZw4D3ri8MQ8GdAThSqpk7Ib1QEKaV6s9LB3RZJfwFGeH4CGnaIWX8pBG90yA==",
       "license": "MIT",
       "dependencies": {
         "@shikijs/vscode-textmate": "^10.1.0",
@@ -1494,12 +1494,12 @@
       }
     },
     "node_modules/@shikijs/engine-oniguruma": {
-      "version": "4.6.1",
-      "resolved": "https://registry.npmjs.org/@shikijs/engine-oniguruma/-/engine-oniguruma-4.6.1.tgz",
-      "integrity": "sha512-wunjYWBE9BPCWoGzS/kKFBJ9u0sX1a9nnxngZVXqvkF4/VwYwNmeBGxGKh329jNW6Y1U1B5mNyySedWVMPIPbA==",
+      "version": "4.8.2",
+      "resolved": "https://registry.npmjs.org/@shikijs/engine-oniguruma/-/engine-oniguruma-4.8.2.tgz",
+      "integrity": "sha512-gmzIrXk7LHQR7X8OzvLy18KKPNEPMySj9DRuwDWNJCEYCEpzBClj916FJBEPGo82tjWBiAT1LIWIvIsIbRC91Q==",
       "license": "MIT",
       "dependencies": {
-        "@shikijs/types": "4.6.1",
+        "@shikijs/types": "4.8.2",
         "@shikijs/vscode-textmate": "^10.1.0"
       },
       "engines": {
@@ -1507,9 +1507,9 @@
       }
     },
     "node_modules/@shikijs/engine-oniguruma/node_modules/@shikijs/types": {
-      "version": "4.6.1",
-      "resolved": "https://registry.npmjs.org/@shikijs/types/-/types-4.6.1.tgz",
-      "integrity": "sha512-0YTw9HSOBrPd+z8JzPr/z5HUWd8MqDDnud3zPtovcjtn+qxdEr03eWNRIN63PFDPZHfWeDEsi1J8r15LuENaPA==",
+      "version": "4.8.2",
+      "resolved": "https://registry.npmjs.org/@shikijs/types/-/types-4.8.2.tgz",
+      "integrity": "sha512-j1C8J7ZlbQSzjye9hN28dYqO5NZw4D3ri8MQ8GdAThSqpk7Ib1QEKaV6s9LB3RZJfwFGeH4CGnaIWX8pBG90yA==",
       "license": "MIT",
       "dependencies": {
         "@shikijs/vscode-textmate": "^10.1.0",
@@ -1532,12 +1532,12 @@
       }
     },
     "node_modules/@shikijs/primitive": {
-      "version": "4.6.1",
-      "resolved": "https://registry.npmjs.org/@shikijs/primitive/-/primitive-4.6.1.tgz",
-      "integrity": "sha512-iOKuil68JfiDNmdbPojpOCv0tuznlJVy2vQJv5RBrREw7mpQIedcvzMLjk+kWoHzIor80Xqq2BEv30QFnhc4fQ==",
+      "version": "4.8.2",
+      "resolved": "https://registry.npmjs.org/@shikijs/primitive/-/primitive-4.8.2.tgz",
+      "integrity": "sha512-ZN7mPn4grhOTThKby24l8YcztnZ7WRxTTI3SNTGsdLN6htm6RCy4eA2EstpeMdP785lDNQUCN5AUIl/y6PJUrA==",
       "license": "MIT",
       "dependencies": {
-        "@shikijs/types": "4.6.1",
+        "@shikijs/types": "4.8.2",
         "@shikijs/vscode-textmate": "^10.1.0",
         "@types/hast": "^3.0.5"
       },
@@ -1546,9 +1546,9 @@
       }
     },
     "node_modules/@shikijs/primitive/node_modules/@shikijs/types": {
-      "version": "4.6.1",
-      "resolved": "https://registry.npmjs.org/@shikijs/types/-/types-4.6.1.tgz",
-      "integrity": "sha512-0YTw9HSOBrPd+z8JzPr/z5HUWd8MqDDnud3zPtovcjtn+qxdEr03eWNRIN63PFDPZHfWeDEsi1J8r15LuENaPA==",
+      "version": "4.8.2",
+      "resolved": "https://registry.npmjs.org/@shikijs/types/-/types-4.8.2.tgz",
+      "integrity": "sha512-j1C8J7ZlbQSzjye9hN28dYqO5NZw4D3ri8MQ8GdAThSqpk7Ib1QEKaV6s9LB3RZJfwFGeH4CGnaIWX8pBG90yA==",
       "license": "MIT",
       "dependencies": {
         "@shikijs/vscode-textmate": "^10.1.0",
@@ -1559,21 +1559,21 @@
       }
     },
     "node_modules/@shikijs/themes": {
-      "version": "4.6.1",
-      "resolved": "https://registry.npmjs.org/@shikijs/themes/-/themes-4.6.1.tgz",
-      "integrity": "sha512-o2HwYlLvvxmVug8UGrCTrMhgRhNSya393fgH5gZR2KKthhAUCmTHmUdME/qIGtSKlmWCtyoi8CCTjtpFEdTJJA==",
+      "version": "4.8.2",
+      "resolved": "https://registry.npmjs.org/@shikijs/themes/-/themes-4.8.2.tgz",
+      "integrity": "sha512-8B2Q36LFX7PoESCpaa72sf/xjLp3rCgji2i6KYLu3rDZqQ9Y3ZZZaahWDxxLp/uT5twpigBWnzY3ld829KrLzQ==",
       "license": "MIT",
       "dependencies": {
-        "@shikijs/types": "4.6.1"
+        "@shikijs/types": "4.8.2"
       },
       "engines": {
         "node": ">=20"
       }
     },
     "node_modules/@shikijs/themes/node_modules/@shikijs/types": {
-      "version": "4.6.1",
-      "resolved": "https://registry.npmjs.org/@shikijs/types/-/types-4.6.1.tgz",
-      "integrity": "sha512-0YTw9HSOBrPd+z8JzPr/z5HUWd8MqDDnud3zPtovcjtn+qxdEr03eWNRIN63PFDPZHfWeDEsi1J8r15LuENaPA==",
+      "version": "4.8.2",
+      "resolved": "https://registry.npmjs.org/@shikijs/types/-/types-4.8.2.tgz",
+      "integrity": "sha512-j1C8J7ZlbQSzjye9hN28dYqO5NZw4D3ri8MQ8GdAThSqpk7Ib1QEKaV6s9LB3RZJfwFGeH4CGnaIWX8pBG90yA==",
       "license": "MIT",
       "dependencies": {
         "@shikijs/vscode-textmate": "^10.1.0",
@@ -1758,9 +1758,9 @@
       "license": "MIT"
     },
     "node_modules/@ungap/structured-clone": {
-      "version": "1.4.0",
-      "resolved": "https://registry.npmjs.org/@ungap/structured-clone/-/structured-clone-1.4.0.tgz",
-      "integrity": "sha512-1mEZtMKPM09vDmQt5y7YvmN2+DFTP7Tg0EWXdic8/C6VRnpb33e4ghisCIE3WZjsE2N8mf+QV1Zqh7ZFYLWInQ==",
+      "version": "1.4.1",
+      "resolved": "https://registry.npmjs.org/@ungap/structured-clone/-/structured-clone-1.4.1.tgz",
+      "integrity": "sha512-Xbfi8Fb8nlnv2fxnjYiTB2lBaeXxMK6v7n+mQsSAZ6F1I8GA8Bv5j01/rjIPswXU2tRL34ZdWBqMYDpGxPpNcA==",
       "license": "ISC"
     },
     "node_modules/@vscode/ripgrep": {
@@ -2388,9 +2388,9 @@
       }
     },
     "node_modules/cron-parser": {
-      "version": "5.10.7",
-      "resolved": "https://registry.npmjs.org/cron-parser/-/cron-parser-5.10.7.tgz",
-      "integrity": "sha512-ST6Y7vq40qyah/5sGTKpj2DpABiRL9khy8xC+amICUXbwAWXzzzWs11wxyV/hG+SVQHMLyUKRxBZpqElsJo8+Q==",
+      "version": "5.12.0",
+      "resolved": "https://registry.npmjs.org/cron-parser/-/cron-parser-5.12.0.tgz",
+      "integrity": "sha512-yDoIDkBWB+pzzd556dl91UxHK+nTZN5HU7a6IONqIP9Ai3YiOuP/FshROunHxE1ty3T4lbFY4Twewr2wANi4xQ==",
       "license": "MIT",
       "dependencies": {
         "luxon": "^3.7.2"
@@ -3085,9 +3085,9 @@
       }
     },
     "node_modules/hono": {
-      "version": "4.13.27",
-      "resolved": "https://registry.npmjs.org/hono/-/hono-4.13.27.tgz",
-      "integrity": "sha512-5C6wX4P3eIpQpE7bLNu5ED904q9OrKPP4DkXBlu/PAW20332ttTi/bbZF9j5PC60g7jkSxe6BOzkB6XLciq2mQ==",
+      "version": "4.13.28",
+      "resolved": "https://registry.npmjs.org/hono/-/hono-4.13.28.tgz",
+      "integrity": "sha512-LasKPaq2ZPkVTAOZj374th7lD1UXJx3Pl6dBmGzMi1KAoLd9JIiRABP8mlA3oKKF5JQmVD3EtBMUjVY6CtCwtw==",
       "license": "MIT",
       "engines": {
         "node": ">=16.9.0"
@@ -3253,9 +3253,9 @@
       }
     },
     "node_modules/ip-address": {
-      "version": "10.7.7",
-      "resolved": "https://registry.npmjs.org/ip-address/-/ip-address-10.7.7.tgz",
-      "integrity": "sha512-He15rAs4jip5AEAz7XM9L+S6Y8LBMIDj6YewbYuJfmDnOCKWb+3TLOGnHFBTAIW7wpm5ohtZ+Xyo5PEaG+O2vQ==",
+      "version": "10.7.8",
+      "resolved": "https://registry.npmjs.org/ip-address/-/ip-address-10.7.8.tgz",
+      "integrity": "sha512-+8FnKCMojco38ZaIPeXH3tuGvPugGeu9qn3047/yst8m7wfd4B9H4rXTi9rD3hRTIQqYEj8EAea0MpBHR0m6Lg==",
       "license": "MIT",
       "engines": {
         "node": ">= 12"
@@ -3407,9 +3407,9 @@
       "license": "BSD-2-Clause"
     },
     "node_modules/jwa": {
-      "version": "2.0.1",
-      "resolved": "https://registry.npmjs.org/jwa/-/jwa-2.0.1.tgz",
-      "integrity": "sha512-hRF04fqJIP8Abbkq5NKGN0Bbr3JxlQ+qhZufXVr0DvujKy93ZCbXZMHDL4EOtodSbCWxOqR8MS1tXA5hwqCXDg==",
+      "version": "2.0.2",
+      "resolved": "https://registry.npmjs.org/jwa/-/jwa-2.0.2.tgz",
+      "integrity": "sha512-mDU7wIfQ2BLa8FpQfK96Kj+yzTGklqQSVMv8lE4xxffUPtPU/IDPIAgvl+x8alQ0+/mqKmQYaQOHSB7WQO3HMg==",
       "license": "MIT",
       "dependencies": {
         "buffer-equal-constant-time": "^1.0.1",
@@ -3452,9 +3452,9 @@
       "license": "MIT"
     },
     "node_modules/lru-cache": {
-      "version": "11.6.2",
-      "resolved": "https://registry.npmjs.org/lru-cache/-/lru-cache-11.6.2.tgz",
-      "integrity": "sha512-dc+TJW5SVJQK/tHLKO5WjtqdXQi0VJkBrBHAqC14pcPGlVO1XT5XXv7YhXJfJD+vz6ZLtALz4DHgoj7CfSkLBw==",
+      "version": "11.6.8",
+      "resolved": "https://registry.npmjs.org/lru-cache/-/lru-cache-11.6.8.tgz",
+      "integrity": "sha512-i5hM0ZXY5JtjWdztpdosleuUR+K6aeGoSVFH/Z7lDjIqUnnBtE/2HtDUvlunLvWM1o/iGRUmjzV6mN1iDgtCyA==",
       "license": "BlueOak-1.0.0",
       "engines": {
         "node": "20 || >=22"
@@ -3648,13 +3648,13 @@
       }
     },
     "node_modules/minimatch": {
-      "version": "11.0.18",
-      "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.18.tgz",
-      "integrity": "sha512-sL8R+gWZvASkF/qbV/71se5RXpyx5SkNvOZbJUVQX5fHHVnuMKJ5nm3l+pAyr+nlaYuKdRJLikWQDD4w324DvA==",
+      "version": "11.0.27",
+      "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.27.tgz",
+      "integrity": "sha512-HQaSFmoT5Cy7s1cXEk2XeYHHywac41rzs7TKboATQgUyaXmgEt+V+MEBknUdMkDTSaEdjUm4UPmOCrWUafR9/Q==",
       "license": "BlueOak-1.0.0",
       "dependencies": {
-        "@isaacs/nonrecursive-glob-match": "^1.1.8",
-        "brace-expansion": "^5.0.12"
+        "@isaacs/nonrecursive-glob-match": "^1.1.13",
+        "brace-expansion": "^5.1.6"
       },
       "engines": {
         "node": "20 || >=22"
@@ -4414,17 +4414,17 @@
       }
     },
     "node_modules/shiki": {
-      "version": "4.6.1",
-      "resolved": "https://registry.npmjs.org/shiki/-/shiki-4.6.1.tgz",
-      "integrity": "sha512-5DTMpgkOtBExDcBueXJZ/KcJ9CJtmrlg43cRn/5NMpAHqVfArgwFWatKpG4aJw48t3lv+/8edZ/i/ieYpzaIRA==",
+      "version": "4.8.2",
+      "resolved": "https://registry.npmjs.org/shiki/-/shiki-4.8.2.tgz",
+      "integrity": "sha512-2lIsVqVzjo8jWNhjCFl1RHKDtDahUz/NhiTKxbOgGb708zUXQOaZDyYl84ADhYOo8KNnRmhp9rP9dsUNCffIqA==",
       "license": "MIT",
       "dependencies": {
-        "@shikijs/core": "4.6.1",
-        "@shikijs/engine-javascript": "4.6.1",
-        "@shikijs/engine-oniguruma": "4.6.1",
-        "@shikijs/langs": "4.6.1",
-        "@shikijs/themes": "4.6.1",
-        "@shikijs/types": "4.6.1",
+        "@shikijs/core": "4.8.2",
+        "@shikijs/engine-javascript": "4.8.2",
+        "@shikijs/engine-oniguruma": "4.8.2",
+        "@shikijs/langs": "4.8.2",
+        "@shikijs/themes": "4.8.2",
+        "@shikijs/types": "4.8.2",
         "@shikijs/vscode-textmate": "^10.1.0",
         "@types/hast": "^3.0.5"
       },
@@ -4433,37 +4433,37 @@
       }
     },
     "node_modules/shiki/node_modules/@shikijs/core": {
-      "version": "4.6.1",
-      "resolved": "https://registry.npmjs.org/@shikijs/core/-/core-4.6.1.tgz",
-      "integrity": "sha512-uYEPnOiM5pR40dS6J1GpG3iL36M3VW884FTArGwI9rDqo9rYcEVyHhNHxiXVh/z0K3kcUC/m3cBVlQtzGCO/Ig==",
+      "version": "4.8.2",
+      "resolved": "https://registry.npmjs.org/@shikijs/core/-/core-4.8.2.tgz",
+      "integrity": "sha512-rMESIYZqufQXLjyBv2L+wZyXLmzS7/GEs0+XMCbiVO9jEBSYWWXZ83HZvCMtJPyrDQ0yQgUafBGQQa2//Hd9Rg==",
       "license": "MIT",
       "dependencies": {
-        "@shikijs/primitive": "4.6.1",
-        "@shikijs/types": "4.6.1",
+        "@shikijs/primitive": "4.8.2",
+        "@shikijs/types": "4.8.2",
         "@shikijs/vscode-textmate": "^10.1.0",
         "@types/hast": "^3.0.5",
-        "hast-util-to-html": "^9.0.6"
+        "hast-util-to-html": "^9.0.7"
       },
       "engines": {
         "node": ">=20"
       }
     },
     "node_modules/shiki/node_modules/@shikijs/langs": {
-      "version": "4.6.1",
-      "resolved": "https://registry.npmjs.org/@shikijs/langs/-/langs-4.6.1.tgz",
-      "integrity": "sha512-i03/MF+GCF4BlafJuojpJEcq6oDXNSRJ3BECJbts/C+s/EZG7m/T76RVxzOZloiKgxLyEt4pmfOvXgl2fJno7Q==",
+      "version": "4.8.2",
+      "resolved": "https://registry.npmjs.org/@shikijs/langs/-/langs-4.8.2.tgz",
+      "integrity": "sha512-DwvaeTvHw9wx3FpM6rhNWomAHaf2NdaLgip2vQPGPzisNBUdhw0M4Emg1ZxoqRRQ3KxrvEDdGcFiMgSxo6/0ow==",
       "license": "MIT",
       "dependencies": {
-        "@shikijs/types": "4.6.1"
+        "@shikijs/types": "4.8.2"
       },
       "engines": {
         "node": ">=20"
       }
     },
     "node_modules/shiki/node_modules/@shikijs/types": {
-      "version": "4.6.1",
-      "resolved": "https://registry.npmjs.org/@shikijs/types/-/types-4.6.1.tgz",
-      "integrity": "sha512-0YTw9HSOBrPd+z8JzPr/z5HUWd8MqDDnud3zPtovcjtn+qxdEr03eWNRIN63PFDPZHfWeDEsi1J8r15LuENaPA==",
+      "version": "4.8.2",
+      "resolved": "https://registry.npmjs.org/@shikijs/types/-/types-4.8.2.tgz",
+      "integrity": "sha512-j1C8J7ZlbQSzjye9hN28dYqO5NZw4D3ri8MQ8GdAThSqpk7Ib1QEKaV6s9LB3RZJfwFGeH4CGnaIWX8pBG90yA==",
       "license": "MIT",
       "dependencies": {
         "@shikijs/vscode-textmate": "^10.1.0",
@@ -5084,10 +5084,10 @@
     },
     "": {
       "name": "@letta-ai/letta-code",
-      "version": "0.34.108",
+      "version": "0.34.123",
       "dependencies": {
         "@cursor/sdk": "1.1.0",
-        "@earendil-works/pi-ai": "^1.6.0",
+        "@earendil-works/pi-ai": "^1.12.0",
         "@letta-ai/letta-agent-sdk": "0.8.91",
         "@letta-ai/letta-client": "^1.10.2",
         "@letta-ai/trajectory": "0.2.0",

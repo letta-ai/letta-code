@@ -29,6 +29,7 @@ import { getShellEnv } from "./shell-env.js";
 import {
   buildPowerShellCommand,
   buildShellLaunchers,
+  resolveExecShell,
   selectAvailableShellLauncher,
   withStrictShellPrelude,
 } from "./shell-launchers.js";
@@ -120,6 +121,10 @@ type ExecOutputChunk = {
 };
 
 const execSessions = new Map<string, ExecSession>();
+
+export function getExecSessionTty(sessionId: string): boolean | undefined {
+  return execSessions.get(sessionId)?.tty;
+}
 
 function createAbortError(): Error {
   const error = new Error("The operation was aborted");
@@ -382,16 +387,16 @@ function buildExplicitShellLauncher(
   return [shell, shellCommandFlag(shell, login), cmd];
 }
 
-function buildExecLaunchers(
+async function buildExecLaunchers(
   args: ExecCommandArgs,
   env: NodeJS.ProcessEnv,
-): string[][] {
+): Promise<string[][]> {
   const login = args.login ?? true;
   const envAliases =
     args.secretEnv || args.variableEnv
       ? Object.keys({ ...args.variableEnv, ...args.secretEnv })
       : undefined;
-  const shell = args.shell?.trim();
+  const shell = await resolveExecShell(args.shell);
   if (!shell || isPowerShell(shell)) {
     assertSafeWindowsCommand(args.cmd, {
       cwd: resolveShellWorkdir(args.workdir),
@@ -619,7 +624,7 @@ async function startExecSession(args: ExecCommandArgs): Promise<ExecSession> {
     args.parentScope?.agentId,
     args.secretEnv ?? {},
   );
-  const launchers = buildExecLaunchers(args, env);
+  const launchers = await buildExecLaunchers(args, env);
   const rawLauncher = await selectAvailableShellLauncher(launchers, env);
   if (!rawLauncher) {
     throw new Error("Command must be a non-empty string");

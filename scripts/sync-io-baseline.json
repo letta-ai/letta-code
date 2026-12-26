@@ -124,7 +124,7 @@
   ],
   "src/agent/skills.ts": ["discoverSkillsFromDir fs.existsSync(skillsPath)"],
   "src/agent/subagents/index.ts": [
-    "discoverSubagentsFromDir fs.existsSync(agentsDir)"
+    "hasSubagentOverride fs.readdirSync(agentsDir, { withFileTypes: true })"
   ],
   "src/agent/system-prompt-size.ts": [
     "estimateSystemPromptSize fs.existsSync(memoryDir)",
@@ -386,7 +386,7 @@
     "resolveWorkspaceSandbox fs.statSync(isolationRoot, { throwIfNoEntry: false })",
     "resolveWorkspaceSandbox fs.statSync(root, { throwIfNoEntry: false })"
   ],
-  "src/sandbox/bwrap.ts": ["buildBwrapArgs fs.existsSync(rule.root)"],
+  "src/sandbox/bwrap.ts": ["mask fs.statSync(root, { throwIfNoEntry: false })"],
   "src/sandbox/spec.ts": [
     "canonicalizeRoot fs.existsSync(dir)",
     "canonicalizeRoot fs.realpathSync(dir)"

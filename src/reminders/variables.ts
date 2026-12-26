@@ -17,7 +17,7 @@ export async function buildVariablesInfoReminder(context: {
       const parent = await getMcpScopeAgentId(id);
       if (parent !== id) {
         await ensureVariablesLoaded(parent);
-        await ensureSecretsLoaded(parent);
+        await ensureSecretsLoaded(parent, { backgroundIfCached: true });
         values = { ...loadVariables(parent), ...values };
         secrets = { ...loadSecrets(parent), ...secrets };
       }

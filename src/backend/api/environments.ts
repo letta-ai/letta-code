@@ -134,6 +134,8 @@ const SANDBOX_ACCESS_DENIAL_CODES = new Set([
   "SANDBOX_SIZE_CHOICE_DISABLED",
   "CLOUD_SANDBOX_DISABLED",
   "CLOUD_SANDBOX_NOT_INCLUDED",
+  "SANDBOX_CREDITS_EXHAUSTED",
+  "agents-limit-exceeded",
 ]);
 
 function getSandboxAccessDeniedError(
@@ -352,7 +354,20 @@ export async function resolveEnvironmentConnectionId(
     );
   }
 
-  const onlineMatches = matches.filter(isEnvironmentOnline);
+  let onlineMatches = matches.filter(isEnvironmentOnline);
+  if (onlineMatches.length === 0) {
+    const matchedDeviceIds = new Set(
+      matches.map((environment) => environment.deviceId.trim()),
+    );
+    const [deviceId] = matchedDeviceIds;
+    if (matchedDeviceIds.size === 1 && deviceId) {
+      onlineMatches = response.connections.filter(
+        (environment) =>
+          environment.deviceId.trim() === deviceId &&
+          isEnvironmentOnline(environment),
+      );
+    }
+  }
   if (onlineMatches.length === 0) {
     if (matches.some((environment) => environment.status === "paused")) {
       throw new ComputerResolutionError(

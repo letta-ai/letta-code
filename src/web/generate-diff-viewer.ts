@@ -1,12 +1,9 @@
-import { execFile as execFileCb } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import { promisify } from "node:util";
 import type { FileDiffMetadata } from "@pierre/diffs";
+import { execGitProbe } from "@/utils/git-probe";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import diffViewerTemplate from "./diff-viewer-template.txt";
-
-const execFile = promisify(execFileCb);
 
 const VIEWERS_DIR = join(resolveGlobalConfigDir(), "viewers");
 const GIT_TIMEOUT_MS = 60_000;
@@ -104,12 +101,12 @@ type RenderedDiffFiles = {
 
 async function runGit(cwd: string, args: string[]): Promise<string> {
   try {
-    const { stdout } = await execFile("git", args, {
+    const { stdout } = await execGitProbe(args, {
       cwd,
       maxBuffer: GIT_MAX_BUFFER,
-      timeout: GIT_TIMEOUT_MS,
+      timeoutMs: GIT_TIMEOUT_MS,
     });
-    return stdout?.toString() ?? "";
+    return stdout;
   } catch (error) {
     const gitError = error as GitExecError;
     const stderr = gitError.stderr?.toString().trim();
@@ -233,19 +230,25 @@ async function collectDiff(cwd: string): Promise<{
   ).trim();
   const baseRef = upstream || defaultBranch || "HEAD";
   const baseCommit = (
-    await runGitOptional(cwd, ["merge-base", baseRef, "HEAD"])
+    await runGitOptional(cwd, [
+      "merge-base",
+      "--end-of-options",
+      baseRef,
+      "HEAD",
+    ])
   ).trim();
   const diffBase = baseCommit || baseRef;
+  const revision = ["--end-of-options", diffBase, "--"];
   const untrackedPatch = await buildUntrackedPatch(repoRoot);
   const patchParts = await Promise.all([
-    runGitOptional(repoRoot, ["diff", "--binary", diffBase]),
+    runGitOptional(repoRoot, ["diff", "--binary", ...revision]),
     untrackedPatch,
   ]);
   const patch = patchParts.filter(Boolean).join("\n");
 
   const [diffNames, diffNumstat] = await Promise.all([
-    runGitOptional(repoRoot, ["diff", "--name-status", diffBase]),
-    runGitOptional(repoRoot, ["diff", "--numstat", diffBase]),
+    runGitOptional(repoRoot, ["diff", "--name-status", ...revision]),
+    runGitOptional(repoRoot, ["diff", "--numstat", ...revision]),
   ]);
   const stats = parseNumstat(diffNumstat);
 

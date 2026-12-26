@@ -1,5 +1,6 @@
 import { posix, resolve, win32 } from "node:path";
 import { getCurrentAgentId } from "@/agent/context";
+import { isBuiltinSubagent } from "@/agent/subagents";
 import { runPermissionRequestHooks } from "@/hooks";
 import {
   checkModPermissions,
@@ -27,23 +28,26 @@ import {
   extraShellRuleCommands,
   hasInteractiveStdinInput,
   hasShellRule,
-  shellPermissionCommand,
   skipsShellAutoAllow,
 } from "./exec-shell-permissions";
 import { expandPathArgs } from "./file-path-args";
+import { evaluateFilePolicyGuard } from "./file-policy-guard";
 import {
+  isWholeShellGrant,
   type MatcherOptions,
+  matchBashAllowRules,
   matchesBashPattern,
   matchesFilePattern,
   matchesToolPattern,
 } from "./matcher";
-import { isOwnMemoryWrite } from "./memory-write-allowance";
+import { isOwnMemoryWrite, targetsLettaFiles } from "./memory-write-allowance";
 import { permissionMode } from "./mode";
 import {
   formatBlockedCommandMessage,
   getBlockedCommands,
   matchCommandInput,
 } from "./org-command-policy";
+import { buildPermissionQuery, patchRuleMatcher } from "./permission-query";
 import { isMemoryDirCommand, isReadOnlyShellCommand } from "./read-only-shell";
 import { sessionPermissions } from "./session";
 import type {
@@ -110,6 +114,9 @@ export function checkPermission(
   agentId?: string,
   modTools: Map<string, ModToolDefinition> = getAvailableModToolsRegistry(),
 ): PermissionCheckResult {
+  const blocked = evaluateFilePolicyGuard(toolName, toolArgs, workingDirectory);
+  if (blocked) return blocked;
+  if (toolName === "TrustWorkspace") return { decision: "ask" };
   toolArgs = expandPathArgs(toolName, toolArgs, workingDirectory);
   const engine: PermissionEngine = isPermissionsV2Enabled() ? "v2" : "v1";
   const primary = checkPermissionForEngine(
@@ -234,7 +241,8 @@ function checkPermissionForEngine(
   const permissionToolName = toolNameForPermissionCheck(toolName, toolArgs);
   const canonicalTool = canonicalToolName(permissionToolName);
   const queryTool =
-    engine === "v2" && permissionToolName !== "write_stdin"
+    (engine === "v2" || canonicalTool === "Bash") &&
+    permissionToolName !== "write_stdin"
       ? canonicalTool
       : permissionToolName;
   const query = buildPermissionQuery(queryTool, toolArgs);
@@ -244,46 +252,44 @@ function checkPermissionForEngine(
     permissionToolName === toolName
       ? query
       : buildPermissionQuery(originalQueryTool, toolArgs);
-  const matchesRule = (
-    pattern: string,
-    includeOriginal = false,
-    matchAllShellSegments = false,
-  ): boolean =>
-    matchesPattern(
-      permissionToolName,
-      query,
-      pattern,
-      workingDirectory,
-      engine,
-      matchAllShellSegments,
-    ) ||
-    (includeOriginal &&
-      permissionToolName !== toolName &&
-      matchesPattern(
-        toolName,
-        originalQuery,
-        pattern,
-        workingDirectory,
-        engine,
-        matchAllShellSegments,
-      ));
   const extraCommands =
     canonicalTool === "Bash" ? extraShellRuleCommands(toolName, toolArgs) : [];
-  const matchesGuardRule = (
-    pattern: string,
-    matchAllShellSegments = false,
-  ): boolean =>
-    matchesRule(pattern, true, matchAllShellSegments) ||
-    extraCommands.some((command) =>
+  const matchPatch =
+    canonicalTool === "ApplyPatch"
+      ? patchRuleMatcher(toolArgs.input, workingDirectory)
+      : undefined;
+  const matchesGuardRule = (pattern: string): boolean => {
+    if (matchPatch) return matchPatch(pattern, true);
+    return (
       matchesPattern(
-        "Bash",
-        `Bash(${command})`,
+        permissionToolName,
+        query,
         pattern,
         workingDirectory,
         engine,
-        matchAllShellSegments,
-      ),
+        true,
+      ) ||
+      (permissionToolName !== toolName &&
+        matchesPattern(
+          toolName,
+          originalQuery,
+          pattern,
+          workingDirectory,
+          engine,
+          true,
+        )) ||
+      extraCommands.some((command) =>
+        matchesPattern(
+          "Bash",
+          `Bash(${command})`,
+          pattern,
+          workingDirectory,
+          engine,
+          true,
+        ),
+      )
     );
+  };
   const trace = createTrace(engine, toolName, canonicalTool, query);
   if (canonicalTool === "Bash") {
     const match =
@@ -304,11 +310,7 @@ function checkPermissionForEngine(
   if (policyWriteGuard) {
     traceEvent(trace, "organization-command-policy", policyWriteGuard.reason);
     return {
-      result: {
-        decision: "deny",
-        matchedRule: policyWriteGuard.matchedRule,
-        reason: policyWriteGuard.reason,
-      },
+      result: { decision: "deny", ...policyWriteGuard },
       trace,
     };
   }
@@ -352,7 +354,7 @@ function checkPermissionForEngine(
 
   if (permissions.deny) {
     for (const pattern of permissions.deny) {
-      const matched = matchesGuardRule(pattern, true);
+      const matched = matchesGuardRule(pattern);
       traceEvent(trace, "deny-rule", undefined, pattern, matched);
       if (matched) {
         return {
@@ -369,7 +371,7 @@ function checkPermissionForEngine(
 
   const disallowedTools = cliPermissions.getDisallowedTools();
   for (const pattern of disallowedTools) {
-    const matched = matchesGuardRule(pattern, true);
+    const matched = matchesGuardRule(pattern);
     traceEvent(trace, "cli-disallow-rule", undefined, pattern, matched);
     if (matched) {
       return {
@@ -481,7 +483,11 @@ function checkPermissionForEngine(
     permissionToolName,
     effectiveMode,
   );
-  if (modeOverride) {
+  if (
+    modeOverride &&
+    (effectiveMode !== "acceptEdits" ||
+      !targetsLettaFiles(canonicalTool, toolArgs, workingDirectory))
+  ) {
     const reason = `Permission mode: ${effectiveMode}`;
     traceEvent(trace, "mode-override", reason);
     return {
@@ -494,21 +500,83 @@ function checkPermissionForEngine(
     };
   }
 
-  const allowedTools = cliPermissions.getAllowedTools();
-  for (const pattern of allowedTools) {
-    const matched = matchesRule(pattern);
-    traceEvent(trace, "cli-allow-rule", undefined, pattern, matched);
-    if (matched) {
-      return {
-        result: {
-          decision: "allow",
-          matchedRule: `${pattern} (CLI)`,
-          reason: "Matched --allowedTools flag",
-        },
-        trace,
-      };
+  const allowSources = [
+    [
+      cliPermissions.getAllowedTools(),
+      "cli-allow-rule",
+      " (CLI)",
+      "Matched --allowedTools flag",
+    ],
+    [
+      sessionRules.allow,
+      "session-allow-rule",
+      " (session)",
+      "Matched session allow rule",
+    ],
+    [permissions.allow, "allow-rule", "", "Matched allow rule"],
+  ] as const;
+  const findGrant = (
+    includeSaved: boolean,
+  ): PermissionCheckResult | undefined => {
+    const sources = includeSaved ? allowSources : allowSources.slice(0, 2);
+    if (!sources.some(([rules]) => rules?.length)) return undefined;
+    const matchAllow = (
+      candidate?: string,
+    ): PermissionCheckResult | undefined => {
+      for (const [rules, stage, suffix, reason] of sources) {
+        for (const pattern of rules ?? []) {
+          const matched = matchPatch
+            ? matchPatch(pattern, false)
+            : candidate === undefined
+              ? isWholeShellGrant(pattern, permissionToolName, {
+                  canonicalizeToolNames: engine === "v2",
+                })
+              : matchesPattern(
+                  canonicalTool === "Bash" ? "Bash" : permissionToolName,
+                  candidate,
+                  pattern,
+                  workingDirectory,
+                  engine,
+                  false,
+                );
+          traceEvent(trace, stage, undefined, pattern, matched);
+          if (matched)
+            return { decision: "allow", matchedRule: pattern + suffix, reason };
+        }
+      }
+      return undefined;
+    };
+    if (canonicalTool !== "Bash") return matchAllow(query);
+    return matchBashAllowRules(query, matchAllow, (segment) =>
+      isReadOnlyShellCommand(segment, {
+        allowedPathRoots: getAllowedShellPathRoots(
+          permissions,
+          workingDirectory,
+        ),
+      }),
+    );
+  };
+
+  if (permissions.ask?.length) {
+    const explicit = findGrant(false);
+    if (explicit) return { result: explicit, trace };
+    for (const pattern of permissions.ask) {
+      const matched = matchesGuardRule(pattern);
+      traceEvent(trace, "ask-rule", undefined, pattern, matched);
+      if (matched) {
+        return {
+          result: {
+            decision: "ask",
+            matchedRule: pattern,
+            reason: "Matched ask rule",
+          },
+          trace,
+        };
+      }
     }
   }
+  const grant = findGrant(true);
+  if (grant) return { result: grant, trace };
 
   const isStrictMode = effectiveMode === "strict";
 
@@ -620,59 +688,9 @@ function checkPermissionForEngine(
     }
   }
 
-  if (sessionRules.allow) {
-    for (const pattern of sessionRules.allow) {
-      const matched = matchesRule(pattern);
-      traceEvent(trace, "session-allow-rule", undefined, pattern, matched);
-      if (matched) {
-        return {
-          result: {
-            decision: "allow",
-            matchedRule: `${pattern} (session)`,
-            reason: "Matched session allow rule",
-          },
-          trace,
-        };
-      }
-    }
-  }
-
-  if (permissions.allow) {
-    for (const pattern of permissions.allow) {
-      const matched = matchesRule(pattern);
-      traceEvent(trace, "allow-rule", undefined, pattern, matched);
-      if (matched) {
-        return {
-          result: {
-            decision: "allow",
-            matchedRule: pattern,
-            reason: "Matched allow rule",
-          },
-          trace,
-        };
-      }
-    }
-  }
-
-  if (permissions.ask) {
-    for (const pattern of permissions.ask) {
-      const matched = matchesGuardRule(pattern);
-      traceEvent(trace, "ask-rule", undefined, pattern, matched);
-      if (matched) {
-        return {
-          result: {
-            decision: "ask",
-            matchedRule: pattern,
-            reason: "Matched ask rule",
-          },
-          trace,
-        };
-      }
-    }
-  }
-
   const defaultDecision = getDefaultDecision(
     permissionToolName,
+    workingDirectory,
     toolArgs,
     modTools,
     effectiveMode,
@@ -744,38 +762,6 @@ function getAllowedShellPathRoots(
   return roots;
 }
 
-function buildPermissionQuery(toolName: string, toolArgs: ToolArgs): string {
-  switch (toolName) {
-    case "Read":
-    case "Write":
-    case "Edit":
-    case "Glob":
-    case "Grep":
-    case "ListDir": {
-      const filePath = extractFilePath(toolArgs);
-      return filePath ? `${toolName}(${filePath})` : toolName;
-    }
-
-    case "Bash":
-    case "exec_command": {
-      const command =
-        typeof toolArgs.cmd === "string"
-          ? toolArgs.cmd
-          : typeof toolArgs.command === "string"
-            ? toolArgs.command
-            : Array.isArray(toolArgs.command)
-              ? toolArgs.command.join(" ")
-              : "";
-      return `Bash(${shellPermissionCommand(command, toolArgs)})`;
-    }
-    case "write_stdin":
-      return "Bash(write_stdin)";
-
-    default:
-      return toolName;
-  }
-}
-
 function extractShellCommand(toolArgs: ToolArgs): string | string[] | null {
   const cmd = toolArgs.cmd;
   if (typeof cmd === "string") {
@@ -834,8 +820,26 @@ const SAFE_AUTO_APPROVE_SUBAGENT_TYPES = new Set([
   "memory",
 ]);
 
+function autoApproveCandidate(
+  toolName: string,
+  args?: ToolArgs,
+): string | undefined {
+  const name = args?.subagent_type;
+  return (canonicalToolName(toolName) === "Agent" ||
+    (toolName === "Task" &&
+      args?.harness === undefined &&
+      args?.computer === undefined)) &&
+    args?.agent_id === undefined &&
+    args?.conversation_id === undefined &&
+    typeof name === "string" &&
+    SAFE_AUTO_APPROVE_SUBAGENT_TYPES.has(name)
+    ? name.toLowerCase()
+    : undefined;
+}
+
 function getDefaultDecision(
   toolName: string,
+  workingDirectory: string,
   toolArgs?: ToolArgs,
   modTools: Map<string, ModToolDefinition> = getAvailableModToolsRegistry(),
   mode?: string,
@@ -879,20 +883,8 @@ function getDefaultDecision(
     return "allow";
   }
 
-  if (
-    canonicalToolName(toolName) === "Agent" &&
-    toolArgs?.agent_id === undefined &&
-    toolArgs?.conversation_id === undefined
-  ) {
-    const subagentType =
-      typeof toolArgs?.subagent_type === "string" ? toolArgs.subagent_type : "";
-    if (SAFE_AUTO_APPROVE_SUBAGENT_TYPES.has(subagentType)) {
-      return "allow";
-    }
-    return "ask";
-  }
-
-  return "ask";
+  const name = autoApproveCandidate(toolName, toolArgs);
+  return name && isBuiltinSubagent(name, workingDirectory) ? "allow" : "ask";
 }
 
 export async function checkPermissionWithHooks(
@@ -920,6 +912,7 @@ export async function checkPermissionWithHooks(
     modTools,
   );
 
+  if (toolName === "TrustWorkspace") return result;
   if (result.decision !== "deny") {
     const modDecision = await checkModPermissions(
       {

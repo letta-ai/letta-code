@@ -162,7 +162,7 @@ function formatSummary(affected: AffectedPaths): string {
   return lines.join("\n");
 }
 
-function parsePatch(input: string): FileOperation[] {
+export function parsePatch(input: string): FileOperation[] {
   const normalized = normalizePatchInput(input);
   const lines = normalized.split(/\r?\n/);
 

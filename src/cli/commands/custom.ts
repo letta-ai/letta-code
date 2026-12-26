@@ -136,16 +136,10 @@ async function parseCommandFile(
 }
 
 export function substituteArguments(content: string, args: string): string {
-  let result = content;
-
-  result = result.replace(/\$ARGUMENTS/g, args);
-
   const argParts = args.split(/\s+/).filter(Boolean);
-  for (let i = 0; i < 9; i++) {
-    result = result.replace(new RegExp(`\\$${i + 1}`, "g"), argParts[i] || "");
-  }
-
-  return result;
+  return content.replace(/\$(ARGUMENTS|[1-9])/g, (_, token: string) =>
+    token === "ARGUMENTS" ? args : (argParts[Number(token) - 1] ?? ""),
+  );
 }
 
 export async function expandBashCommands(content: string): Promise<string> {
@@ -159,13 +153,15 @@ export async function expandBashCommands(content: string): Promise<string> {
   const { spawnCommand } = await import("@/tools/impl/bash.js");
   const { getShellEnv } = await import("@/tools/impl/shell-env.js");
 
-  let result = content;
+  let result = "";
+  let offset = 0;
 
   for (const match of matches) {
-    const fullMatch = match[0];
     const command = match[1];
 
     if (!command) continue;
+    result += content.slice(offset, match.index);
+    offset = match.index + match[0].length;
 
     try {
       const cmdResult = await spawnCommand(command, {
@@ -174,18 +170,14 @@ export async function expandBashCommands(content: string): Promise<string> {
         timeout: 10000,
       });
 
-      const output = (cmdResult.stdout + cmdResult.stderr).trim();
-      result = result.replace(fullMatch, output);
+      result += (cmdResult.stdout + cmdResult.stderr).trim();
     } catch (error) {
       const errMsg = error instanceof Error ? error.message : String(error);
-      result = result.replace(
-        fullMatch,
-        `[Error executing ${command}: ${errMsg}]`,
-      );
+      result += `[Error executing ${command}: ${errMsg}]`;
     }
   }
 
-  return result;
+  return result + content.slice(offset);
 }
 
 export async function findCustomCommand(

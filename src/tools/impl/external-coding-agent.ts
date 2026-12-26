@@ -522,6 +522,10 @@ export async function resolveExternalCodingAgentSecretEnv(
   return { ...inherited, ...loadSecrets(parentAgentId) };
 }
 
+const EXTERNAL_WORKER_SECRETS_REMINDER = `${SYSTEM_REMINDER_OPEN}
+Secrets are injected into this process's environment, so dumping environment variables or process command lines (\`env\`, \`printenv\`, \`ps\` args) exposes credentials in tool output and can trigger automatic key revocation. Instead, test whether a single named variable is set without printing its value (for example, \`[ -n "\${VAR_NAME:-}" ]\`), and read non-secret IDs directly by exact name (\`$AGENT_ID\`, \`$LETTA_PARENT_CONVERSATION_ID\`).
+${SYSTEM_REMINDER_CLOSE}`;
+
 export interface ExternalWorkerLaunchEnv {
   env: NodeJS.ProcessEnv;
   secretEnv: Record<string, string>;
@@ -535,16 +539,6 @@ export async function buildExternalWorkerLaunchEnv(
   >,
   deps: Pick<ExternalCodingAgentDependencies, "env" | "resolveSecretEnv"> = {},
 ): Promise<ExternalWorkerLaunchEnv> {
-  const parentMemoryNote = buildParentMemoryNote(options.parentAgentId);
-  const mcpReminder =
-    [
-      parentMemoryNote
-        ? `${SYSTEM_REMINDER_OPEN}\n${parentMemoryNote}\n${SYSTEM_REMINDER_CLOSE}`
-        : undefined,
-      options.mcpReminder,
-    ]
-      .filter(Boolean)
-      .join("\n\n") || undefined;
   const secretEnv = {
     ...(await (deps.resolveSecretEnv ?? resolveExternalCodingAgentSecretEnv)(
       options.parentAgentId,
@@ -585,6 +579,19 @@ export async function buildExternalWorkerLaunchEnv(
     delete env[ACTING_USER_ID_ENV];
   }
   await applyCommandShims(env);
+  const parentMemoryNote = buildParentMemoryNote(options.parentAgentId);
+  const mcpReminder =
+    [
+      parentMemoryNote
+        ? `${SYSTEM_REMINDER_OPEN}\n${parentMemoryNote}\n${SYSTEM_REMINDER_CLOSE}`
+        : undefined,
+      Object.keys(secretEnv).length > 0
+        ? EXTERNAL_WORKER_SECRETS_REMINDER
+        : undefined,
+      options.mcpReminder,
+    ]
+      .filter(Boolean)
+      .join("\n\n") || undefined;
   return { env, secretEnv, mcpReminder };
 }
 

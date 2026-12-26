@@ -1,3 +1,4 @@
+import { hasActiveSubagents } from "@/agent/subagent-state";
 import { createContextTracker } from "@/cli/helpers/context-tracker";
 import { createSharedReminderState } from "@/reminders/state";
 import type { PendingControlRequest } from "@/types/protocol_v2";
@@ -222,9 +223,13 @@ export function evictConversationRuntimeIfIdle(
 export function getListenerStatus(
   listener: ListenerRuntime,
 ): "idle" | "receiving" | "processing" {
+  if (hasActiveSubagents()) return "processing";
   let hasPendingTurns = false;
   for (const runtime of listener.conversationRuntimes.values()) {
-    if (runtime.isProcessing) {
+    if (
+      runtime.isProcessing ||
+      hasRunningBackgroundWork(runtime.agentId, runtime.conversationId)
+    ) {
       return "processing";
     }
     if (runtime.pendingTurns > 0) {

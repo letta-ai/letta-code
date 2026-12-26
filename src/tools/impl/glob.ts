@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
 import { ensureRipgrep, execRipgrep } from "./ripgrep-manager.js";
+import { searchPolicyFlags } from "./search-file-policy";
 import { LIMITS, truncateArray } from "./truncation.js";
 import { validateRequiredParams } from "./validation.js";
 
@@ -68,6 +69,7 @@ export async function glob(args: GlobArgs): Promise<GlobResult> {
     "--no-messages",
     "--glob",
     pattern,
+    ...searchPolicyFlags(baseDir, userCwd),
     baseDir,
   ];
 

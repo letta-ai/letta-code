@@ -79,8 +79,15 @@ export function builtinCatalogModels(
   }
 }
 
+export function nonEmptyEnvValue(
+  value: string | undefined,
+): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : undefined;
+}
+
 function hasEnvValue(value: string | undefined): boolean {
-  return typeof value === "string" && value.length > 0;
+  return nonEmptyEnvValue(value) !== undefined;
 }
 
 function unique(values: readonly string[]): string[] {
@@ -103,12 +110,12 @@ const PI_PROVIDER_ALIASES: Record<string, PiProvider> = {
 export const PI_TUI_DEFAULT_MODEL_IDS: Partial<Record<KnownProvider, string>> =
   {
     "amazon-bedrock": "us.anthropic.claude-opus-5-5",
-    "ant-ling": "Ring-2.6-1T",
+    "ant-ling": "Ling-3.1-flash",
     anthropic: "claude-opus-5-5",
     openai: "gpt-6.2-sol",
     azure: "gpt-6.2-sol",
     "openai-codex": "gpt-6.2-sol",
-    radius: "balanced",
+    radius: "deepseek-v4.1-flash",
     nvidia: "nvidia/nemotron-3.5-super-vl-120b-a12b",
     deepseek: "deepseek-v4-pro",
     google: "gemini-4-argon",
@@ -122,7 +129,7 @@ export const PI_TUI_DEFAULT_MODEL_IDS: Partial<Record<KnownProvider, string>> =
     zai: "glm-5.3",
     "zai-coding-cn": "glm-5.3",
     baseten: "zai-org/GLM-5.3",
-    mistral: "devstral-medium-latest",
+    mistral: "mistral-medium-latest",
     minimax: "MiniMax-M3",
     "minimax-cn": "MiniMax-M3",
     moonshotai: "kimi-k2.7-code",
@@ -130,12 +137,12 @@ export const PI_TUI_DEFAULT_MODEL_IDS: Partial<Record<KnownProvider, string>> =
     huggingface: "moonshotai/Kimi-K2.7-Code",
     fireworks: "accounts/fireworks/models/kimi-k3",
     together: "moonshotai/Kimi-K3",
-    opencode: "kimi-k2.7-code",
+    opencode: "kimi-k3.1-pro",
     "opencode-go": "kimi-k3.1-pro",
     "kimi-coding": "kimi-for-coding",
     meta: "muse-spark-1.3",
-    "cloudflare-workers-ai": "@cf/moonshotai/kimi-k2.7-code",
-    "cloudflare-ai-gateway": "workers-ai/@cf/moonshotai/kimi-k2.7-code",
+    "cloudflare-workers-ai": "@cf/zai-org/glm-5.3",
+    "cloudflare-ai-gateway": "workers-ai/@cf/zai-org/glm-5.3",
     "qwen-token-plan": "qwen3.8-max",
     "qwen-token-plan-cn": "qwen3.8-max",
     "qwen-token-plan-individual": "qwen3.8-max",
@@ -168,7 +175,7 @@ const PI_PROVIDER_OVERRIDES: Partial<
   },
   openrouter: {
     localProviderNames: ["openrouter", LOCAL_OPENROUTER_PROVIDER_NAME],
-    baseUrlEnv: () => process.env.OPENROUTER_BASE_URL,
+    baseUrlEnv: () => nonEmptyEnvValue(process.env.OPENROUTER_BASE_URL),
     headers: () => ({
       "HTTP-Referer": "https://letta.com",
       "X-OpenRouter-Title": "Letta Code",
@@ -190,13 +197,13 @@ const PI_PROVIDER_OVERRIDES: Partial<
   },
   minimax: {
     localProviderNames: ["minimax", LOCAL_MINIMAX_PROVIDER_NAME],
-    baseUrlEnv: () => process.env.MINIMAX_BASE_URL,
+    baseUrlEnv: () => nonEmptyEnvValue(process.env.MINIMAX_BASE_URL),
   },
   moonshotai: {
     providerTypes: ["moonshotai", "moonshot"],
     handlePrefixes: ["moonshotai/", "moonshot/"],
     localProviderNames: ["moonshotai", LOCAL_MOONSHOT_PROVIDER_NAME],
-    baseUrlEnv: () => process.env.MOONSHOT_BASE_URL,
+    baseUrlEnv: () => nonEmptyEnvValue(process.env.MOONSHOT_BASE_URL),
   },
   "kimi-coding": {
     providerTypes: ["kimi-coding", "moonshot_coding"],
@@ -208,8 +215,10 @@ const PI_PROVIDER_OVERRIDES: Partial<
     handlePrefixes: ["google/", "google_ai/"],
     localProviderNames: ["google", LOCAL_GOOGLE_AI_PROVIDER_NAME],
     apiKeyEnv: () =>
-      process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? getEnvApiKey("google"),
-    baseUrlEnv: () => process.env.GOOGLE_GENERATIVE_AI_BASE_URL,
+      nonEmptyEnvValue(process.env.GOOGLE_GENERATIVE_AI_API_KEY) ??
+      nonEmptyEnvValue(getEnvApiKey("google")),
+    baseUrlEnv: () =>
+      nonEmptyEnvValue(process.env.GOOGLE_GENERATIVE_AI_BASE_URL),
     envConfigured: () =>
       hasEnvValue(process.env.GOOGLE_GENERATIVE_AI_API_KEY) ||
       getEnvApiKey("google") !== undefined,
@@ -287,8 +296,8 @@ const LOCAL_ENDPOINT_PROVIDER_SPECS: readonly PiProviderSpec[] = [
     handlePrefixes: ["ollama/"],
     localProviderNames: ["ollama", LOCAL_OLLAMA_PROVIDER_NAME],
     defaultBaseURL: "http://localhost:11434/v1",
-    apiKeyEnv: () => process.env.OLLAMA_LOCAL_API_KEY,
-    baseUrlEnv: () => process.env.OLLAMA_BASE_URL,
+    apiKeyEnv: () => nonEmptyEnvValue(process.env.OLLAMA_LOCAL_API_KEY),
+    baseUrlEnv: () => nonEmptyEnvValue(process.env.OLLAMA_BASE_URL),
     fallbackApiKey: "not-needed",
     localModelDiscovery: "ollama",
     autoDetectLocalEndpoint: true,
@@ -303,8 +312,8 @@ const LOCAL_ENDPOINT_PROVIDER_SPECS: readonly PiProviderSpec[] = [
     handlePrefixes: ["ollama-cloud/"],
     localProviderNames: ["ollama-cloud", LOCAL_OLLAMA_CLOUD_PROVIDER_NAME],
     defaultBaseURL: "https://ollama.com/v1",
-    apiKeyEnv: () => process.env.OLLAMA_API_KEY,
-    baseUrlEnv: () => process.env.OLLAMA_CLOUD_BASE_URL,
+    apiKeyEnv: () => nonEmptyEnvValue(process.env.OLLAMA_API_KEY),
+    baseUrlEnv: () => nonEmptyEnvValue(process.env.OLLAMA_CLOUD_BASE_URL),
     localModelDiscovery: "openai-compatible",
     envConfigured: () => hasEnvValue(process.env.OLLAMA_API_KEY),
     createCustomModel: true,
@@ -317,8 +326,11 @@ const LOCAL_ENDPOINT_PROVIDER_SPECS: readonly PiProviderSpec[] = [
       OPENAI_COMPATIBLE_PI_PROVIDER_ID,
       LOCAL_OPENAI_COMPATIBLE_PROVIDER_NAME,
     ],
+    apiKeyEnv: () => nonEmptyEnvValue(process.env.OPENAI_COMPATIBLE_API_KEY),
+    baseUrlEnv: () => nonEmptyEnvValue(process.env.OPENAI_COMPATIBLE_BASE_URL),
     fallbackApiKey: "not-needed",
     localModelDiscovery: "openai-compatible",
+    envConfigured: () => hasEnvValue(process.env.OPENAI_COMPATIBLE_BASE_URL),
     createCustomModel: true,
   },
   {
@@ -330,8 +342,8 @@ const LOCAL_ENDPOINT_PROVIDER_SPECS: readonly PiProviderSpec[] = [
     handlePrefixes: ["lmstudio/"],
     localProviderNames: ["lmstudio", LOCAL_LMSTUDIO_PROVIDER_NAME],
     defaultBaseURL: "http://127.0.0.1:1234/v1",
-    apiKeyEnv: () => process.env.LMSTUDIO_API_KEY,
-    baseUrlEnv: () => process.env.LMSTUDIO_BASE_URL,
+    apiKeyEnv: () => nonEmptyEnvValue(process.env.LMSTUDIO_API_KEY),
+    baseUrlEnv: () => nonEmptyEnvValue(process.env.LMSTUDIO_BASE_URL),
     fallbackApiKey: "not-needed",
     localModelDiscovery: "openai-compatible",
     autoDetectLocalEndpoint: true,
@@ -346,9 +358,10 @@ const LOCAL_ENDPOINT_PROVIDER_SPECS: readonly PiProviderSpec[] = [
     handlePrefixes: ["llama.cpp/", "llama-cpp/"],
     localProviderNames: ["llama-cpp", LOCAL_LLAMA_CPP_PROVIDER_NAME],
     defaultBaseURL: "http://localhost:8080/v1",
-    apiKeyEnv: () => process.env.LLAMA_CPP_API_KEY,
+    apiKeyEnv: () => nonEmptyEnvValue(process.env.LLAMA_CPP_API_KEY),
     baseUrlEnv: () =>
-      process.env.LLAMA_CPP_BASE_URL ?? process.env.LLAMACPP_BASE_URL,
+      nonEmptyEnvValue(process.env.LLAMA_CPP_BASE_URL) ??
+      nonEmptyEnvValue(process.env.LLAMACPP_BASE_URL),
     fallbackApiKey: "not-needed",
     localModelDiscovery: "openai-compatible",
     autoDetectLocalEndpoint: true,

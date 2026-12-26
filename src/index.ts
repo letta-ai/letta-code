@@ -45,7 +45,7 @@ import { startBrowserDiscoveryServer } from "./browser-discovery-server";
 import {
   extractBackendFlag,
   type ParsedCliArgs,
-  parseCliArgs,
+  parseStartupCliArgs,
   preprocessCliArgs,
   renderCliOptionsHelp,
 } from "./cli/args";
@@ -81,7 +81,7 @@ import {
 } from "./cli/subcommands/router";
 import { disableModsForProcess, shouldDisableMods } from "./mods/disable";
 import { applyStartupPermissionMode } from "./permissions/startup";
-import { assertSupportedBunRuntime } from "./runtime-version";
+import { assertSupportedRuntime } from "./runtime-version";
 import {
   type Settings,
   settingsManager,
@@ -173,6 +173,7 @@ USAGE
   letta -p "..."        One-off prompt in headless mode (no TTY UI)
 
   # maintenance
+  letta trust [--remove]  Enable or revoke project hooks and permissions here
   letta update          Check for updates and install (aliases: upgrade, --update, --upgrade)
   letta memory ...      Memory filesystem subcommands
   letta agents ...      Agents subcommands (JSON-only)
@@ -603,7 +604,7 @@ async function main(): Promise<void> {
   let values: ParsedCliArgs["values"];
   let positionals: ParsedCliArgs["positionals"];
   try {
-    const parsed = parseCliArgs(processedArgs, true);
+    const parsed = parseStartupCliArgs(processedArgs);
     values = parsed.values;
     positionals = parsed.positionals;
   } catch (error) {
@@ -638,7 +639,6 @@ async function main(): Promise<void> {
   await settingsManager.initialize();
   const settings = await settingsManager.getSettingsWithSecureTokens();
   markMilestone("SETTINGS_LOADED");
-
   if (process.env.LETTA_ENABLE_LSP) {
     try {
       const { lspManager } = await import("@/lsp/manager.js");
@@ -2302,6 +2302,6 @@ async function main(): Promise<void> {
     },
   );
 }
-assertSupportedBunRuntime();
+assertSupportedRuntime();
 void startBrowserDiscoveryServer().ready.catch(() => undefined);
 main();

@@ -87,7 +87,7 @@ test("flushes only new excerpts at 90s, then 3m, then every 5m with shared seque
     expect(xml).toContain(`<seq>${index + 1}</seq>\n<status>running</status>`);
     expect(xml).toContain(`<result>${index || "first\nsecond"}</result>`);
     expect(xml).toContain(
-      `<usage>tool_uses: 1\nduration_ms: ${deadline}</usage>`,
+      `<usage>tool_uses: 1\nduration_ms: ${deadline}\nresult_chars: ${String(index || "first\nsecond").length}</usage>`,
     );
     expect(xml).toContain("<transcript>task.log</transcript>");
     expect(extractTaskNotificationsForDisplay(xml).cleanedText).toBe("");
@@ -97,21 +97,33 @@ test("flushes only new excerpts at 90s, then 3m, then every 5m with shared seque
   expect(messages[4]).toContain("<seq>5</seq>\n<status>completed</status>");
 });
 
-test("silence schedules nothing and late text starts the next cooldown from delivery", () => {
-  const { advance, messages, pending } = start();
+test("quiet updates track worker events without replaying flushed text", () => {
+  const { advance, messages, pending, controller } = start();
+  advance(180_000);
+  expect(messages[0]).toContain("last event 180s ago");
   advance(200_000);
+  addProgressText(id, "first");
+  advance(480_000);
+  expect(messages[1]).toContain("last event 280s ago");
+  expect(messages[1]).toContain("<result>first</result>");
+  advance(720_000);
   addToolCall(id, "call", "Read", "{}");
+  advance(780_000);
+  expect(messages[2]).toContain("last event 60s ago");
+  expect(messages[2]).not.toContain("first");
+  controller.abort();
   expect(pending()).toBeUndefined();
-  expect(messages).toHaveLength(0);
+});
+
+test("late first text starts the quiet cooldown from delivery", () => {
+  const { advance, messages, pending } = start();
+  advance(120_000);
   addProgressText(id, "first");
   expect(messages).toHaveLength(1);
-  addProgressText(id, "second");
-  expect(pending()).toBe(380_000);
-  advance(900_000);
-  expect(messages).toHaveLength(2);
-  expect(pending()).toBeUndefined();
-  addProgressText(id, "third");
-  expect(messages).toHaveLength(3);
+  expect(pending()).toBe(300_000);
+  advance(300_000);
+  expect(messages[1]).toContain("last event 180s ago");
+  expect(pending()).toBe(600_000);
 });
 
 test.each(["completed", "failed", "stopped", "aborted"])(
@@ -150,10 +162,12 @@ test("remote events and snapshot fallback feed the same buffer once per entry", 
     recordRemoteTaskEvent(id, {
       ...event,
       seq: 2,
+      at: new Date(45_000).toISOString(),
       type: "reasoning",
       text: "private",
     });
     advance(90_000);
+    expect(messages[0]).toContain("last event 45s ago");
     expect(messages[0]).toContain("<result>stream\nsnapshot</result>");
     expect(getSubagentById(id)?.progressTextCount).toBe(2);
     closeTaskProgressLog(id);

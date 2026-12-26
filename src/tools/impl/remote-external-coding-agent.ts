@@ -17,6 +17,7 @@ import {
   WorkerSandboxExpiredError,
 } from "@/backend/api/environments";
 import { isCloudEnvironmentSelector } from "@/headless-environment-response";
+import { isUnsupportedNodeVersion } from "@/runtime-version";
 import {
   type ExternalWorkerFailureStage,
   reportExternalWorkerLaunchFailure,
@@ -42,10 +43,12 @@ import {
 } from "./remote-connect-retry";
 import {
   formatOutdatedComputerError,
+  formatOutdatedNodeError,
   formatOutdatedSteeringError,
   formatRemoteStartupError,
 } from "./remote-external-startup-errors";
 import {
+  resolveCloudWorkerConnection,
   resolveExternalWorkerComputer,
   resolveQualifiedComputer,
   resolveRemoteLaunchWithRetry,
@@ -54,7 +57,10 @@ import {
   classifyRemoteExternalWorkerControlError,
   OutdatedRemoteWorkerError,
 } from "./remote-external-worker-control-errors";
-import { sendRemoteFollowUpWithReconnect } from "./remote-follow-up-retry";
+import {
+  RemoteFollowUpUnconfirmedError,
+  sendRemoteFollowUpWithReconnect,
+} from "./remote-follow-up-retry";
 import { formatTaskCloudRepositories } from "./task-cloud-options";
 
 export {
@@ -110,14 +116,7 @@ export interface RemoteExternalCodingAgentLaunch {
 export interface RemoteExternalCodingAgentDeps {
   spawn: SpawnRemoteFollowTask;
   requestWorkerPersistence?: boolean;
-  resolveComputer?: (
-    computer: string,
-    parentScope: ParentScope,
-    cloudOptions?: AgentSandboxOptions,
-  ) => Promise<{
-    connectionId: string;
-    environment: ResolvedSandboxEnvironment;
-  }>;
+  resolveComputer?: typeof resolveExternalWorkerComputer;
   connect?: (
     connectionId: string,
     parentScope: ParentScope,
@@ -391,37 +390,30 @@ export async function launchRemoteExternalCodingAgent(
     connectionId: string;
     environment: ResolvedSandboxEnvironment;
   }): string | undefined {
-    if (resolved.environment.metadata?.launch_subagent_notify_caller !== true)
+    const { metadata } = resolved.environment;
+    if (metadata?.nodeVersion && isUnsupportedNodeVersion(metadata.nodeVersion))
+      return formatOutdatedNodeError(computer, metadata.nodeVersion);
+    if (metadata?.launch_subagent_notify_caller !== true)
       return formatOutdatedComputerError(type, computer);
     if (
       type === "antigravity" &&
-      (compareSemver(
-        resolved.environment.metadata?.lettaCodeVersion ?? "",
-        "0.34.71",
-      ) ?? -1) < 0
+      (compareSemver(metadata?.lettaCodeVersion ?? "", "0.34.71") ?? -1) < 0
     )
       return formatOutdatedComputerError(type, computer);
     requestWorkerPersistence =
       deps.requestWorkerPersistence === true &&
-      resolved.environment.metadata?.worker_persists_status === true;
+      metadata?.worker_persists_status === true;
     usesHarnessField =
-      resolved.environment.metadata?.external_fork_context === true ||
-      (compareSemver(
-        resolved.environment.metadata?.lettaCodeVersion ?? "",
-        "0.34.40",
-      ) ?? -1) >= 0;
+      metadata?.external_fork_context === true ||
+      (compareSemver(metadata?.lettaCodeVersion ?? "", "0.34.40") ?? -1) >= 0;
     supportsReasoningEffort =
-      resolved.environment.metadata?.launch_subagent_reasoning_effort ===
-        true ||
-      (compareSemver(
-        resolved.environment.metadata?.lettaCodeVersion ?? "",
-        "0.34.84",
-      ) ?? -1) >= 0;
+      metadata?.launch_subagent_reasoning_effort === true ||
+      (compareSemver(metadata?.lettaCodeVersion ?? "", "0.34.84") ?? -1) >= 0;
     selected = resolved.environment;
     connectionId = resolved.connectionId;
     deviceId = resolved.environment.deviceId;
     environmentId = resolved.environment.id;
-    supportsSteering = resolved.environment.metadata?.subagent_message === true;
+    supportsSteering = metadata?.subagent_message === true;
     return undefined;
   }
   try {
@@ -462,8 +454,8 @@ export async function launchRemoteExternalCodingAgent(
     selected,
     params.signal,
   );
-  const connect = () =>
-    (deps.connect ?? connectRemoteWorker)(connectionId, parentScope);
+  const connect = (id = connectionId) =>
+    (deps.connect ?? connectRemoteWorker)(id, parentScope);
   const toolCallId = params.toolCallId ?? `remote-${randomUUID()}`;
   let client: AppServerClient;
   try {
@@ -471,11 +463,16 @@ export async function launchRemoteExternalCodingAgent(
   } catch (error) {
     return fail("connect", `Can't reach ${computer}: ${errorMessage(error)}`);
   }
+  const resolveFollower =
+    !deps.resolveComputer && isCloudEnvironmentSelector(computer)
+      ? resolveCloudWorkerConnection
+      : resolveComputer;
   const createFollower = () =>
     new RemoteSubagentFollower(
       parentScope,
       toolCallId,
-      connect,
+      async () =>
+        connect((await resolveFollower(deviceId, parentScope)).connectionId),
       deps.reconnectDelayMs ?? 2_000,
     );
   let follower = createFollower();
@@ -598,7 +595,7 @@ export async function launchRemoteExternalCodingAgent(
       } else {
         follower.close();
         const outdated = configureComputer(resolved);
-        if (outdated) throw new Error(outdated);
+        if (outdated) return fail("outdated_computer", outdated);
         params.signal?.throwIfAborted();
         client = await connect();
         follower = createFollower();
@@ -724,14 +721,12 @@ export interface RemoteExternalCodingAgentControl {
 }
 
 export interface RemoteExternalCodingAgentControlDeps {
+  reconnectDelayMs?: number;
   resolveComputer?: (deviceId: string) => Promise<{
     connectionId: string;
     environment: ResolvedSandboxEnvironment;
   }>;
-  connect?: (
-    connectionId: string,
-    parentScope: ParentScope,
-  ) => Promise<AppServerClient>;
+  connect?: RemoteExternalCodingAgentDeps["connect"];
   track?: (args: {
     type: ExternalCodingAgentType;
     agentId: string;
@@ -743,10 +738,9 @@ export interface RemoteExternalCodingAgentControlDeps {
 }
 
 async function connectQualifiedTarget(
-  agentId: string,
-  parentScope: ParentScope,
+  { agentId, parentScope }: RemoteExternalCodingAgentControl,
   deps: RemoteExternalCodingAgentControlDeps,
-  resumeOnly = false,
+  resumeOnly: boolean,
 ) {
   const target = parseExternalCodingAgentId(agentId);
   if (!target?.computer || target.type === "opencode")
@@ -772,11 +766,14 @@ export async function stopRemoteExternalCodingAgent(
   deps: RemoteExternalCodingAgentControlDeps = {},
 ): Promise<{ stopped: boolean }> {
   const requestId = `subagent-stop-${randomUUID()}`;
-  const { target, client } = await connectQualifiedTarget(
-    params.agentId,
-    params.parentScope,
-    deps,
-  );
+  let connected: Awaited<ReturnType<typeof connectQualifiedTarget>>;
+  try {
+    connected = await connectQualifiedTarget(params, deps, true);
+  } catch (error) {
+    if (error instanceof WorkerSandboxExpiredError) return { stopped: false };
+    throw error;
+  }
+  const { target, client } = connected;
   try {
     const response = await client.stopSubagent({
       request_id: requestId,
@@ -804,12 +801,17 @@ export async function sendRemoteExternalCodingAgentMessage(
 }> {
   try {
     return await deliverRemoteExternalCodingAgentMessage(params, deps);
-  } catch (error) {
+  } catch (failure) {
+    const error =
+      failure instanceof RemoteFollowUpUnconfirmedError
+        ? (failure.cause ?? failure)
+        : failure;
     if (
+      params.signal?.aborted ||
       error instanceof WorkerSandboxExpiredError ||
       error instanceof CloudSandboxAccessDeniedError
     )
-      throw error;
+      throw failure;
     const target = parseExternalCodingAgentId(params.agentId);
     reportExternalWorkerLaunchFailure({
       stage:
@@ -824,7 +826,7 @@ export async function sendRemoteExternalCodingAgentMessage(
       conversationId: params.parentScope.conversationId,
       toolCallId: params.toolCallId,
     });
-    throw error;
+    throw failure;
   }
 }
 
@@ -839,8 +841,7 @@ async function deliverRemoteExternalCodingAgentMessage(
   params.signal?.throwIfAborted();
   const requestId = `subagent-message-${randomUUID()}`;
   const { target, client, environment } = await connectQualifiedTarget(
-    params.agentId,
-    params.parentScope,
+    params,
     deps,
     true,
   );
@@ -851,6 +852,7 @@ async function deliverRemoteExternalCodingAgentMessage(
       params.parentScope,
       true,
     );
+    params.signal?.throwIfAborted();
     if (
       params.files?.length &&
       (resolved.environment.id !== environment.id ||
@@ -896,6 +898,8 @@ async function deliverRemoteExternalCodingAgentMessage(
       connect,
       (reconnected) => follower.attach(reconnected),
       target.computer as string,
+      params.signal,
+      deps.reconnectDelayMs,
     );
   } catch (error) {
     follower.close();
@@ -942,6 +946,7 @@ async function deliverRemoteExternalCodingAgentMessage(
     const resolved = await (deps.resolveComputer ?? resolveQualifiedComputer)(
       target.computer as string,
       params.parentScope,
+      true,
     );
     const stopClient = await (deps.connect ?? connectRemoteWorker)(
       resolved.connectionId,

@@ -2,8 +2,10 @@ import { expect, jest, spyOn, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { MEMFS_DISABLED_TAG } from "@/agent/agent-tags";
 import { DeterministicPongExecutor } from "@/backend/dev/headless-turn-executor";
 import { SANDBOX_READONLY_MEMORY_ENV } from "@/sandbox/spec";
+import { settingsManager } from "@/settings-manager";
 import { createTempGitRepo } from "@/test-utils/temp-git-repo";
 import * as processRunner from "@/utils/bounded-process";
 import { LocalBackend } from "./local-backend";
@@ -233,6 +235,59 @@ test("read-only conversations compile committed memory without repairing hooks o
     if (previous === undefined) delete process.env[SANDBOX_READONLY_MEMORY_ENV];
     else process.env[SANDBOX_READONLY_MEMORY_ENV] = previous;
     repo.cleanup();
+    await rm(storageDir, { recursive: true, force: true });
+  }
+});
+
+test("omits memory_metadata when memfs is disabled", async () => {
+  const storageDir = await mkdtemp(join(tmpdir(), "prompt-no-memfs-"));
+  const executor = new DeterministicPongExecutor();
+  const dispatch = spyOn(executor, "execute");
+  const backend = new LocalBackend({
+    storageDir,
+    memfsEnabled: true,
+    executor,
+  });
+  const originalConfigDir = process.env.LETTA_CONFIG_DIR;
+  try {
+    await settingsManager.reset();
+    process.env.LETTA_CONFIG_DIR = join(storageDir, "config");
+    await settingsManager.initialize();
+    const bareSystem =
+      "You are a subagent inside a deterministic workflow. Return raw data.";
+    const agent = await backend.createAgent({
+      name: "StatelessWorker",
+      system: bareSystem,
+      tags: [MEMFS_DISABLED_TAG],
+    });
+    const stream = await backend.createConversationMessageStream("default", {
+      agent_id: agent.id,
+      messages: [{ role: "user", content: "ping" }],
+    });
+    for await (const _ of stream) {
+    }
+    const dispatchedPrompt = dispatch.mock.calls.at(-1)?.[0].systemPrompt;
+    expect(dispatchedPrompt).toBe(bareSystem);
+
+    const withPlaceholder = await compileLocalSystemPrompt({
+      conversationId: "default",
+      includeMemfs: false,
+      agent: {
+        id: agent.id,
+        name: "StatelessWorker",
+        system: "Start {CORE_MEMORY} end",
+        tags: [MEMFS_DISABLED_TAG],
+        model: "",
+        model_settings: {},
+      },
+    });
+    expect(withPlaceholder.coreMemory).toBe("");
+    expect(withPlaceholder.content).toBe("Start  end");
+  } finally {
+    await settingsManager.reset();
+    if (originalConfigDir === undefined) delete process.env.LETTA_CONFIG_DIR;
+    else process.env.LETTA_CONFIG_DIR = originalConfigDir;
+    dispatch.mockRestore();
     await rm(storageDir, { recursive: true, force: true });
   }
 });

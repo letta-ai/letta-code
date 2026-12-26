@@ -33,7 +33,10 @@ import {
 import { applyStartupPermissionMode } from "@/permissions/startup";
 import { settingsManager } from "@/settings-manager";
 import { getListenerTelemetrySurface, telemetry } from "@/telemetry";
-import { shutdownMonitors } from "@/tools/impl/monitor";
+import {
+  shutdownMonitors,
+  stopMonitorsForProcessExit,
+} from "@/tools/impl/monitor";
 import { CHANNEL_SERVICE_COMMAND_TYPES } from "@/types/service-protocol";
 import { isDebugEnabled } from "@/utils/debug";
 import { suppressStartupLogMarker } from "@/utils/startup-log-boundary";
@@ -65,6 +68,7 @@ import {
 } from "@/websocket/listener/manual-instance-lock";
 import { deriveOrgDeviceId } from "@/websocket/listener/org-credentials";
 import { flushRemoteSettingsWrites } from "@/websocket/listener/remote-settings";
+import { adoptListenerStateScope } from "@/websocket/listener/state/listener-state-migration";
 import type {
   ListenerClientReplacement,
   ListenerRuntime,
@@ -145,7 +149,27 @@ function shouldAcquireStandaloneListenerLock(): boolean {
   );
 }
 
+type ShutdownSignal = "SIGINT" | "SIGHUP" | "SIGTERM";
+
+async function closeListenerResources(
+  closeChannelGateway: () => Promise<void>,
+  signal?: ShutdownSignal,
+): Promise<void> {
+  stopMonitorsForProcessExit();
+  try {
+    await closeChannelGateway();
+    if (signal) {
+      const { stopListenerClient, isListenerActive } = await import(
+        "@/websocket/listen-client"
+      );
+      if (isListenerActive()) stopListenerClient();
+    }
+  } catch {}
+  await shutdownMonitors();
+}
+
 export const __listenSubcommandTestUtils = {
+  closeListenerResources,
   createListenerProcessAnchorPromise,
   flushListenerTelemetryEnd,
   getListenerServerUrl,
@@ -270,44 +294,27 @@ export async function runListenSubcommand(
       );
     }
   };
-  const handleShutdownSignal = async (
-    signal: "SIGINT" | "SIGHUP" | "SIGTERM",
-  ): Promise<void> => {
-    if (isShuttingDown) return;
-    isShuttingDown = true;
-    try {
-      await closeChannelGateway();
-      const { stopListenerClient, isListenerActive } = await import(
-        "@/websocket/listen-client"
-      );
-      if (isListenerActive()) {
-        stopListenerClient();
-      }
-    } catch {}
-    await shutdownMonitors();
-    await flushRemoteSettingsWrites();
-    await releaseManualListenerLock();
-    await flushListenerTelemetryEnd(`listener_${signal.toLowerCase()}`);
-    process.exit(0);
-  };
-
-  process.once("SIGTERM", () => void handleShutdownSignal("SIGTERM"));
-  process.once("SIGINT", () => void handleShutdownSignal("SIGINT"));
-  process.once("SIGHUP", () => void handleShutdownSignal("SIGHUP"));
-
   const exitWithTelemetry = async (
     code: number,
     exitReason: string,
+    signal?: ShutdownSignal,
   ): Promise<never> => {
-    try {
-      await closeChannelGateway();
-    } catch {}
-    await shutdownMonitors();
+    await closeListenerResources(closeChannelGateway, signal);
     await flushRemoteSettingsWrites();
     await releaseManualListenerLock();
     await flushListenerTelemetryEnd(exitReason);
     process.exit(code);
   };
+
+  const handleShutdownSignal = (signal: ShutdownSignal) => {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+    void exitWithTelemetry(0, `listener_${signal.toLowerCase()}`, signal);
+  };
+
+  process.once("SIGTERM", () => handleShutdownSignal("SIGTERM"));
+  process.once("SIGINT", () => handleShutdownSignal("SIGINT"));
+  process.once("SIGHUP", () => handleShutdownSignal("SIGHUP"));
 
   await settingsManager.loadLocalProjectSettings();
 
@@ -391,7 +398,7 @@ export async function runListenSubcommand(
     const deviceId = organizationId
       ? deriveOrgDeviceId(baseDeviceId, organizationId)
       : baseDeviceId;
-    if (spawnerDeviceId)
+    if (spawnerDeviceId || organizationId)
       process.env.LETTA_RUNTIME_ENVIRONMENT_DEVICE_ID = deviceId;
     const startupMode = await resolveListenerStartupMode(
       channelNames,
@@ -489,6 +496,7 @@ export async function runListenSubcommand(
           throw lockError;
         }
       }
+      await adoptListenerStateScope(registerOptions.listenerInstanceId);
     }
     const readiness = createListenerReadinessController(
       channelNames.length > 0 || restoreEnabledChannels,

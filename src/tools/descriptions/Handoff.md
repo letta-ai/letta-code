@@ -1,6 +1,8 @@
 # Handoff
 
-Hand off a task to a subagent running on this or a remote machine. The subagent inherits your secrets and MCP tools. Use Agent for parallel Letta Code work on this computer.
+Hand off a task to a subagent running on this or a remote machine: coding and PRs, multi-step investigations, audits and analysis, training runs, and anything else that needs a repository checkout, installs, builds, or another computer. The subagent inherits your secrets and MCP tools. Use Agent for bounded work that needs this conversation, local files or state, or memory and recall.
+
+On a connected desktop computer, external harnesses with built-in computer use (such as `codex`) can operate local apps and signed-in browsers through their computer-use tools; keep existing sandbox browser sessions on the machine that owns them. Prefer `gpt-6.1-terra` for visual or GUI-heavy `codex` tasks when available.
 
 Use SendAgentMessage with the Agent ID from the launch receipt to steer or continue the worker. Continue your own work until notified, then relay the result. Report pending work as still running.
 

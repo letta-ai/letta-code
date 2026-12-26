@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
 import { ensureRipgrep, execRipgrep } from "./ripgrep-manager.js";
+import { searchPolicyFlags } from "./search-file-policy";
 import { LIMITS, truncateByChars } from "./truncation.js";
 import { validateRequiredParams } from "./validation.js";
 
@@ -68,7 +69,7 @@ export async function grep(args: GrepArgs): Promise<GrepResult> {
 
   const rgArgs: string[] = [];
   if (output_mode === "files_with_matches") rgArgs.push("-l");
-  else if (output_mode === "count") rgArgs.push("-c");
+  else if (output_mode === "count") rgArgs.push("-c", "--with-filename");
   if (output_mode === "content") {
     if (context !== undefined) rgArgs.push("-C", context.toString());
     else {
@@ -81,14 +82,10 @@ export async function grep(args: GrepArgs): Promise<GrepResult> {
   if (fileType) rgArgs.push("--type", fileType);
   if (glob) rgArgs.push("--glob", glob);
   if (multiline) rgArgs.push("-U", "--multiline-dotall");
-  rgArgs.push(pattern);
-  if (searchPath)
-    rgArgs.push(
-      path.isAbsolute(searchPath)
-        ? searchPath
-        : path.resolve(userCwd, searchPath),
-    );
-  else rgArgs.push(userCwd);
+  const root = path.resolve(userCwd, searchPath || ".");
+  rgArgs.push(...searchPolicyFlags(root, userCwd));
+  if (pattern.startsWith("-")) rgArgs.push("--");
+  rgArgs.push(pattern, root);
 
   try {
     const { stdout } = await execRipgrep(rgPath, rgArgs, {

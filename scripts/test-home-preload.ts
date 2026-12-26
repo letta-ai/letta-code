@@ -1,5 +1,5 @@
 import { afterAll, afterEach } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 
@@ -49,7 +49,7 @@ process.env.LETTA_TEST_HOME = testHome;
 process.env.HOME = testHome;
 process.env.USERPROFILE = testHome;
 process.env.LETTA_TEST_SECRETS_SERVICE_PREFIX = `letta-code-test-${process.pid}-${basename(testHome)}`;
-process.env.LETTA_CODE_TELEM ??= "0";
+process.env.LETTA_CODE_TELEM = "0";
 
 os.homedir = () => testHome;
 
@@ -60,6 +60,20 @@ afterEach(() => {
   routes.clearAllRoutes();
   routes.__testOverrideLoadRoutes(null);
   routes.__testOverrideSaveRoutes(null);
+});
+
+const { settingsManager } = await import("@/settings-manager");
+Bun.plugin({
+  name: "reset-settings-after-test-file",
+  setup(build) {
+    build.onLoad({ filter: /\.test\.tsx?$/ }, ({ path }) => {
+      afterAll(() => settingsManager.reset());
+      return {
+        contents: readFileSync(path, "utf8"),
+        loader: path.endsWith(".tsx") ? "tsx" : "ts",
+      };
+    });
+  },
 });
 
 if (!configuredTestHome) {

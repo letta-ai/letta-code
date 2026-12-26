@@ -24,6 +24,12 @@ export function wireScopeKey(scope?: WireScope | null): string {
     : "";
 }
 
+export class WireBudgetExceededError extends Error {
+  constructor() {
+    super("Outbound frame exceeds the wire byte budget");
+  }
+}
+
 export function encodeWireJson(
   value: unknown,
   maxBytes: number = WIRE_LIMITS.SCOPE_BYTES,
@@ -35,8 +41,7 @@ export function encodeWireJson(
       : value;
   const json = JSON.stringify(body, (key, item: unknown) => {
     budget -= 1 + key.length + (typeof item === "string" ? item.length : 0);
-    if (budget < 0)
-      throw new Error("Outbound frame exceeds the wire byte budget");
+    if (budget < 0) throw new WireBudgetExceededError();
     return item;
   });
   if (
@@ -44,7 +49,7 @@ export function encodeWireJson(
     !json.startsWith("{") ||
     Buffer.byteLength(json) > maxBytes
   )
-    throw new Error("Outbound frame exceeds the wire byte budget");
+    throw new WireBudgetExceededError();
   return json;
 }
 

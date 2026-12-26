@@ -95,6 +95,18 @@ const cloudResolutionCases: {
     attempts: 1,
     connects: false,
     sandboxStatus: 403,
+    sandboxError: {
+      errorCode: "agents-limit-exceeded",
+      message: "Agent limit reached.",
+    },
+    expectedDenial: true,
+  },
+  {
+    parent: "default",
+    status: 200,
+    attempts: 1,
+    connects: false,
+    sandboxStatus: 403,
     sandboxError: { errorCode: "FORBIDDEN", message: "Forbidden" },
     errorCode: "cloud_sandbox_create_failed",
     httpStatus: 403,
@@ -378,9 +390,12 @@ test.each([
   { version: "0.34.70", supported: false },
   { version: undefined, supported: false },
   { version: "0.34.71", supported: true },
+  { version: "0.34.71", nodeVersion: "v20.19.0", supported: false },
+  { version: "0.34.71", nodeVersion: "21.7.3", supported: false },
+  { version: "0.34.71", nodeVersion: "v22.0.0", supported: true },
 ])(
   "remote Antigravity listener compatibility (%j)",
-  async ({ version, supported }) => {
+  async ({ version, supported, nodeVersion }) => {
     const trackError = spyOn(telemetry, "trackError").mockImplementation(
       () => {},
     );
@@ -423,6 +438,7 @@ test.each([
             firstSeenAt: 1,
             metadata: {
               launch_subagent_notify_caller: true,
+              nodeVersion,
               ...(version === undefined ? {} : { lettaCodeVersion: version }),
             },
           },
@@ -447,7 +463,9 @@ test.each([
     } else {
       expect(result).toEqual({
         success: false,
-        error: formatOutdatedComputerError("antigravity", "worker"),
+        error: nodeVersion
+          ? expect.any(String)
+          : formatOutdatedComputerError("antigravity", "worker"),
       });
       expect(connect).not.toHaveBeenCalled();
       expect(trackError.mock.calls[0]?.[2]).toEqual(

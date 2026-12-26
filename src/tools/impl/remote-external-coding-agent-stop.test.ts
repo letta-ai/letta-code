@@ -1,6 +1,7 @@
 import {
   afterEach,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   mock,
@@ -24,6 +25,7 @@ import type { LaunchSubagentCommand } from "@/types/subagent-protocol";
 import { backgroundTasks } from "./process_manager";
 import {
   launchRemoteExternalCodingAgent,
+  REMOTE_EXTERNAL_WORKER_STOPPED,
   type SpawnRemoteFollowTask,
 } from "./remote-external-coding-agent";
 import { REMOTE_LAUNCH_OFFLINE_BACKOFFS_MS } from "./remote-external-worker-computer";
@@ -129,6 +131,11 @@ afterEach(async () => {
 });
 
 describe("remote fork context", () => {
+  beforeEach(() => {
+    spyOn(telemetry, "trackError").mockImplementation(() => {});
+    spyOn(telemetry, "flush").mockResolvedValue(undefined);
+  });
+
   test("stops before contacting the destination if the source cannot read history", async () => {
     const backend = getBackend();
     spyOn(backend, "getConversationForkContext").mockRejectedValue(
@@ -295,15 +302,19 @@ describe("remote launch during a listener reconnect", () => {
   });
 });
 
-describe("TaskStop while a remote follower is reconnecting", () => {
-  test("abort wakes a reconnect that never settles", async () => {
+test.each([
+  ["build-box", true],
+  ["cloud", false],
+] as const)(
+  "TaskStop ends a pending reconnect on %s when the remote confirms stopped=%j",
+  async (computer, stopped) => {
     const first = new DroppableComputer();
     let connects = 0;
-    const reconnecting = Promise.withResolvers<void>();
+    const reconnecting = Promise.withResolvers<string>();
     const launched = await launchRemoteExternalCodingAgent(
       {
         type: "claude-code",
-        computer: "build-box",
+        computer,
         prompt: "Fix the bug",
         description: "Fix the bug",
         toolCallId: "call-1",
@@ -312,13 +323,13 @@ describe("TaskStop while a remote follower is reconnecting", () => {
       {
         spawn,
         reconnectDelayMs: 1,
-        resolveComputer: async () => ({
-          connectionId: "conn-1",
+        resolveComputer: async (computer) => ({
+          connectionId: computer === environment.deviceId ? "conn-2" : "conn-1",
           environment,
         }),
-        connect: () => {
+        connect: (connectionId) => {
           if (connects++ === 0) return Promise.resolve(first.asClient());
-          reconnecting.resolve();
+          reconnecting.resolve(connectionId);
           return new Promise<AppServerClient>(() => {});
         },
       },
@@ -326,19 +337,35 @@ describe("TaskStop while a remote follower is reconnecting", () => {
     if (!launched.success) throw new Error(launched.error);
 
     first.drop();
-    await reconnecting.promise;
+    const target = await reconnecting.promise;
+
+    const task = backgroundTasks.get(launched.task_id);
+    const unconfirmed = await task_stop(
+      { task_id: launched.task_id },
+      {
+        stopRemoteExternal: async () => {
+          throw new Error("Connection lost");
+        },
+      },
+    );
+    expect(unconfirmed.killed).toBe(false);
+    expect(task?.abortController?.signal.aborted).toBe(false);
+    expect(task?.status).toBe("running");
 
     const result = await task_stop(
       { task_id: launched.task_id },
       {
-        stopRemoteExternal: async () => ({ stopped: true }),
+        stopRemoteExternal: async () => ({ stopped }),
         completionTimeoutMs: 2_000,
       },
     );
-    expect(result).toEqual({
-      killed: true,
-      output: "Stopped the remote external subagent",
-    });
-    expect(backgroundTasks.get(launched.task_id)?.status).toBe("failed");
-  });
-});
+    expect(result.killed).toBe(true);
+    expect(task?.abortController?.signal.reason).toBe(
+      REMOTE_EXTERNAL_WORKER_STOPPED,
+    );
+    expect(task?.status).toBe("failed");
+    expect(task?.lifecycle?.outcome?.status).toBe("stopped");
+    expect(task?.cleanupTimer).toBeDefined();
+    expect(target).toBe("conn-2");
+  },
+);

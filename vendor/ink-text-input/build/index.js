@@ -28,7 +28,7 @@ export function isControlSequence(input, key) {
     return false;
 }
 
-function TextInput({ value: originalValue, placeholder = '', focus = true, mask, highlightPastedText = false, showCursor = true, onChange, onSubmit, externalCursorOffset, onCursorOffsetChange }) {
+function TextInput({ value: originalValue, placeholder = '', focus = true, mask, highlightPastedText = false, showCursor = true, onChange, onSubmit, externalCursorOffset, onCursorOffsetChange, ignoreCtrlWordKeys = false }) {
     const [state, setState] = useState({ cursorOffset: (originalValue || '').length, cursorWidth: 0, killBuffer: '' });
     const { cursorOffset, cursorWidth, killBuffer } = state;
     const latestValueRef = useRef(originalValue || '');
@@ -75,6 +75,9 @@ function TextInput({ value: originalValue, placeholder = '', focus = true, mask,
         }
     }
     useInput((input, key) => {
+        if (ignoreCtrlWordKeys && key.ctrl && (key.backspace || key.leftArrow || key.rightArrow)) {
+            return;
+        }
         if (isControlSequence(input, key)) {
             return;
         }

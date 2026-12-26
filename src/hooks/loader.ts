@@ -1,6 +1,5 @@
 import { settingsManager } from "@/settings-manager";
 import { debugLog } from "@/utils/debug";
-import { isProjectSettingsPathGlobal } from "@/utils/settings-path";
 import { subagentToolAliases } from "@/utils/subagent-tool-names";
 import {
   type HookCommand,
@@ -17,12 +16,6 @@ import {
 
 export function clearHooksCache(): void {}
 
-function isProjectSettingsPathCollidingWithGlobal(
-  workingDirectory: string,
-): boolean {
-  return isProjectSettingsPathGlobal(workingDirectory);
-}
-
 export function loadGlobalHooks(): HooksConfig {
   try {
     return settingsManager.getSettings().hooks || {};
@@ -35,17 +28,11 @@ export function loadGlobalHooks(): HooksConfig {
 export async function loadProjectHooks(
   workingDirectory: string = process.cwd(),
 ): Promise<HooksConfig> {
-  if (isProjectSettingsPathCollidingWithGlobal(workingDirectory)) {
-    return {};
-  }
-
+  if (!settingsManager.isWorkspaceTrusted(workingDirectory)) return {};
   try {
-    try {
-      settingsManager.getProjectSettings(workingDirectory);
-    } catch {
-      await settingsManager.loadProjectSettings(workingDirectory);
-    }
-    return settingsManager.getProjectSettings(workingDirectory)?.hooks || {};
+    return (
+      (await settingsManager.loadProjectSettings(workingDirectory)).hooks ?? {}
+    );
   } catch (error) {
     debugLog("hooks", "loadProjectHooks: Settings not available", error);
     return {};
@@ -55,14 +42,11 @@ export async function loadProjectHooks(
 export async function loadProjectLocalHooks(
   workingDirectory: string = process.cwd(),
 ): Promise<HooksConfig> {
+  if (!settingsManager.isWorkspaceTrusted(workingDirectory)) return {};
   try {
-    try {
-      settingsManager.getLocalProjectSettings(workingDirectory);
-    } catch {
-      await settingsManager.loadLocalProjectSettings(workingDirectory);
-    }
     return (
-      settingsManager.getLocalProjectSettings(workingDirectory)?.hooks || {}
+      (await settingsManager.loadLocalProjectSettings(workingDirectory))
+        .hooks ?? {}
     );
   } catch (error) {
     debugLog("hooks", "loadProjectLocalHooks: Settings not available", error);

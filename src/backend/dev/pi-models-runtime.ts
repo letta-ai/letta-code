@@ -46,6 +46,7 @@ import {
 } from "./pi-provider-mod-registry";
 import {
   getPiProviderSpec,
+  nonEmptyEnvValue,
   OPENAI_COMPATIBLE_PI_PROVIDER_ID,
   type PiProvider,
 } from "./pi-provider-registry";
@@ -125,17 +126,21 @@ function resolveLocalEndpointConnection(
     if (record) break;
   }
   const baseURL =
-    record?.base_url ?? spec.baseUrlEnv?.() ?? spec.defaultBaseURL ?? "";
+    nonEmptyEnvValue(record?.base_url) ??
+    nonEmptyEnvValue(spec.baseUrlEnv?.()) ??
+    spec.defaultBaseURL ??
+    "";
+  const configured = record !== null || spec.envConfigured?.() === true;
   const apiKey =
-    localProviderApiKeyFromRecord(record) ??
-    spec.apiKeyEnv?.() ??
-    (record !== null || spec.autoDetectLocalEndpoint === true
+    nonEmptyEnvValue(localProviderApiKeyFromRecord(record)) ??
+    nonEmptyEnvValue(spec.apiKeyEnv?.()) ??
+    (configured || spec.autoDetectLocalEndpoint === true
       ? spec.fallbackApiKey
       : undefined);
   return {
     baseURL,
     apiKey,
-    configured: record !== null || spec.envConfigured?.() === true,
+    configured,
   };
 }
 
