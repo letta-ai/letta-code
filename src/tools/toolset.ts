@@ -22,6 +22,7 @@ import { settingsManager } from "@/settings-manager";
 import { OPENAI_COMPATIBLE_PROXY_UPDATE_ARG } from "@/utils/openai-endpoint";
 import { isRecord } from "@/utils/type-guards";
 import { getStoredClientPreferences } from "./client-preferences";
+import { isListenerCodeModeEnabled } from "./client-tool-serialization";
 import {
   getExecutionContextById,
   getInternalToolName,
@@ -241,7 +242,11 @@ export async function prepareToolExecutionContextForResolvedTarget(params: {
     modelIdentifier && modelIdentifier.length > 0
       ? (resolveModel(modelIdentifier) ?? modelIdentifier)
       : null;
-  const effectiveToolsetPreference = clientToolset?.base ?? toolsetPreference;
+  const effectiveToolsetPreference =
+    clientToolset?.base ??
+    (toolsetPreference === "auto" && isListenerCodeModeEnabled()
+      ? "codemode"
+      : toolsetPreference);
   const includedToolNames = resolveIncludedToolNames(clientToolset?.include);
 
   const resolvedToolset =

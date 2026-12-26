@@ -1,3 +1,4 @@
+import { getRuntimeSessionSource } from "@/runtime-context";
 import { codeModeSignatures } from "@/tools/code-mode-signatures";
 import { debugLog } from "@/utils/debug";
 import {
@@ -21,6 +22,25 @@ const CODE_MODE_TOP_LEVEL = new Set([
   "AskUserQuestion",
   "TrustWorkspace",
 ]);
+
+const LISTENER_DIRECT_TOOLS = new Set([
+  "Memory",
+  "Skill",
+  "EnterWorktree",
+  "ExitWorktree",
+  "SetWorkingDirectory",
+  "TaskCreate",
+  "TaskGet",
+  "TaskList",
+  "TaskUpdate",
+]);
+
+export function isListenerCodeModeEnabled(): boolean {
+  return (
+    process.env.LETTA_LISTENER_CODE_MODE === "1" &&
+    getRuntimeSessionSource() === "listen"
+  );
+}
 
 export const SCRIPT_EXCLUDED_TOOLS = new Set([
   "CodeModeWait",
@@ -97,8 +117,11 @@ export function serializeClientTools(
     ...externalClientTools,
     ...modTools.values(),
   ];
+  const listenerCodeMode = codeModeOnly && isListenerCodeModeEnabled();
   const isDirect = (name: string) =>
-    CODE_MODE_TOP_LEVEL.has(name) || externalTools.has(name);
+    CODE_MODE_TOP_LEVEL.has(name) ||
+    externalTools.has(name) ||
+    (listenerCodeMode && LISTENER_DIRECT_TOOLS.has(name));
   const signatures =
     registry.has("CodeMode") &&
     !externalTools.has("CodeMode") &&

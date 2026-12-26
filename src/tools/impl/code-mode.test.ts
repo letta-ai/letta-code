@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { executeApprovalBatch } from "@/agent/approval-execution";
 import { createLocalEphemeralConversation } from "@/agent/ephemeral-conversation";
+import { getScopedMemoryFilesystemRoot } from "@/agent/memory-filesystem";
 import { configureBackendMode, getBackend } from "@/backend";
 import { resolveBackendMode } from "@/backend/backend-mode";
 import { prepareHeadlessToolExecutionContext } from "@/headless-tool-context";
@@ -31,7 +32,10 @@ import {
   setExternalToolExecutor,
 } from "@/tools/manager";
 import type { RequestScriptApproval } from "@/tools/script-approval";
-import { prepareToolExecutionContextForResolvedTarget } from "@/tools/toolset";
+import {
+  prepareToolExecutionContextForResolvedTarget,
+  prepareToolExecutionContextForScope,
+} from "@/tools/toolset";
 import {
   clearPendingMessages,
   type QueuedMessage,
@@ -422,6 +426,72 @@ test("keeps stored data and state within a conversation while isolating bindings
     null,
     "undefined",
   ]);
+});
+
+test("listener Code Mode keeps context and external tools direct and respects turn overrides", async () => {
+  const { agent, conversationId } = await createLocalEphemeralConversation({
+    model: "anthropic/claude-sonnet-4-6",
+    systemPromptCustom: "listener toolset test",
+  });
+  const root = getScopedMemoryFilesystemRoot(agent.id);
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, "MEMORY.md"), "# Memory");
+  registerExternalTools([
+    { name: "fetch_thread", description: "Fetch a thread", parameters: {} },
+  ]);
+  const prepare = (
+    base?: "none",
+    sessionSource: "listen" | "headless" = "listen",
+  ) =>
+    runWithRuntimeContext({ sessionSource }, () =>
+      prepareToolExecutionContextForScope({
+        agentId: agent.id,
+        conversationId,
+        cachedAgent: agent,
+        clientToolset: { base },
+        workingDirectory: home,
+        permissionModeState: { mode: "unrestricted" },
+      }),
+    );
+  const previous = process.env.LETTA_LISTENER_CODE_MODE;
+  process.env.LETTA_LISTENER_CODE_MODE = "1";
+  try {
+    const { preparedToolContext } = await prepare();
+    const names = preparedToolContext.clientTools.map((tool) => tool.name);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        "Memory",
+        "Skill",
+        "fetch_thread",
+        "Handoff",
+        "TaskCreate",
+      ]),
+    );
+    expect(names).not.toContain("Bash");
+    const toolContextId = preparedToolContext.contextId;
+    const result = await runWithRuntimeContext({ toolContextId }, () =>
+      executeTool(
+        "CodeMode",
+        { code: 'return await sh("printf listener-ok")' },
+        { toolContextId },
+      ),
+    );
+    expect(result.toolReturn).toContain("listener-ok");
+    expect((await prepare("none")).preparedToolContext.loadedToolNames).toEqual(
+      [],
+    );
+    expect(
+      (await prepare(undefined, "headless")).preparedToolContext
+        .loadedToolNames,
+    ).toContain("Bash");
+    delete process.env.LETTA_LISTENER_CODE_MODE;
+    expect((await prepare()).preparedToolContext.loadedToolNames).toContain(
+      "Bash",
+    );
+  } finally {
+    if (previous === undefined) delete process.env.LETTA_LISTENER_CODE_MODE;
+    else process.env.LETTA_LISTENER_CODE_MODE = previous;
+  }
 });
 
 test("honors the requested toolset when preparing an agent turn", async () => {
