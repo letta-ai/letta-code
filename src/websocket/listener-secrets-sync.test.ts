@@ -114,7 +114,8 @@ describe("listener secrets sync", () => {
     }
     expect(resolveFirst).toBeDefined();
 
-    invalidateSecretsCacheForAgent(listener, "agent-listener-secret");
+    linkSecretsVault("conv-refreshing", "agent-listener-secret");
+    invalidateSecretsCacheForAgent(listener, "conv-refreshing");
     const second = ensureSecretsHydratedForAgent(
       listener,
       "agent-listener-secret",

@@ -50,10 +50,7 @@ import {
 import type { ConversationPermissionModeState } from "./permission-mode";
 import { retryApprovalRecoveryRead } from "./recovery-read";
 import { hasInterruptedCacheForScope, markLocalTurnScope } from "./runtime";
-import {
-  ensureSecretsHydratedForAgent,
-  invalidateSecretsForInput,
-} from "./secrets-sync";
+import { ensureSecretsHydratedForAgent } from "./secrets-sync";
 import { emitListenerTurnStart } from "./turn-events";
 import {
   createTurnInputState,
@@ -130,8 +127,6 @@ export async function prepareListenerTurn(params: {
       return { kind: "interrupted" };
     }
   }
-  if (agentId)
-    invalidateSecretsForInput(runtime.listener, agentId, msg.messages);
   let listenAgentMetadata = await ensureListenerWarmStateForTurn(
     runtime.listener,
     { agentId, conversationId },
@@ -451,7 +446,6 @@ export async function prepareListenerTurn(params: {
   }
   if (parentAgentId) {
     linkSecretsVault(conversationId, parentAgentId);
-    invalidateSecretsForInput(runtime.listener, parentAgentId, msg.messages);
     linkVariablesVault(conversationId, parentAgentId);
     await ensureSecretsHydratedForAgent(runtime.listener, parentAgentId, {
       backgroundIfCached: true,

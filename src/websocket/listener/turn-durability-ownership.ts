@@ -13,7 +13,6 @@ import {
   recordListenerWorkRetriably,
 } from "./interrupted-turn-record";
 import { getEffectiveMcpOriginatorId } from "./mcp-originator-scope";
-import { invalidateSecretsForInput } from "./secrets-sync";
 import type {
   ConversationRuntime,
   IncomingMessage,
@@ -203,11 +202,6 @@ export function createQueuedTurnConsumer(params: {
           throw new Error("Cron occurrence turn lease changed");
         }
       }
-      invalidateSecretsForInput(
-        params.runtime.listener,
-        params.runtime.agentId ?? params.runtime.conversationId,
-        queuedTurn.messages,
-      );
       applyTurnOriginSwap(
         params.parkedInput,
         queuedTurn,

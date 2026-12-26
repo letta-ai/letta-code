@@ -492,15 +492,8 @@ export function initSecretsFromServer(agentId: string): Promise<void> {
     .then((secrets) => {
       if (refreshes.get(vaultId) === refresh) setCache(vaultId, secrets);
     })
-    .catch((error) => {
-      if (refreshes.get(vaultId) === refresh) {
-        refreshes.delete(vaultId);
-        if (!isSecretsCacheFresh(vaultId)) {
-          getCache().delete(vaultId);
-          getLoadedAt().delete(vaultId);
-        }
-      }
-      throw error;
+    .finally(() => {
+      if (refreshes.get(vaultId) === refresh) refreshes.delete(vaultId);
     });
   refreshes.set(vaultId, refresh);
   return refresh;
@@ -520,7 +513,7 @@ export function linkSecretsVault(sessionId: string, vaultAgentId: string) {
   getVaultLinks().set(sessionId, vaultAgentId);
 }
 
-function readVaultId(agentId: string): string {
+export function readVaultId(agentId: string): string {
   return getVaultLinks().get(agentId) ?? agentId;
 }
 

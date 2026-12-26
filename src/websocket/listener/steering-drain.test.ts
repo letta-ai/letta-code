@@ -17,12 +17,6 @@ import {
   getExecutionContextById,
   releaseToolExecutionContext,
 } from "@/tools/manager";
-import { resolveSecretEnvFromCommand } from "@/tools/secret-substitution";
-import {
-  __testOverrideSecretsBackend,
-  __testSeedSecretsCache,
-  clearSecretsCache,
-} from "@/utils/secrets-store";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { enqueueInboundUserMessage } from "./inbound-queue";
 import { createRuntime } from "./lifecycle";
@@ -245,32 +239,6 @@ describe("steering drains queued inputs into the next model request", () => {
       });
     }
   }
-
-  test("a queued secret update reaches the next shell in the same turn", async () => {
-    __testSeedSecretsCache("agent-1", { TOKEN: "before" });
-    __testOverrideSecretsBackend({
-      capabilities: { serverSecrets: true },
-      listAgentSecrets: async () => [{ key: "TOKEN", value: "after" }],
-      updateAgent: async () => ({}),
-    });
-    try {
-      await runToolReturnContinuation(input("original"), [
-        input("Has the secret changed?"),
-      ]);
-      expect(await resolveSecretEnvFromCommand("$TOKEN", "agent-1")).toEqual({
-        TOKEN: "before",
-      });
-      await runToolReturnContinuation(input("original"), [
-        input("<system-reminder>Secret TOKEN was saved.</system-reminder>"),
-      ]);
-      expect(await resolveSecretEnvFromCommand("$TOKEN", "agent-1")).toEqual({
-        TOKEN: "after",
-      });
-    } finally {
-      clearSecretsCache("agent-1");
-      __testOverrideSecretsBackend(null);
-    }
-  });
 
   test("a 5 MiB steering input joins the tool return without cancelling the active turn", async () => {
     const content = "s".repeat(5 * 1024 * 1024);

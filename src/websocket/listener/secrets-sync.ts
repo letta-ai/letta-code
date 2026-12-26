@@ -1,54 +1,22 @@
-import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
 import { debugLog, debugWarn } from "@/utils/debug";
 import {
   __testSetSecretsMaxAgeMs,
   clearSecretsCache,
   initSecretsFromServer,
   isSecretsCacheFresh,
+  readVaultId,
 } from "@/utils/secrets-store";
-import type { IncomingMessage, ListenerRuntime } from "./types";
+import type { ListenerRuntime } from "./types";
 
 export function __testSetFreshnessMs(ms: number | null): void {
   __testSetSecretsMaxAgeMs(ms);
 }
 
-function hasSecretUpdate(text: string): boolean {
-  for (const part of text.split(SYSTEM_REMINDER_OPEN).slice(1)) {
-    const end = part.indexOf(SYSTEM_REMINDER_CLOSE);
-    if (end < 0) continue;
-    const body = part.slice(0, end);
-    if (
-      /\bsecrets?\b/i.test(body) &&
-      /\b(?:saved|provided|updated|added|removed|deleted|rotated|overwritten|changed|(?:has|was|been) set|now available)\b/i.test(
-        body,
-      )
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function invalidateSecretsForInput(
-  listener: ListenerRuntime,
-  agentId: string,
-  messages: IncomingMessage["messages"],
-): void {
-  const updated = messages.some((message) => {
-    if (!("role" in message) || message.role !== "user") return false;
-    return typeof message.content === "string"
-      ? hasSecretUpdate(message.content)
-      : message.content.some(
-          (part) => part.type === "text" && hasSecretUpdate(part.text),
-        );
-  });
-  if (updated) invalidateSecretsCacheForAgent(listener, agentId);
-}
-
 export function invalidateSecretsCacheForAgent(
   listener: ListenerRuntime,
-  agentId: string,
+  scopeId: string,
 ): void {
+  const agentId = readVaultId(scopeId);
   clearSecretsCache(agentId);
   listener.secretsHydrationFreshnessByAgent.delete(agentId);
   if (listener.secretsHydrationByAgent.has(agentId)) {
@@ -63,9 +31,10 @@ export type EnsureSecretsHydratedOptions = {
 
 export async function ensureSecretsHydratedForAgent(
   listener: ListenerRuntime,
-  agentId: string,
+  scopeId: string,
   options?: EnsureSecretsHydratedOptions,
 ): Promise<void> {
+  const agentId = readVaultId(scopeId);
   while (true) {
     const lastHydrated = listener.secretsHydrationFreshnessByAgent.get(agentId);
     if (lastHydrated !== undefined && isSecretsCacheFresh(agentId)) {
@@ -89,7 +58,6 @@ export async function ensureSecretsHydratedForAgent(
           }
         })
         .catch((err) => {
-          listener.secretsHydrationFreshnessByAgent.delete(agentId);
           debugWarn(
             "secrets-sync",
             `Failed to refresh secrets for agent ${agentId}: ${err instanceof Error ? err.message : String(err)}`,
