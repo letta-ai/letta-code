@@ -21,9 +21,16 @@ test.each([
     launchTool: undefined,
     heartbeat: true,
   },
+  {
+    output: false,
+    harness: "claude-code",
+    launchTool: undefined,
+    heartbeat: true,
+    legacy: true,
+  },
 ])(
   "serializes startup and terminal status across session discovery (%j)",
-  async ({ output, harness, launchTool, heartbeat }) => {
+  async ({ output, harness, launchTool, heartbeat, legacy }) => {
     await settingsManager.initialize();
     const id = "subagent-observed";
     const previousUrl = process.env.LETTA_BASE_URL;
@@ -49,6 +56,8 @@ test.each([
           init?: RequestInit,
         ) => {
           const payload = JSON.parse(String(init?.body));
+          if (legacy && payload.device_id)
+            return Response.json({}, { status: 400 });
           if (payload.worker_session_id) linked.resolve();
           if (payload.status === "running") {
             runningWrites++;
@@ -102,11 +111,18 @@ test.each([
       await terminal.promise;
       const [, post] = fetch.mock.calls[0] ?? [];
       expect(JSON.parse(String(post?.body))).toMatchObject({ harness });
+      expect(JSON.parse(String(post?.body)).device_id).toBe(
+        heartbeat ? "worker" : undefined,
+      );
       expect(JSON.parse(String(post?.body)).launch_tool).toBe(launchTool);
       const writes = fetch.mock.calls.map(([, init]) =>
         JSON.parse(String(init?.body)),
       );
       if (heartbeat) {
+        if (legacy) {
+          expect(writes[1].device_id).toBeUndefined();
+          expect(writes[1].parent_conversation_id).toBe(scope.conversationId);
+        }
         const initial = writes.find((write) => write.run_start);
         expect(initial).toMatchObject({
           status: "starting",

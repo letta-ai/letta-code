@@ -13,6 +13,20 @@ import { ApiRequestError } from "@/backend/api/request";
 import { isCloudEnvironmentSelector } from "@/headless-environment-response";
 import { getErrorMessage } from "@/utils/error";
 
+export interface ParentScope {
+  agentId: string;
+  conversationId: string;
+  actingUserId?: string | null;
+}
+
+export function toWorkerRuntimeScope(scope: ParentScope) {
+  return {
+    agent_id: scope.agentId,
+    conversation_id: scope.conversationId,
+    ...(scope.actingUserId && { acting_user_id: scope.actingUserId }),
+  };
+}
+
 export async function resolveExternalWorkerComputer(
   computer: string,
   scope: { agentId: string; conversationId: string },

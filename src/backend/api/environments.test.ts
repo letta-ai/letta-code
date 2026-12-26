@@ -84,6 +84,7 @@ test.each([
     ).rejects.toMatchObject({
       constructor: ComputerResolutionError,
       code,
+      offlineDeviceId: code === "computer_offline" ? "device-test" : undefined,
       message,
     });
   },
@@ -193,6 +194,7 @@ test.each([
     ).rejects.toMatchObject({
       constructor: ComputerResolutionError,
       code: "computer_offline",
+      offlineDeviceId: undefined,
     });
   },
 );
