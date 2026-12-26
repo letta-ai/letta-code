@@ -503,6 +503,10 @@ export function loadSecrets(agentId?: string): Record<string, string> {
   return { ...(getCache().get(readVaultId(resolvedAgentId)) ?? {}) };
 }
 
+export function hasLoadedSecrets(agentId: string): boolean {
+  return Boolean(getCache().get(readVaultId(agentId)));
+}
+
 export type EnsureSecretsLoadedOptions = {
   backgroundIfCached?: boolean;
 };

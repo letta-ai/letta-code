@@ -16,12 +16,14 @@ import {
   isEmptyResponseRetryable,
   STALE_APPROVAL_RECOVERY_DENIAL_REASON,
 } from "@/agent/turn-recovery-policy";
+import { getBackend } from "@/backend";
 import {
   createBuffers,
   findLastAssistantText,
   onChunk,
   toLines,
 } from "@/cli/helpers/accumulator";
+import { saveDeliveredReminders } from "@/reminders/delivered-reminders";
 import { telemetry } from "@/telemetry";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
 import type { StopReasonType } from "@/types/protocol_v2";
@@ -300,6 +302,11 @@ async function handleIncomingMessageInner(
     if (!initialStream) {
       return;
     }
+    await saveDeliveredReminders(
+      runtime.reminderState,
+      getBackend(),
+      runtime.key,
+    );
     let stream = initialStream;
     pendingNormalizationInterruptedToolCallIds = [];
     markAwaitingAcceptedApprovalContinuationRunId(

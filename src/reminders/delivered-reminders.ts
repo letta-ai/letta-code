@@ -1,0 +1,117 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import {
+  conversationStateFile,
+  pruneBaselineFiles,
+} from "@/agent/client-skills-baseline-store";
+import {
+  type SharedReminderState,
+  syncReminderStateFromContextMessages,
+} from "./state";
+
+type DeliveredReminders = {
+  version: 1;
+  scope: string;
+  contextMessageId: string;
+  agentInfoKey: string | null;
+  secretNamesKey: string | null;
+  mcpServerNamesKey: string | null;
+};
+
+const prunedDirectories = new Set<string>();
+
+function deliveredRemindersFile(backend: object, scope: string): string | null {
+  return conversationStateFile(backend, "delivered-reminders", scope);
+}
+
+function isKey(value: unknown): value is string | null {
+  return value === null || typeof value === "string";
+}
+
+async function loadDeliveredReminders(
+  backend: object,
+  scope: string,
+): Promise<DeliveredReminders | null> {
+  try {
+    const path = deliveredRemindersFile(backend, scope);
+    if (!path) return null;
+    const saved = JSON.parse(
+      await readFile(path, "utf8"),
+    ) as Partial<DeliveredReminders> | null;
+    return saved?.version === 1 &&
+      saved.scope === scope &&
+      typeof saved.contextMessageId === "string" &&
+      isKey(saved.agentInfoKey) &&
+      isKey(saved.secretNamesKey) &&
+      isKey(saved.mcpServerNamesKey)
+      ? (saved as DeliveredReminders)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function syncConversationReminderState(
+  state: SharedReminderState,
+  backend: object,
+  scope: string,
+  messageIds: readonly string[] | null | undefined,
+): Promise<void> {
+  const contextMessageId = messageIds?.[1];
+  if (
+    contextMessageId &&
+    state.turnCount === 0 &&
+    state.lastContextMessageId === undefined
+  ) {
+    const saved = await loadDeliveredReminders(backend, scope);
+    if (saved?.contextMessageId === contextMessageId) {
+      state.lastSentAgentInfoKey = saved.agentInfoKey;
+      state.hasSentSecretsInfo = saved.secretNamesKey !== null;
+      state.lastSentSecretNamesKey = saved.secretNamesKey;
+      state.hasSentMcpServersInfo = saved.mcpServerNamesKey !== null;
+      state.lastSentMcpServerNamesKey = saved.mcpServerNamesKey;
+    }
+  }
+  syncReminderStateFromContextMessages(state, messageIds);
+}
+
+export async function saveDeliveredReminders(
+  state: SharedReminderState,
+  backend: object,
+  scope: string,
+): Promise<void> {
+  if (state.reminderDelivery === "lost") return;
+  state.reminderDelivery = "delivered";
+  if (!state.lastContextMessageId) return;
+  const path = deliveredRemindersFile(backend, scope);
+  if (!path) return;
+  const saved: DeliveredReminders = {
+    version: 1,
+    scope,
+    contextMessageId: state.lastContextMessageId,
+    agentInfoKey: state.hasSentAgentInfo ? state.lastSentAgentInfoKey : null,
+    secretNamesKey: state.hasSentSecretsInfo
+      ? state.lastSentSecretNamesKey
+      : null,
+    mcpServerNamesKey: state.hasSentMcpServersInfo
+      ? state.lastSentMcpServerNamesKey
+      : null,
+  };
+  const directory = dirname(path);
+  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    await writeFile(temporary, JSON.stringify(saved), {
+      mode: 0o600,
+      flag: "wx",
+    });
+    await rename(temporary, path);
+    if (!prunedDirectories.has(directory)) {
+      prunedDirectories.add(directory);
+      pruneBaselineFiles(directory, Date.now());
+    }
+  } catch {
+    await rm(temporary, { force: true }).catch(() => {});
+  }
+}
