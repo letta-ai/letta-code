@@ -250,7 +250,7 @@ describe("LocalPiModelsRuntime + Ollama provider", () => {
 
       await runtime.refreshAll();
       expect(runtime.getModel("radius", "account-a-model")).toBeUndefined();
-      expect(runtime.getModel("radius", "balanced")).toBeDefined();
+      expect(runtime.getModel("radius", "deepseek-v4.1-flash")).toBeDefined();
     } finally {
       globalThis.fetch = realFetch;
     }

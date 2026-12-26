@@ -655,7 +655,7 @@ describe("selectChatGPTQuotaFailoverHandle", () => {
       providerCategory: "byok",
     },
     {
-      handle: "anthropic/claude-sonnet-4-5",
+      handle: "anthropic/claude-sonnet-4-6",
       providerType: "anthropic",
       providerCategory: "base",
     },
@@ -675,7 +675,7 @@ describe("selectChatGPTQuotaFailoverHandle", () => {
 
   test("returns null when current handle is not a chatgpt_oauth byok model", () => {
     expect(select("openai/gpt-5.2")).toBeNull();
-    expect(select("anthropic/claude-sonnet-4-5")).toBeNull();
+    expect(select("anthropic/claude-sonnet-4-6")).toBeNull();
     expect(select("chatgpt-unknown/gpt-5.2")).toBeNull();
     expect(select("gpt-5.2")).toBeNull();
   });

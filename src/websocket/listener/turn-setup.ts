@@ -16,12 +16,12 @@ import { lookupDetachedConversationParent } from "@/agent/subagents/ephemeral-su
 import { getBackend } from "@/backend";
 import type { Line } from "@/cli/helpers/accumulator";
 import { experimentManager } from "@/experiments/manager";
+import { syncConversationReminderState } from "@/reminders/delivered-reminders";
 import {
   buildSharedReminderParts,
   prependReminderPartsToContent,
 } from "@/reminders/engine";
 import { buildListenReminderContext } from "@/reminders/listen-context";
-import { syncReminderStateFromContextMessages } from "@/reminders/state";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
 import { replaceClientPreferences } from "@/tools/client-preferences";
@@ -198,6 +198,9 @@ export async function prepareListenerTurn(params: {
     "type" in firstMessage &&
     firstMessage.type === "approval" &&
     "approvals" in firstMessage;
+  if (runtime.reminderState.reminderDelivery === "pending") {
+    runtime.reminderState.reminderDelivery = "lost";
+  }
   let cachedAgent: AgentState | null = null;
   let cachedConversation:
     | Awaited<ReturnType<ReturnType<typeof getBackend>["retrieveConversation"]>>
@@ -215,8 +218,10 @@ export async function prepareListenerTurn(params: {
         turnLease.signal,
       );
       if (isInterrupted()) return { kind: "interrupted" };
-      syncReminderStateFromContextMessages(
+      await syncConversationReminderState(
         runtime.reminderState,
+        getBackend(),
+        runtime.key,
         cachedConversation.in_context_message_ids,
       );
     }
@@ -232,8 +237,10 @@ export async function prepareListenerTurn(params: {
         })) as AgentState;
         if (isInterrupted()) return { kind: "interrupted" };
         if (conversationId === "default") {
-          syncReminderStateFromContextMessages(
+          await syncConversationReminderState(
             runtime.reminderState,
+            getBackend(),
+            runtime.key,
             cachedAgent.message_ids,
           );
         }
@@ -311,6 +318,12 @@ export async function prepareListenerTurn(params: {
             conversationBootstrapContent: firstUser?.content,
           }),
       );
+      if (
+        reminderParts.length > 0 &&
+        runtime.reminderState.reminderDelivery === "delivered"
+      ) {
+        runtime.reminderState.reminderDelivery = "pending";
+      }
       if (isInterrupted()) {
         return { kind: "interrupted" };
       }

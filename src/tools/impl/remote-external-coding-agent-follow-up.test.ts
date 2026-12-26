@@ -122,6 +122,16 @@ const wakeResponses = [
     denied: true,
   },
   {
+    status: 403,
+    body: {
+      errorCode: "SANDBOX_CREDITS_EXHAUSTED",
+      message: "Cloud requires credits.",
+    },
+    lookupStatus: 200,
+    expires: false,
+    denied: true,
+  },
+  {
     status: 200,
     body: { ...sandbox, resumed: false },
     lookupStatus: 200,
@@ -206,7 +216,7 @@ test.each(wakeResponses)("cloud worker follow-up wake (%j)", async (wake) => {
   );
 
   if (wake.denied) {
-    await expect(result).rejects.toThrow("Cloud computers are disabled.");
+    await expect(result).rejects.toMatchObject({ message: wake.body.message });
     expect(lookups).toBe(1);
     expect(connect).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();

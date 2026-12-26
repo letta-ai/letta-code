@@ -72,12 +72,24 @@ function shortHash(value: string): string {
   return createHash("sha256").update(value).digest("hex").slice(0, 24);
 }
 
-function namespaceDir(backend: object): string | null {
+function namespaceDir(
+  backend: object,
+  directory = "client-skills-baselines",
+): string | null {
   const root = stateRoot();
   if (!root) return null;
   const identity = clientSkillsBackendIdentity(backend);
   if (!identity) return null;
-  return join(root, shortHash(identity), "client-skills-baselines");
+  return join(root, shortHash(identity), directory);
+}
+
+export function conversationStateFile(
+  backend: object,
+  directory: string,
+  scope: string,
+): string | null {
+  const dir = namespaceDir(backend, directory);
+  return dir ? join(dir, `${shortHash(scope)}.json`) : null;
 }
 
 function isClientSkillList(value: unknown): value is ClientSkill[] {

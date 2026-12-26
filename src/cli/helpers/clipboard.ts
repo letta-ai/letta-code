@@ -79,7 +79,7 @@ export function translatePasteForImages(
   try {
     const ESC = "\u001B";
     const BEL = "\u0007";
-    const ST = `${ESC}\\`;
+    const ST = `${ESC}\\\\`;
     const pattern = `${ESC}]1337;File=([^${BEL}${ESC}]*):([\\s\\S]*?)(?:${BEL}|${ST})`;
     const OSC = new RegExp(pattern, "g");
     s = s.replace(OSC, (_m, paramsStr: string, base64: string) => {

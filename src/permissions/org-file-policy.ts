@@ -1,8 +1,10 @@
 import { lstat, mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve, win32 } from "node:path";
+import { canMountBlockedPath } from "@/sandbox/bwrap";
 import {
   canonicalizeRoot,
+  pathExpression,
   type SandboxBackend,
   type SandboxSpec,
 } from "@/sandbox/spec";
@@ -100,26 +102,6 @@ function realPolicyPath(path: string, windows: boolean): string {
   return policyPath(canonicalizeRoot(path), true);
 }
 
-function pathExpression(pattern: string, absolute: boolean): string {
-  let source = absolute ? "^" : "/";
-  for (let i = 0; i < pattern.length; i++) {
-    const char = pattern.charAt(i);
-    if (pattern.startsWith("**/", i)) {
-      source += "(.*/)?";
-      i += 2;
-    } else if (char === "*") {
-      source += "[^/]*";
-    } else if (char === "?") {
-      source += "[^/]";
-    } else if (process.platform === "darwin" && /[a-z]/i.test(char)) {
-      source += `[${char.toLowerCase()}${char.toUpperCase()}]`;
-    } else {
-      source += char.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
-    }
-  }
-  return source + (pattern === "/" ? "" : "(/|$)");
-}
-
 export interface FilePolicyRule {
   pattern: string;
   absolute: boolean;
@@ -149,7 +131,10 @@ export function filePolicyRules(
   }
   return [...patterns].map((pattern) => {
     const absolute = isAbsolute(pattern) || isWindowsAbsolutePath(pattern);
-    const source = pathExpression(pattern, absolute);
+    const source = pathExpression(pattern, {
+      absolute,
+      ignoreCase: process.platform === "darwin",
+    });
     return {
       pattern,
       absolute,
@@ -222,7 +207,7 @@ async function ensureFileBlocker(): Promise<string> {
 export async function fileSandboxRules(
   backend: SandboxBackend | null,
 ): Promise<
-  Pick<SandboxSpec, "blockedPaths" | "blockedPathRegexes" | "fileBlocker">
+  Pick<SandboxSpec, "blockedPaths" | "blockedPathGlobs" | "fileBlocker">
 > {
   const rules = filePolicyRules();
   const blockedPaths = rules
@@ -231,16 +216,22 @@ export async function fileSandboxRules(
   if (backend === "seatbelt")
     return {
       blockedPaths,
-      blockedPathRegexes: rules
+      blockedPathGlobs: rules
         .filter((rule) => !rule.concrete)
-        .map((rule) => rule.source),
+        .map((rule) => rule.pattern),
     };
   if (backend !== "bwrap" || !blockedPaths.length) return {};
   const roots = [...new Set(blockedPaths.map(canonicalizeRoot))];
+  const outer = roots.filter(
+    (path) =>
+      !roots.some(
+        (parent) =>
+          parent !== path && (parent === "/" || path.startsWith(`${parent}/`)),
+      ),
+  );
+  const mountable = await Promise.all(outer.map(canMountBlockedPath));
   return {
-    blockedPaths: roots.filter(
-      (path) => !roots.some((parent) => path.startsWith(`${parent}/`)),
-    ),
+    blockedPaths: outer.filter((_, i) => mountable[i]),
     fileBlocker: await ensureFileBlocker(),
   };
 }

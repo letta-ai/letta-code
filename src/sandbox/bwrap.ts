@@ -1,4 +1,6 @@
 import { statSync } from "node:fs";
+import { access, constants, lstat } from "node:fs/promises";
+import { posix } from "node:path";
 import {
   canonicalizeRoot,
   getOrderedSandboxPathRules,
@@ -10,6 +12,59 @@ export const BWRAP_BIN = "bwrap";
 interface BuildBwrapArgsOptions {
   pathExists?: (path: string) => boolean;
   chdir?: string;
+}
+
+export async function canMountBlockedPath(path: string): Promise<boolean> {
+  let current = path;
+  while (true) {
+    try {
+      await access(
+        current,
+        current === path ? constants.F_OK : constants.W_OK | constants.X_OK,
+      );
+      return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EACCES" || code === "EROFS" || code === "ENOTDIR")
+        return false;
+      if (code !== "ENOENT" || current === posix.dirname(current)) throw error;
+      try {
+        if ((await lstat(current)).isSymbolicLink()) return false;
+      } catch (statError) {
+        if ((statError as NodeJS.ErrnoException).code !== "ENOENT")
+          throw statError;
+      }
+      current = posix.dirname(current);
+    }
+  }
+}
+
+function planBlockedMounts(spec: SandboxSpec) {
+  const pins = new Set<string>();
+  const creatable = new Set<string>();
+  if (!spec.blockedPaths?.length) return { pins, creatable };
+  const writable = new Map<string, boolean>([
+    ["/", spec.filesystem.defaultWrite === "allow"],
+    ["/proc", false],
+    ["/dev", spec.filesystem.defaultWrite === "allow"],
+  ]);
+  for (const base of spec.filesystem.baseWritableRoots)
+    writable.set(base, true);
+  for (const rule of getOrderedSandboxPathRules(spec.filesystem)) {
+    writable.set(rule.root, rule.kind === "writable");
+  }
+  for (const root of spec.blockedPaths) {
+    const dirs: string[] = [];
+    let dir = posix.dirname(root);
+    while (!writable.has(dir) && dir !== ".") {
+      dirs.push(dir);
+      dir = posix.dirname(dir);
+    }
+    if (!writable.get(dir)) continue;
+    creatable.add(root);
+    for (const parent of dirs) pins.add(parent);
+  }
+  return { pins, creatable };
 }
 
 export function buildBwrapArgs(
@@ -50,26 +105,33 @@ export function buildBwrapArgs(
     args.push("--bind-try", root, root);
   }
 
-  if (spec.filesystem.defaultWrite === "allow") {
-    for (const root of spec.filesystem.noUnlinkLiterals ?? []) {
-      args.push("--bind-try", root, root);
-    }
-  }
-
+  const noUnlink =
+    spec.filesystem.defaultWrite === "allow"
+      ? (spec.filesystem.noUnlinkLiterals ?? [])
+      : [];
+  const { pins, creatable } = planBlockedMounts(spec);
   const maskedRoots: string[] = [];
-  function mask(root: string) {
+  function mask(root: string, create = false) {
     const stats = options?.pathExists
       ? undefined
       : statSync(root, { throwIfNoEntry: false });
-    if (!(options?.pathExists ? options.pathExists(root) : stats)) return;
-    if (stats && !stats.isDirectory()) {
+    const exists = options?.pathExists ? options.pathExists(root) : !!stats;
+    if (!exists && !create) return;
+    if (!exists || (stats && !stats.isDirectory())) {
       args.push("--ro-bind", spec.fileBlocker ?? "/dev/null", root);
     } else {
       args.push("--tmpfs", root);
       maskedRoots.push(root);
     }
   }
-  for (const rule of getOrderedSandboxPathRules(spec.filesystem)) {
+
+  const rules = getOrderedSandboxPathRules({
+    ...spec.filesystem,
+    writableRoots: [
+      ...new Set([...spec.filesystem.writableRoots, ...pins, ...noUnlink]),
+    ],
+  });
+  for (const rule of rules) {
     switch (rule.kind) {
       case "deny": {
         mask(rule.root);
@@ -79,6 +141,8 @@ export function buildBwrapArgs(
         args.push("--ro-bind-try", rule.root, rule.root);
         break;
       case "writable":
+        if (pins.has(rule.root))
+          args.push("--perms", "0700", "--dir", rule.root);
         args.push("--bind-try", rule.root, rule.root);
         break;
     }
@@ -91,7 +155,7 @@ export function buildBwrapArgs(
     mounted.add(target);
   }
 
-  for (const root of spec.blockedPaths ?? []) mask(root);
+  for (const root of spec.blockedPaths ?? []) mask(root, creatable.has(root));
   for (const root of maskedRoots) {
     args.push("--remount-ro", root);
   }

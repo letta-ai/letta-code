@@ -5,11 +5,7 @@ import type {
   Model,
   SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
-import {
-  isContextOverflow,
-  isRecoverableLength,
-  normalizeContext,
-} from "@earendil-works/pi-ai";
+import { isRecoverableLength, normalizeContext } from "@earendil-works/pi-ai";
 import {
   clampMaxTokensToContext,
   resolveSamplingParams,
@@ -24,12 +20,13 @@ import {
 import { resolveAvailableLocalModelForTurn } from "@/backend/local/local-model-config";
 import { debugLog } from "@/utils/debug";
 import { isRecord } from "@/utils/type-guards";
-import { isContextWindowOverflowError } from "./context-window-overflow";
 import {
+  isLocalProviderOverflow,
   isRetryableLocalProviderError,
   localProviderRetryDelayMs,
   localProviderRetryMessage,
   normalizeLocalProviderError,
+  PiProviderError,
 } from "./local-provider-errors";
 import {
   elideImagePayloadsForProviderRetry,
@@ -115,24 +112,6 @@ export interface PiStreamAdapterOptions {
   ) => Promise<LocalTurnCompaction | null>;
   onLlmStart?: (info: LlmStartInfo) => void | Promise<void>;
   onLlmEnd?: (info: LlmEndInfo) => void | Promise<void>;
-}
-
-class PiProviderError extends Error {
-  readonly assistant: AssistantMessage;
-  readonly statusCode?: number;
-
-  constructor(assistant: AssistantMessage) {
-    super(assistant.errorMessage ?? "Unknown local provider error");
-    this.name = "PiProviderError";
-    this.assistant = assistant;
-    const status = assistant.diagnostics
-      ?.map(
-        (diagnostic) =>
-          diagnostic.details?.statusCode ?? diagnostic.details?.status,
-      )
-      .find((value): value is number => typeof value === "number");
-    this.statusCode = status;
-  }
 }
 
 async function sleepWithAbort(
@@ -304,13 +283,6 @@ function llmEndErrorFromError(error: unknown): {
     },
     stopReason: info.stop_reason,
   };
-}
-
-function isOverflowError(error: unknown, contextWindow?: number): boolean {
-  if (error instanceof PiProviderError) {
-    return isContextOverflow(error.assistant, contextWindow);
-  }
-  return isContextWindowOverflowError(error);
 }
 
 export class PiStreamAdapter implements ProviderStreamAdapter {
@@ -485,7 +457,7 @@ export class PiStreamAdapter implements ProviderStreamAdapter {
         if (part.type === "error") {
           const error = new PiProviderError(part.error);
           if (
-            isOverflowError(error, resolved.model.contextWindow) ||
+            isLocalProviderOverflow(error, resolved.model.contextWindow) ||
             isRetryableLocalProviderError(error)
           ) {
             streamError = error;
@@ -591,7 +563,7 @@ export class PiStreamAdapter implements ProviderStreamAdapter {
           yield event;
         }
       } catch (error) {
-        if (isOverflowError(error)) {
+        if (isLocalProviderOverflow(error)) {
           if (
             !this.onContextWindowOverflow ||
             contextOverflowCompactions >= LOCAL_CONTEXT_OVERFLOW_MAX_COMPACTIONS

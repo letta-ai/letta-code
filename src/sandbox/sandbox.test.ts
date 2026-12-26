@@ -222,6 +222,31 @@ describe("bwrap compiler", () => {
     expect(allowWithDenyArgs).toContain("--dev");
   });
 
+  test("pins writable ancestors before masking missing files without rebinding read-only trees", () => {
+    const spec = buildSandboxSpec();
+    spec.filesystem.writableRoots = ["/work"];
+    spec.filesystem.readonlyRoots = ["/work/policy"];
+    spec.blockedPaths = [
+      "/work/sub/secret",
+      "/work/sub/other",
+      "/work/policy/new",
+      "/outside/new",
+    ];
+    spec.fileBlocker = "/blocker";
+    const args = buildBwrapArgs(spec, { pathExists: () => false });
+    expect(args).not.toContain("/outside/new");
+    expect(args).not.toContain("/work/policy/new");
+    const mounts = args.join("\n");
+    expect(mounts).toContain("--bind-try\n/work/sub\n/work/sub");
+    for (const file of ["secret", "other"]) {
+      expect(mounts).toContain(`--ro-bind\n/blocker\n/work/sub/${file}`);
+    }
+    expect(args.indexOf("/work/sub")).toBeGreaterThan(args.indexOf("/work"));
+    expect(args.lastIndexOf("/work/sub")).toBeLessThan(
+      args.indexOf("/work/sub/secret"),
+    );
+  });
+
   test("skips missing deniedRoots and remounts existing masked roots read-only after carves", () => {
     const scratch = canonicalizeRoot("/scratch/run-1");
     const agents = canonicalizeRoot("/home/u/.letta/agents");
@@ -263,6 +288,34 @@ describe("bwrap compiler", () => {
 });
 
 describe("seatbelt compiler", () => {
+  test("protects only exact ancestors of concrete paths and fixed glob prefixes", () => {
+    const { profile } = buildSeatbeltProfile({
+      ...buildSandboxSpec(),
+      blockedPaths: ["/Work/a.b/Secret", "/Work/a.b/other"],
+      blockedPathGlobs: ["/Work/logs/**/*.pem", "*.key"],
+    });
+    const ancestors = [
+      ...profile.matchAll(/deny file-write-unlink \(regex #"([^"]+)"/g),
+    ].map(([, source]) => new RegExp(source ?? ""));
+    expect(ancestors).toHaveLength(3);
+    for (const path of ["/WORK", "/work/A.B", "/work/Logs"])
+      expect(
+        ancestors.some((re) => re.test(path)),
+        path,
+      ).toBe(true);
+    for (const path of [
+      "/",
+      "/work/axb",
+      "/work/a.b/notes",
+      "/work/logs-old",
+      "/other/work",
+    ])
+      expect(
+        ancestors.some((re) => re.test(path)),
+        path,
+      ).toBe(false);
+  });
+
   test("emits ordered rules, literal-only file-read-metadata for denied/ancestor dirs, and gates process rules on isolatePid", () => {
     const scratch = canonicalizeRoot("/scratch/run-1");
     const agents = canonicalizeRoot("/home/u/.letta/agents");
@@ -461,6 +514,48 @@ describe("real-OS sandbox boundary enforcement", () => {
       expect(["bwrap", "seatbelt", null]).toContain(availability.backend);
     }
   });
+
+  test.skipIf(process.platform !== "linux")(
+    "bwrap only creates missing mount points inside writable workspace roots",
+    async () => {
+      const availability = await requireOsSandboxBackend();
+      if (!availability) return;
+      const base = makeTempDir();
+      const work = join(base, "work");
+      const policy = join(work, "policy");
+      mkdirSync(policy, { recursive: true });
+      const spec = buildSandboxSpec({
+        filesystem: {
+          defaultWrite: "deny",
+          writableRoots: [work],
+          readonlyRoots: [policy],
+        },
+      });
+      spec.fileBlocker = join(base, "blocker");
+      writeFileSync(spec.fileBlocker, "", { mode: 0 });
+      spec.blockedPaths = [
+        join(base, "outside"),
+        join(work, "new/secret"),
+        join(policy, "missing"),
+      ];
+      const result = runInSandbox(
+        spec,
+        availability,
+        [
+          "echo blocked > ../outside && exit 1",
+          "echo blocked > policy/missing && exit 2",
+          "echo blocked > new/secret && exit 3",
+          "mv new renamed && exit 4",
+          "echo ok > new/notes",
+        ].join("; "),
+        { cwd: work },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(existsSync(join(base, "outside"))).toBe(false);
+      expect(existsSync(join(policy, "missing"))).toBe(false);
+      expect(readFileSync(join(work, "new/notes"), "utf8")).toBe("ok\n");
+    },
+  );
 
   test("memory-write isolates sibling agents, transcripts, workspace, and ~/.letta while allowing worktree and scratch writes", async () => {
     const availability = await requireOsSandboxBackend();

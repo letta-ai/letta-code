@@ -36,7 +36,7 @@ test("prices raw SDK usage before workflow consumers read it", async () => {
   ];
   await createSdkSpawner(fakeClient(messages), {
     parentAgentId: "agent-parent",
-    model: "anthropic/claude-sonnet-4-5",
+    model: "anthropic/claude-sonnet-4-6",
   })(
     { prompt: "inspect", options: {}, callIndex: 0 },
     new AbortController().signal,

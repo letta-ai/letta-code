@@ -1,6 +1,7 @@
 import {
   afterEach,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   mock,
@@ -130,6 +131,11 @@ afterEach(async () => {
 });
 
 describe("remote fork context", () => {
+  beforeEach(() => {
+    spyOn(telemetry, "trackError").mockImplementation(() => {});
+    spyOn(telemetry, "flush").mockResolvedValue(undefined);
+  });
+
   test("stops before contacting the destination if the source cannot read history", async () => {
     const backend = getBackend();
     spyOn(backend, "getConversationForkContext").mockRejectedValue(
