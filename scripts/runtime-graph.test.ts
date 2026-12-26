@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runtimeGraphDigest, verifyRuntimeGraph } from "./runtime-graph";
+import { collectRuntimePackages, runtimeGraphDigest, verifyRuntimeGraph } from "./runtime-graph";
 
 const integrity = `sha512-${Buffer.alloc(64, 7).toString("base64")}`;
 
@@ -101,6 +101,23 @@ describe("runtime dependency graph protocol", () => {
     ).toThrow(/declaration is stale/);
   });
 });
+describe("collectRuntimePackages", () => {
+test("skips empty root key and exact runtime package entry", () => {
+const reactEntry = { version: "18.3.1", integrity };
+const collected = collectRuntimePackages({ "": { version: "1.0.0" }, "node_modules/@letta-ai/letta-code": { version: "1.2.3" }, "node_modules/react": reactEntry }, "@letta-ai/letta-code");
+expect(collected).toEqual({ "node_modules/react": reactEntry });
+});
+test("rejects entries nested under the runtime package", () => {
+expect(() => collectRuntimePackages({ "node_modules/@letta-ai/letta-code/node_modules/@pierre/diffs": { version: "1.0.0" } }, "@letta-ai/letta-code")).toThrow(/nested under the runtime package/);
+});
+test("preserves top-level and scoped dependencies", () => {
+const reactEntry = { version: "18.3.1", integrity };
+const scopedEntry = { version: "1.0.0", integrity };
+const collected = collectRuntimePackages({ "node_modules/react": reactEntry, "node_modules/@pierre/diffs": scopedEntry }, "@letta-ai/letta-code");
+expect(collected).toEqual({ "node_modules/react": reactEntry, "node_modules/@pierre/diffs": scopedEntry });
+});
+});
+
 
 describe("packaged-shrinkwrap npm ci staging", () => {
   test(
