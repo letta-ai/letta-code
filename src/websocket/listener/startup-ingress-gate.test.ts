@@ -35,17 +35,18 @@ class MockTransport {
 test("gates every inbound frame until awaited connection startup completes", async () => {
   const runtime = createRuntime();
   const transport = new MockTransport();
-  let releaseStartup!: () => void;
-  const startupBlocked = new Promise<void>((resolve) => {
-    releaseStartup = resolve;
-  });
+  const startupEntered = Promise.withResolvers<void>();
+  const startupBlocked = Promise.withResolvers<void>();
   const onWsEvent = mock(() => {});
   const options: StartListenerOptions = {
     connectionId: "connection-1",
     wsUrl: "local://test",
     deviceId: "device-1",
     connectionName: "test",
-    onConnected: async () => startupBlocked,
+    onConnected: () => {
+      startupEntered.resolve();
+      return startupBlocked.promise;
+    },
     onDisconnected: () => {},
     onError: () => {},
     onWsEvent,
@@ -93,6 +94,7 @@ test("gates every inbound frame until awaited connection startup completes", asy
         emitInitialState: false,
       },
     );
+    await startupEntered.promise;
     const inbound = handleMessage(
       Buffer.from(JSON.stringify({ type: "pong" })),
     );
@@ -100,13 +102,13 @@ test("gates every inbound frame until awaited connection startup completes", asy
     expect(onWsEvent).toHaveBeenCalledTimes(1);
     expect(runtime.lastPongAt).toBeNull();
 
-    releaseStartup();
+    startupBlocked.resolve();
     await starting;
     await inbound;
     expect(runtime.lastPongAt).not.toBeNull();
     expect(onWsEvent).toHaveBeenCalledTimes(2);
   } finally {
-    releaseStartup();
+    startupBlocked.resolve();
     stopRuntime(runtime, true);
     setActiveRuntime(null);
   }
@@ -116,16 +118,17 @@ test("stale startup cannot initialize a replacement with the same id", async () 
   const runtime = createRuntime();
   const firstTransport = new MockTransport();
   const replacementTransport = new MockTransport();
-  let releaseFirstStartup!: () => void;
-  const firstStartupBlocked = new Promise<void>((resolve) => {
-    releaseFirstStartup = resolve;
-  });
+  const firstStartupEntered = Promise.withResolvers<void>();
+  const firstStartupBlocked = Promise.withResolvers<void>();
   const options: StartListenerOptions = {
     connectionId: "reused-connection",
     wsUrl: "local://test",
     deviceId: "device-1",
     connectionName: "test",
-    onConnected: async () => firstStartupBlocked,
+    onConnected: () => {
+      firstStartupEntered.resolve();
+      return firstStartupBlocked.promise;
+    },
     onDisconnected: () => {},
     onError: () => {},
   };
@@ -170,7 +173,7 @@ test("stale startup cannot initialize a replacement with the same id", async () 
         emitInitialState: false,
       },
     );
-    await Promise.resolve();
+    await firstStartupEntered.promise;
 
     expect(closeListenerConnection(runtime, options.connectionId)).toBe(
       firstConnection,
@@ -182,7 +185,7 @@ test("stale startup cannot initialize a replacement with the same id", async () 
       options: { ...options, onConnected: () => {} },
     });
 
-    releaseFirstStartup();
+    firstStartupBlocked.resolve();
     await firstStartup;
 
     expect(firstConnection.initialized).toBe(false);
@@ -197,7 +200,7 @@ test("stale startup cannot initialize a replacement with the same id", async () 
     await handleFirstMessage(Buffer.from(JSON.stringify({ type: "pong" })));
     expect(runtime.lastPongAt).toBeNull();
   } finally {
-    releaseFirstStartup();
+    firstStartupBlocked.resolve();
     stopRuntime(runtime, true);
     setActiveRuntime(null);
   }

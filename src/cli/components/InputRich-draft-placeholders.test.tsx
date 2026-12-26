@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { render } from "ink";
 import { useState } from "react";
+import { queuedDraft, terminalDraftContent } from "@/cli/app/terminal-draft";
 import { translatePasteForImages } from "@/cli/helpers/clipboard";
 import {
   allocateImage,
@@ -149,9 +150,8 @@ describe("Input draft placeholders", () => {
     expect(audio).toMatch(/^\[Audio #\d+\]$/);
     const image = `[Image #${allocateImage({ data: "YQ==", mediaType: "image/png" })}]`;
     releaseDiscardedPlaceholders(audio, [audio]);
-    expect(
-      buildMessageContentFromDisplay(`${image}listen${audio}`),
-    ).toMatchObject([
+    const content = terminalDraftContent(`${image}listen${audio}`);
+    expect(content).toMatchObject([
       { type: "image" },
       { type: "text", text: "listen" },
       {
@@ -164,7 +164,13 @@ describe("Input draft placeholders", () => {
         },
       },
     ]);
+    const audioOnly = terminalDraftContent(audio);
+    expect(audioOnly).toEqual(content?.slice(-1));
+    const recall = queuedDraft(content);
     releaseDiscardedPlaceholders(image + audio);
+    const restored = recall?.() ?? "";
+    expect(terminalDraftContent(restored)).toEqual(content);
+    releaseDiscardedPlaceholders(restored);
     expect(buildMessageContentFromDisplay(audio)).toEqual([
       { type: "text", text: audio },
     ]);

@@ -350,7 +350,9 @@ export async function handleApprovalStop(params: {
         return interruptTermination();
       }
 
-      const requestId = `perm-${ac.approval.toolCallId}`;
+      const requestId = ac.context?.workspaceTrust
+        ? `trust-${crypto.randomUUID()}`
+        : `perm-${ac.approval.toolCallId}`;
       const diffs = await computeDiffPreviews(
         ac.approval.toolName,
         ac.parsedArgs,

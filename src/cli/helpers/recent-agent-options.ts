@@ -56,7 +56,10 @@ export async function getRecentAgentOptions(options?: {
       : false;
 
   const localAgents = includeLocal
-    ? listLocalAgentsFromDisk().map((agent) => ({ agent, isLocal: true }))
+    ? (await listLocalAgentsFromDisk()).map((agent) => ({
+        agent,
+        isLocal: true,
+      }))
     : [];
 
   const cloudAgents = shouldIncludeCloud

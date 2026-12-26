@@ -154,7 +154,7 @@ export async function computeDiffPreviews(
         if (op.kind === "add" || op.kind === "update") {
           const result = parsePatchToAdvancedDiff(op.patchLines, op.path);
           if (result) {
-            previews.push(toDiffPreview(result, basename(op.path)));
+            previews.push(toDiffPreview(result, op.path));
           }
         }
       }
