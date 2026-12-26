@@ -12,7 +12,7 @@ import {
 import { getActiveMemoryDirectory } from "@/agent/memory-runtime";
 import { loadPreloadedSkills } from "@/agent/preloaded-skills";
 import { INTERRUPT_RECOVERY_ALERT } from "@/agent/prompt-assets";
-import { lookupDetachedConversationParent } from "@/agent/subagents/ephemeral-subagent";
+import { readDetachedConversationParentAddress } from "@/agent/subagents/ephemeral-subagent";
 import { getBackend } from "@/backend";
 import type { Line } from "@/cli/helpers/accumulator";
 import { syncConversationReminderState } from "@/reminders/delivered-reminders";
@@ -21,7 +21,7 @@ import {
   prependReminderPartsToContent,
 } from "@/reminders/engine";
 import { buildListenReminderContext } from "@/reminders/listen-context";
-import { runWithRuntimeContext } from "@/runtime-context";
+import { runWithRuntimeContext, updateRuntimeContext } from "@/runtime-context";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
 import { replaceClientPreferences } from "@/tools/client-preferences";
 import { getExecutionContextById } from "@/tools/manager";
@@ -136,6 +136,7 @@ export async function prepareListenerTurn(params: {
   }
 
   markLocalTurnScope(runtime);
+  updateRuntimeContext({ detachedParentAddress: undefined });
   setCurrentAgentId(agentId);
   setCurrentAgentName(listenAgentMetadata?.name ?? null);
   setConversationId(conversationId);
@@ -406,7 +407,26 @@ export async function prepareListenerTurn(params: {
   const environmentDeviceId = listenerOptions?.deviceId;
   if (msg.clientPreferences !== undefined)
     replaceClientPreferences(agentId, conversationId, msg.clientPreferences);
+  const readScopeState = <T>(read: () => Promise<T>) =>
+    retryApprovalRecoveryRead(
+      read,
+      () => {
+        if (isInterrupted()) throw new Error("Cancelled by user");
+      },
+      turnLease.signal,
+    );
   let executionSettings = runtime.executionSettings;
+  const sharedListenerChild =
+    agentId === null && executionSettings?.agent_role === "subagent";
+  const needsDetachedParent =
+    agentId === null &&
+    (conversationId.startsWith("conv-") || sharedListenerChild);
+  if (needsDetachedParent && !cachedConversation) {
+    cachedConversation = await readScopeState(() =>
+      getBackend().retrieveConversation(conversationId),
+    );
+  }
+  if (isInterrupted()) return { kind: "interrupted" };
   if (
     agentId === null &&
     cachedConversation &&
@@ -426,11 +446,14 @@ export async function prepareListenerTurn(params: {
       };
     }
   }
-  const parentAgentId =
-    agentId === null && executionSettings?.agent_role === "subagent"
-      ? await lookupDetachedConversationParent(conversationId, getBackend())
+  const detachedParentAddress =
+    needsDetachedParent && cachedConversation
+      ? readDetachedConversationParentAddress(cachedConversation)
       : undefined;
-  if (isInterrupted()) return { kind: "interrupted" };
+  updateRuntimeContext({ detachedParentAddress });
+  const parentAgentId = sharedListenerChild
+    ? detachedParentAddress?.agentId
+    : undefined;
   const runtimeScope = { agent_id: agentId, conversation_id: conversationId };
   const toolRuntimeScope = resolveRuntimeToolScope(
     runtime.listener,
@@ -453,14 +476,7 @@ export async function prepareListenerTurn(params: {
     if (isInterrupted()) return { kind: "interrupted" };
   }
   const preparedToolContext = await prepareToolExecutionContextForScope({
-    readScopeState: (read) =>
-      retryApprovalRecoveryRead(
-        read,
-        () => {
-          if (isInterrupted()) throw new Error("Cancelled by user");
-        },
-        turnLease.signal,
-      ),
+    readScopeState,
     connectionId: executionConnectionId,
     environmentDeviceId,
     agentId,
@@ -504,11 +520,12 @@ export async function prepareListenerTurn(params: {
     return { kind: "interrupted" };
   }
 
-  if (parentAgentId) {
-    const context = getExecutionContextById(
-      preparedToolContext.preparedToolContext.contextId,
-    );
-    if (context) context.runtimeContext.agentId = conversationId;
+  const context = getExecutionContextById(
+    preparedToolContext.preparedToolContext.contextId,
+  );
+  if (context) {
+    context.runtimeContext.detachedParentAddress = detachedParentAddress;
+    if (parentAgentId) context.runtimeContext.agentId = conversationId;
   }
 
   const availableSkills = (
