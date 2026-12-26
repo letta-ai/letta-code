@@ -134,6 +134,8 @@ const SANDBOX_ACCESS_DENIAL_CODES = new Set([
   "SANDBOX_SIZE_CHOICE_DISABLED",
   "CLOUD_SANDBOX_DISABLED",
   "CLOUD_SANDBOX_NOT_INCLUDED",
+  "SANDBOX_CREDITS_EXHAUSTED",
+  "agents-limit-exceeded",
 ]);
 
 function getSandboxAccessDeniedError(

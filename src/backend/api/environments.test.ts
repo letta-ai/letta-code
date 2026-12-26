@@ -244,6 +244,8 @@ test.each([
   ],
   ["errorCode", "CLOUD_SANDBOX_DISABLED", "Cloud computers are disabled."],
   ["code", "CLOUD_SANDBOX_NOT_INCLUDED", "Cloud computers are not included."],
+  ["errorCode", "SANDBOX_CREDITS_EXHAUSTED", "Cloud requires credits."],
+  ["errorCode", "agents-limit-exceeded", "Agent limit reached."],
 ])(
   "cloud sandbox creation surfaces a policy denial (%s: %s)",
   async (field, code, message) => {
