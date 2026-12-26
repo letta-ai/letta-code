@@ -96,6 +96,7 @@ await Bun.build({
     "@pierre/diffs/*",
     "@shikijs/langs",
     "@shikijs/langs/*",
+    "@earendil-works/pi-tui",
   ],
   features: features,
 });

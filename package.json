@@ -137,6 +137,7 @@
   "dependencies": {
     "@cursor/sdk": "1.1.0",
     "@earendil-works/pi-ai": "^1.12.0",
+    "@earendil-works/pi-tui": "1.7.0",
     "@letta-ai/letta-agent-sdk": "0.8.91",
     "@letta-ai/letta-client": "^1.10.2",
     "@letta-ai/trajectory": "0.2.0",
@@ -165,6 +166,7 @@
     "@vscode/ripgrep": "^1.17.0"
   },
   "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.7.0",
     "@modelcontextprotocol/server-everything": "^2026.7.4",
     "@slack/bolt": "^4.7.0",
     "@types/bun": "^1.3.7",
@@ -173,6 +175,8 @@
     "@types/picomatch": "^4.0.2",
     "@types/react": "^19.2.9",
     "@types/ws": "^8.18.1",
+    "@xterm/headless": "5.5.0",
+    "chalk": "5.6.2",
     "diff": "^8.0.2",
     "grammy": "^1.42.0",
     "husky": "9.1.7",
@@ -263,5 +267,9 @@
   },
   "lettaLifecycleProtocol": 1,
   "lettaRuntimeGraphProtocol": 1,
-  "lettaRuntimeGraphSha512": "sha512-i55SCLDXPuVdKrOLY3LFzC+NRJXWZ6lrTnes4qiwu+0GxYOOoQ4+Ab1xmfb3ZNGd+ML9Bcb5K/peNR5MKGZs0Q=="
+  "lettaRuntimeGraphSha512": "sha512-RpZdKpIMWfVs8TIlaE2/rAIpVlvhP1t+j+nHJumKgtaiCXyAJ4qzLe1UpdVbL0nL+Nq0mziT3tK5iC79YDswdA==",
+  "patchedDependencies": {
+    "@letta-ai/letta-agent-sdk@0.8.91": "patches/@letta-ai%2Fletta-agent-sdk@0.8.91.patch",
+    "@earendil-works/pi-coding-agent@1.7.0": "patches/@earendil-works%2Fpi-coding-agent@1.7.0.patch"
+  }
 }

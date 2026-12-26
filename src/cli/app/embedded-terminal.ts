@@ -118,17 +118,18 @@ export async function openEmbeddedTerminal(
       activeStore?.receiveRuntimeEvent(event),
     ),
   });
-  const mode = permissionMode.getMode();
   const store = new TerminalSession(
-    (canUseTool, target) =>
-      client.resumeSession(
+    (canUseTool, target) => {
+      const mode = permissionMode.getMode();
+      return client.resumeSession(
         target ?? (conversationId === "default" ? agentId : conversationId),
         {
           canUseTool,
           permissionMode: mode === "unrestricted" ? "standard" : mode,
           cwd: process.cwd(),
         },
-      ),
+      );
+    },
     client,
     async () => {
       const settings = await settingsManager.getSettingsWithSecureTokens();
@@ -139,7 +140,7 @@ export async function openEmbeddedTerminal(
       return buildLogoutSuccessMessage(Boolean(process.env.LETTA_API_KEY));
     },
     undefined,
-    mode === "unrestricted" ? mode : undefined,
+    () => permissionMode.getMode(),
   );
   activeStore = store;
   return {

@@ -8,8 +8,10 @@ import { permissionMode } from "@/permissions/mode";
 import { workspaceTrustPreview } from "@/permissions/workspace-trust";
 import { settingsManager } from "@/settings-manager";
 import { removeTestDir } from "@/test-utils/test-fs";
+import { TuiVirtualTerminal } from "@/test-utils/tui-virtual-terminal";
 import { prepareToolExecutionContextForSpecificTools } from "@/tools/manager";
 import { releaseToolExecutionContext } from "@/tools/tool-context-retention";
+import { TuiApp } from "@/tui/tui-app";
 import { requestApprovalOverWS } from "@/websocket/listener/approval";
 import { getOrCreateScopedRuntime } from "@/websocket/listener/conversation-runtime";
 import { getConversationPermissionModeState } from "@/websocket/listener/permission-mode";
@@ -105,6 +107,7 @@ test("unrestricted embedded sessions require a human workspace trust decision", 
   const originalMode = permissionMode.getMode();
   const originalScope = listenerStateScope();
   let terminal: Awaited<ReturnType<typeof openEmbeddedTerminal>> | undefined;
+  let app: TuiApp | undefined;
   let reading: Promise<void> | undefined;
   let contextId: string | undefined;
   try {
@@ -127,6 +130,9 @@ test("unrestricted embedded sessions require a human workspace trust decision", 
       () => {},
     );
     const { store } = terminal;
+    const screen = new TuiVirtualTerminal(90, 24);
+    app = new TuiApp(store, { connectionMode: "embedded", terminal: screen });
+    app.start();
     const until = (ready: () => boolean) =>
       new Promise<void>((resolve) => {
         const unsubscribe = store.subscribe(() => {
@@ -221,16 +227,18 @@ test("unrestricted embedded sessions require a human workspace trust decision", 
       if (!approval) throw new Error("Workspace trust resolved without review");
       expect(approval.workspaceTrust).toBe(preview.description);
       expect(settingsManager.isWorkspaceTrusted(project)).toBe(false);
-      store.decide(
-        approval,
-        behavior === "allow" ? { behavior } : { behavior, message: "Declined" },
+      app.tui.renderNow(true);
+      expect((await screen.viewport()).join("\n")).toContain(
+        'permissions."allow" = ["Read"]',
       );
+      screen.send(behavior === "allow" ? "y" : "n");
       await response;
       expect(settingsManager.isWorkspaceTrusted(project)).toBe(
         behavior === "allow",
       );
     }
   } finally {
+    app?.stop();
     if (contextId) releaseToolExecutionContext(contextId);
     await terminal?.close();
     await reading;

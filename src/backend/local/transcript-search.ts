@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { MessageSearchResponse } from "@letta-ai/letta-client/resources/messages";
 import { isRecord } from "@/utils/type-guards";
@@ -57,10 +57,9 @@ type LocalTranscriptSearchOptions = {
   currentConversationId?: string;
 };
 
-function readJsonFile<T>(path: string): T | undefined {
-  if (!existsSync(path)) return undefined;
+async function readJsonFile<T>(path: string): Promise<T | undefined> {
   try {
-    return JSON.parse(readFileSync(path, "utf8")) as T;
+    return JSON.parse(await readFile(path, "utf8")) as T;
   } catch {
     return undefined;
   }
@@ -408,7 +407,7 @@ function echoToolCallId(message: StoredMessage): string | undefined {
   return undefined;
 }
 
-function collectConversationMessages(input: {
+async function collectConversationMessages(input: {
   conversationDir: string;
   conversation: LocalConversationSearchRecord;
   query: ParsedQuery;
@@ -416,13 +415,13 @@ function collectConversationMessages(input: {
   conversationId?: string;
   startDate?: string;
   endDate?: string;
-}): SearchRecord[] {
+}): Promise<SearchRecord[]> {
   const { conversation, conversationDir, query } = input;
   if (input.agentId && conversation.agent_id !== input.agentId) return [];
   if (input.conversationId && conversation.id !== input.conversationId)
     return [];
 
-  const manifest = readJsonFile<LocalTranscriptManifest>(
+  const manifest = await readJsonFile<LocalTranscriptManifest>(
     join(conversationDir, "manifest.json"),
   );
   let format = transcriptFormatFromManifest(manifest);
@@ -525,23 +524,23 @@ function collectConversationMessages(input: {
   return records;
 }
 
-function conversationDirectories(storageDir: string): string[] {
+async function conversationDirectories(storageDir: string): Promise<string[]> {
   const conversationsDir = join(storageDir, "conversations");
-  if (!existsSync(conversationsDir)) return [];
   try {
-    return readdirSync(conversationsDir)
-      .map((entry) => join(conversationsDir, entry))
-      .filter((entryPath) => statSync(entryPath).isDirectory());
+    const entries = await readdir(conversationsDir, { withFileTypes: true });
+    return entries
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => join(conversationsDir, entry.name));
   } catch {
     return [];
   }
 }
 
-export function searchLocalTranscriptMessages(
+export async function searchLocalTranscriptMessages(
   storageDir: string,
   body: LocalTranscriptSearchBody,
   options: LocalTranscriptSearchOptions = {},
-): MessageSearchResponse {
+): Promise<MessageSearchResponse> {
   if (body.search_mode === "vector" || body.search_mode === "hybrid") {
     throw new Error(
       `Local backend does not support "${body.search_mode}" message search. Use "fts".`,
@@ -566,14 +565,15 @@ export function searchLocalTranscriptMessages(
   const endDate = typeof body.end_date === "string" ? body.end_date : undefined;
   const includeHidden = body.include_hidden === true;
 
-  const records = conversationDirectories(storageDir).flatMap(
-    (conversationDir) => {
-      const conversation = conversationSearchRecord(
-        readJsonFile(join(conversationDir, "conversation.json")),
-      );
-      if (!conversation) return [];
-      if (conversation.hidden && !includeHidden) return [];
-      return collectConversationMessages({
+  const records: SearchRecord[] = [];
+  for (const conversationDir of await conversationDirectories(storageDir)) {
+    const conversation = conversationSearchRecord(
+      await readJsonFile(join(conversationDir, "conversation.json")),
+    );
+    if (!conversation) continue;
+    if (conversation.hidden && !includeHidden) continue;
+    records.push(
+      ...(await collectConversationMessages({
         conversationDir,
         conversation,
         query: parsedQuery,
@@ -581,9 +581,9 @@ export function searchLocalTranscriptMessages(
         conversationId,
         startDate,
         endDate,
-      });
-    },
-  );
+      })),
+    );
+  }
 
   if (!conversationId && options.currentConversationId) {
     const latestCurrentUser = records

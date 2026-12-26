@@ -112,14 +112,18 @@ export async function applySessionModelSelection(
   );
   const tag = (value: string) =>
     formatReasoningEffortTag(value, hasDistinctMaxTier);
+  const confirmed =
+    requestedEffort && effort
+      ? tag(requestedEffort) === tag(effort)
+      : requestedEffort === effort;
   const effortMessage = effort ? ` (reasoning effort: ${tag(effort)})` : "";
   const warning =
-    requestedEffort && requestedEffort !== effort
+    requestedEffort && !confirmed
       ? ` The server did not confirm ${tag(requestedEffort)} reasoning effort.`
       : "";
   return {
     model,
-    modelEntry: requestedEffort === effort ? entry : undefined,
+    modelEntry: confirmed ? entry : undefined,
     modelEffort: effort,
     modelHasDistinctMaxTier: hasDistinctMaxTier,
     modelConfiguration: readModelConfiguration({
@@ -226,9 +230,7 @@ function findCurrentModelEntry(catalog: ListModelsResult, state: Snapshot) {
     catalog.byokProviderAliases ?? {},
   );
   const candidates = catalog.entries.filter(
-    (entry) =>
-      (entry.handle === handle || entry.handle === registryHandle) &&
-      (entry.updateArgs?.service_tier ?? null) === (serviceTier ?? null),
+    (entry) => entry.handle === handle || entry.handle === registryHandle,
   );
   const exactProxy = candidates.filter(
     (entry) =>
@@ -239,18 +241,29 @@ function findCurrentModelEntry(catalog: ListModelsResult, state: Snapshot) {
       ),
   );
   const modelCandidates = exactProxy.length ? exactProxy : candidates;
-  const exactWindow = modelCandidates.filter(
+  const hasDistinctMaxTier = modelCandidates.some(
+    (entry) => sessionModelEffort(entry.updateArgs) === "max",
+  );
+  const matchingEffort = modelCandidates.filter((entry) => {
+    const candidate = sessionModelEffort(entry.updateArgs);
+    return (
+      effort &&
+      candidate &&
+      formatReasoningEffortTag(candidate, hasDistinctMaxTier) ===
+        formatReasoningEffortTag(effort, hasDistinctMaxTier)
+    );
+  });
+  const preferred = matchingEffort.length ? matchingEffort : modelCandidates;
+  const exactTier = preferred.filter(
+    (entry) =>
+      (entry.updateArgs?.service_tier ?? null) === (serviceTier ?? null),
+  );
+  const variants = exactTier.length ? exactTier : preferred;
+  const exactWindow = variants.filter(
     (entry) => entry.updateArgs?.context_window === contextWindow,
   );
-  const variants = exactWindow.length ? exactWindow : modelCandidates;
-  return (
-    (effort &&
-      variants.find(
-        (entry) => sessionModelEffort(entry.updateArgs) === effort,
-      )) ||
-    variants.find((entry) => entry.isDefault) ||
-    variants[0]
-  );
+  const choices = exactWindow.length ? exactWindow : variants;
+  return choices.find((entry) => entry.isDefault) ?? choices[0];
 }
 
 function nextSessionModelEffort(
