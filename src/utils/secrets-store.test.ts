@@ -9,6 +9,7 @@ import {
   initSecretsFromServer,
   loadSecrets,
   refreshAndListSecrets,
+  setSecretOnServer,
 } from "./secrets-store";
 
 const AGENT_ID = "agent-secrets-store";
@@ -104,6 +105,32 @@ test("a timed-out stale refresh keeps cached secrets and allows a fresh attempt"
   stalled.resolve([{ key: "SECRET", value: "late" }]);
   await stalled.promise;
   expect(loadSecrets(AGENT_ID)).toEqual({ SECRET: "refreshed" });
+});
+
+test("a read started before invalidation cannot replace a newer vault", async () => {
+  const previous =
+    Promise.withResolvers<Array<{ key: string; value: string }>>();
+  overrideListSecrets(() => previous.promise);
+  const pending = ensureSecretsLoaded(AGENT_ID);
+  clearSecretsCache(AGENT_ID);
+  overrideListSecrets(async () => [{ key: "SECRET", value: "replacement" }]);
+  await ensureSecretsLoaded(AGENT_ID);
+  previous.resolve([{ key: "SECRET", value: "outdated" }]);
+  await pending;
+  expect(loadSecrets(AGENT_ID)).toEqual({ SECRET: "replacement" });
+});
+
+test("a pending refresh cannot undo a successful overwrite", async () => {
+  const previous =
+    Promise.withResolvers<Array<{ key: string; value: string }>>();
+  overrideListSecrets(() => previous.promise);
+  __testSeedSecretsCache(AGENT_ID, { SECRET: "initial" });
+  const pending = initSecretsFromServer(AGENT_ID);
+  overrideListSecrets(async () => [{ key: "SECRET", value: "initial" }]);
+  await setSecretOnServer("SECRET", "replacement", AGENT_ID);
+  previous.resolve([{ key: "SECRET", value: "initial" }]);
+  await pending;
+  expect(loadSecrets(AGENT_ID)).toEqual({ SECRET: "replacement" });
 });
 
 test("a cold vault read rejects at the deadline and handles a later backend rejection", async () => {
