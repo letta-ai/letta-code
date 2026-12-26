@@ -51,7 +51,7 @@ test.skipIf(process.platform !== "linux")(
 
 test("adds scoped skills to OpenCode config without dropping existing paths or options", () => {
   const config = `{
-    "model": "openai/gpt-5",
+    "model": "openai/gpt-5.4",
     "skills": { "paths": ["~/local-skills"], "urls": ["https://example.com/skills"] }
   }`;
   const roots = [
@@ -61,7 +61,7 @@ test("adds scoped skills to OpenCode config without dropping existing paths or o
   ];
   const merged = withOpenCodeSkillRoots(roots, config);
   expect(JSON.parse(merged)).toEqual({
-    model: "openai/gpt-5",
+    model: "openai/gpt-5.4",
     skills: {
       paths: [...roots, "~/local-skills"],
       urls: ["https://example.com/skills"],

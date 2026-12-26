@@ -53,7 +53,7 @@ test("failed model lookups leave client cost null", async () => {
 });
 
 test("conversation override wins; default and inherited models use the agent", async () => {
-  let override: string | null = "anthropic/claude-sonnet-4-5";
+  let override: string | null = "anthropic/claude-sonnet-4-6";
   const client = {
     conversations: {
       retrieve: async () => ({ agent_id: "agent-1", model: override }),

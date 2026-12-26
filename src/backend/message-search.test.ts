@@ -7,6 +7,7 @@ import type {
   ConversationCreateBody,
   ConversationMessageCreateBody,
 } from "@/backend";
+import { resolveLocalModel } from "@/backend/dev/pi-provider-registry";
 import { LocalBackend } from "@/backend/local";
 import { emptyLocalUsage } from "@/backend/local/local-message";
 import {
@@ -82,27 +83,26 @@ describe("message search backend routing", () => {
       const backend = new LocalBackend({
         storageDir,
         executionMode: "deterministic",
-        complete: async () =>
-          ({
-            role: "assistant",
-            content: [
-              {
-                type: "text",
-                text: "COMPACTED SUMMARY WITHOUT OLD NEEDLE",
-              },
-            ],
-            api: "openai-responses",
-            provider: "openai",
-            model: "gpt-5-mini",
-            responseId: "summary-response",
-            usage: emptyLocalUsage(),
-            stopReason: "stop",
-            timestamp: Date.now(),
-          }) as never,
+        complete: async (model) => ({
+          role: "assistant",
+          content: [
+            {
+              type: "text",
+              text: "COMPACTED SUMMARY WITHOUT OLD NEEDLE",
+            },
+          ],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          responseId: "summary-response",
+          usage: emptyLocalUsage(),
+          stopReason: "stop",
+          timestamp: Date.now(),
+        }),
       });
       const agent = await backend.createAgent({
         name: "Compaction Search Agent",
-        model: "openai/gpt-5-mini",
+        model: resolveLocalModel("openai"),
       } as AgentCreateBody);
       const conversation = await backend.createConversation({
         agent_id: agent.id,
