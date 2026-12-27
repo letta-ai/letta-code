@@ -4,47 +4,28 @@ import {
   subscribe,
 } from "@/agent/subagent-state";
 import type { SubagentLifecycle } from "@/agent/subagents/lifecycle";
+import { heartbeatClock, startTaskHeartbeat } from "./task-heartbeat";
 import { getLastTaskEventAt } from "./task-transcript";
-
-const firstTextDelay = 90_000;
-const quietDelay = 180_000;
-const repeatDelay = 300_000;
-
-function schedule(callback: () => void, delay: number) {
-  const timer = setTimeout(callback, delay);
-  timer.unref();
-  return () => clearTimeout(timer);
-}
 
 export function startProgressNotifications(
   { subagentId, startTime }: { subagentId: string; startTime: Date },
   lifecycle: SubagentLifecycle,
   signal: AbortSignal,
-  clock = { now: Date.now, schedule },
+  clock = heartbeatClock,
 ) {
   const startedAt = startTime.getTime();
-  let nextAt = startedAt + quietDelay;
   let lastEventAt = startedAt;
   let previous = getSubagentById(subagentId);
-  let sent = false;
   let flushed = 0;
-  let cancel: (() => void) | undefined;
+  const cancel = startTaskHeartbeat(startedAt, deliver, clock);
   let stopped = false;
 
   function stop() {
     if (stopped) return;
     stopped = true;
-    cancel?.();
-    cancel = undefined;
+    cancel();
     unsubscribe();
     signal.removeEventListener("abort", stop);
-  }
-
-  function scheduleCheck(delay: number) {
-    cancel = clock.schedule(() => {
-      cancel = undefined;
-      check();
-    }, delay);
   }
 
   function check() {
@@ -58,35 +39,39 @@ export function startProgressNotifications(
       lifecycle.outcome
     )
       return stop();
-    const count = state.progressTextCount ?? 0;
-    const now = clock.now();
     if (
       previous?.eventSeq !== state.eventSeq ||
       previous?.progressTextCount !== state.progressTextCount ||
       previous?.toolCalls.length !== state.toolCalls.length
     ) {
-      lastEventAt = now;
+      lastEventAt = clock.now();
     }
     previous = state;
-    const texts = state.progressTexts ?? [];
-    const hasText = count > flushed && texts.length > 0;
-    if (!sent && hasText && nextAt > startedAt + firstTextDelay) {
-      nextAt = startedAt + firstTextDelay;
-      cancel?.();
-      cancel = undefined;
-    }
-    if (cancel) return;
-    if (now < nextAt) return scheduleCheck(nextAt - now);
-    const entries = hasText ? texts.slice(flushed - count) : [];
+    return state;
+  }
+
+  function deliver(now: number) {
+    const state = check();
+    if (!state) return;
+    const count = state.progressTextCount ?? 0;
+    const text =
+      count > flushed
+        ? state.progressTexts
+            ?.slice(flushed - count)
+            .map((entry) => entry.text)
+            .join("\n")
+        : undefined;
     flushed = count;
-    nextAt = now + (!sent && hasText ? quietDelay : repeatDelay);
-    sent = true;
-    scheduleCheck(nextAt - now);
+    const latest = state.toolCalls.at(-1)?.name;
+    const durationMs = now - startedAt;
+    const fallback = latest
+      ? `Latest tool: ${latest}`
+      : `${Math.floor(durationMs / 1000)}s elapsed`;
     const eventAt = getLastTaskEventAt(subagentId) ?? lastEventAt;
     lifecycle.deliverProgress(
-      entries.map((entry) => entry.text).join("\n"),
+      text || fallback,
       {
-        durationMs: now - startedAt,
+        durationMs,
         toolUses: getSubagentToolCount(state),
       },
       Math.max(0, now - eventAt),

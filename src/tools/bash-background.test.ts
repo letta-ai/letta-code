@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,7 @@ import {
   __resetBackgroundRetentionConfigForTests,
   __setBackgroundRetentionConfigForTests,
   backgroundProcesses,
+  clearBackgroundProcessCleanup,
 } from "@/tools/impl/process_manager";
 import {
   clearPendingMessages,
@@ -42,6 +43,68 @@ describe.skipIf(isWindows)("Bash background tools", () => {
       }
     }
   });
+
+  test.each(["background", "yield", "exit", "kill", "abort"])(
+    "%s command reports progress only while active",
+    async (mode) => {
+      const messages: string[] = [];
+      const controller = new AbortController();
+      const started = Promise.withResolvers<void>();
+      const done = Promise.withResolvers<{
+        stdout: string;
+        stderr: string;
+        exitCode: number;
+      }>();
+      let write = () => {};
+      setMessageQueueAdder(({ text }) => messages.push(text));
+      __setShellProcessStarterForTests((_, options) => {
+        write = () => options.onOutput?.("working <1>\n", "stdout");
+        jest.useFakeTimers();
+        started.resolve();
+        return {
+          process: { kill() {}, interrupt() {}, write() {} },
+          completion: done.promise,
+          terminate() {},
+        };
+      });
+      try {
+        const launched = bash({
+          command: "echo working",
+          run_in_background: mode !== "yield",
+          foregroundYieldMs: 10_000,
+          signal: controller.signal,
+        });
+        await started.promise;
+        if (mode === "yield") jest.advanceTimersByTime(10_000);
+        const result = await launched;
+        const id = result.content[0]?.text.match(/bash_\d+/)?.[0] ?? "";
+        expect(backgroundProcesses.has(id)).toBe(true);
+        write();
+        jest.advanceTimersByTime(mode === "yield" ? 79_999 : 89_999);
+        expect(messages).toHaveLength(0);
+        if (mode === "kill") killBackgroundProcess(id);
+        if (mode === "abort") controller.abort();
+        if (mode === "background" || mode === "yield") {
+          jest.advanceTimersByTime(1);
+          expect(messages[0]).toContain("<status>running</status>");
+          expect(messages[0]).toContain("duration_ms: 90000");
+          expect(messages[0]).toContain("working &lt;1&gt;");
+        }
+        if (mode === "kill" || mode === "abort")
+          expect(jest.getTimerCount()).toBe(0);
+        done.resolve({ stdout: "", stderr: "", exitCode: 0 });
+        await done.promise;
+        await Promise.resolve();
+        clearBackgroundProcessCleanup(id);
+        expect(jest.getTimerCount()).toBe(0);
+        expect(
+          messages.filter((text) => text.includes("<status>running</status>")),
+        ).toHaveLength(mode === "background" || mode === "yield" ? 1 : 0);
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
 
   test("fails a background process when its output file cannot be written", async () => {
     const result = await bash({
