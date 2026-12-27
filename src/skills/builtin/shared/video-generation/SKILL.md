@@ -38,10 +38,12 @@ Fields on each model worth knowing: `supported_resolutions`, `supported_aspect_r
 
 ## Choosing a model
 
-Recommendation as of 2026-10-29. Video models move fast, so this will go stale; public leaderboards such as [Artificial Analysis](https://artificialanalysis.ai/video/leaderboard/text-to-video) are one rough signal of what's newer, not a verdict. Only pick models that `/v1/videos/models` lists.
+Recommendation as of 2026-12-27. Video models move fast, so this will go stale; public leaderboards such as [Artificial Analysis](https://artificialanalysis.ai/video/leaderboard/text-to-video) are one rough signal of what's newer, not a verdict. Only pick models that `/v1/videos/models` lists.
 
-- **Default, when quality matters and there's time:** `bytedance/seedance-2.5`. Top tier on the leaderboard, native audio, clips up to 30s. Renders take about 4–6 minutes.
-- **Fast:** `minimax/hailuo-3-max` (MiniMax H3). Also top tier; renders in well under a minute. Use it for quick replies in a live thread or for iterating on a prompt, then rerun the final cut on Seedance.
+- **Default, when quality matters and there's time:** `bytedance/seedance-2.6`. Best for stylized or cinematic multi-beat shots; native audio, 4–30s clips, up to 4K.
+- **Live action or editing existing footage:** `meta/muse-video-2`. Native audio, 4–30s clips, 720p only. It takes no `frame_images`; pass images or video as `input_references`.
+- **Long takes or dialogue:** `alibaba/happywan-prime`. Native audio, 2–45s clips, up to 4K, first and last frames.
+- **Fast:** `minimax/hailuo-3-max` (MiniMax H3). Renders in well under a minute, 5–15s clips, up to 768p, no generated audio. Use it for quick replies in a live thread or for iterating on a prompt, then rerun the final cut on Seedance.
 - Other top-tier models on the endpoint include `alibaba/wan-3.0`, `black-forest-labs/flux-3-video` and `heygen/heygen-video-1`. Some providers filter prompts more strictly than others; if one rejects a prompt, try another model rather than rewording around the filter.
 - `heygen/avatar-iv` makes a talking head from one photo.
 - `alibaba/wan-3.0` does reference-guided generation: image `input_references` hold a person's identity, and an `audio_url` reference drives lip-sync to that clip. Use it for a talking head of a specific person in their own voice: pass a few front-facing photos and a clip of them (or their generated voice) saying the exact script.
@@ -64,7 +66,7 @@ A timestamped shot list ending on the payoff helps multi-beat clips.
 set -euo pipefail
 
 PROMPT="A golden retriever bounds across wet sand at golden hour to catch a tennis ball mid-air, spray flying off its fur. Low tracking shot at dog height, 35mm, shallow depth of field, warm backlight and lens flare, waves and the ball's thud in the audio. Ends on the dog trotting back toward camera, ball in mouth."
-MODEL="bytedance/seedance-2.5"
+MODEL="bytedance/seedance-2.6"
 OUTPUT="video-$(date +%Y%m%d-%H%M%S).mp4"
 base_url="${LETTA_BASE_URL%/}"
 
@@ -121,6 +123,13 @@ Required: `model`. `prompt` is required by every model except those that can gen
 - `provider.options.<slug>.parameters.<key>` — provider passthrough, see below.
 
 Image `url` can be a public `https://` URL or a local-file data URL: `MIME=image/png; B64=$(base64 < file.png | tr -d '\n'); url="data:${MIME};base64,${B64}"`. Audio and video references must be public `https://` URLs; data URLs are rejected, so host the file somewhere public first.
+
+## Iterating toward a reference
+
+When the user has a specific look, motion, or subject in mind, work from a real example instead of prompting short clips from text alone:
+
+- **Anchor to it.** Pass the reference image or video in `input_references[]`, or an exact opening or closing still in `frame_images[]`. Check that the model supports the input you choose.
+- **Compare before keeping a take.** Sample frames across each render (for example with `ffmpeg`) and view them next to the target. Name the biggest mismatch, change the prompt or reference to fix it, and rerender. Every render is billed, so iterate on short, low-resolution clips.
 
 ## Provider passthrough
 
