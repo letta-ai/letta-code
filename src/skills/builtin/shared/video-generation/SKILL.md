@@ -129,7 +129,7 @@ Image `url` can be a public `https://` URL or a local-file data URL: `MIME=image
 When the user has a specific look, motion, or subject in mind, work from a real example instead of prompting short clips from text alone:
 
 - **Anchor to it.** Pass the reference image or video in `input_references[]`, or an exact opening or closing still in `frame_images[]`. Check that the model supports the input you choose.
-- **Compare before keeping a take.** Sample frames across each render (for example with `ffmpeg`) and view them next to the target. Name the biggest mismatch, change the prompt or reference to fix it, and rerender. Every render is billed, so iterate on short, low-resolution clips.
+- **Compare before keeping a take.** Watch the full rendered MP4 with sound against the target, for example by passing both to a model that takes video input. Still frames miss morphing motion, bad cuts, and audio or pacing glitches. Name the biggest mismatch, change the prompt or reference to fix it, and rerender.
 
 ## Provider passthrough
 
