@@ -28,7 +28,9 @@ import { clearModTools, registerModTool } from "@/mods/tool-registry";
 import type { ModDiagnostic, ModToolStartEvent } from "@/mods/types";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { toolFilter } from "@/tools/filter";
+import { getOverflowStats } from "@/tools/impl/overflow";
 import { read } from "@/tools/impl/read";
+import { LIMITS } from "@/tools/impl/truncation";
 import {
   captureToolExecutionContext,
   clearCapturedToolExecutionContexts,
@@ -151,6 +153,35 @@ describe("tool execution context snapshot", () => {
       { toolContextId: contextId },
     );
     expect(withContext.status).toBe("success");
+  });
+
+  test("Read pages by displayed line number and only saves actual overflow", async () => {
+    const workingDirectory = mkdtempSync(join(tmpdir(), "read-pages-"));
+    const file_path = join(workingDirectory, "lines.txt");
+    const last = LIMITS.READ_MAX_LINES + 1;
+    try {
+      writeFileSync(
+        file_path,
+        `first\nsecond\n${"x\n".repeat(last - 3)}last\n`,
+      );
+      await runWithRuntimeContext({ workingDirectory }, async () => {
+        const page = async (offset: number, limit: number) =>
+          (await read({ file_path, offset, limit })).content;
+
+        expect(await page(1, 2)).toBe("1\tfirst\n2\tsecond");
+        expect(await page(0, 1)).toBe("1\tfirst");
+        expect(await page(2, 1)).toBe("2\tsecond");
+        expect(await page(last, 2)).toBe(`${last}\tlast`);
+        expect(await page(last + 1, 1)).toBe("");
+        expect(await page(1, 0)).toBe("");
+        expect(getOverflowStats(workingDirectory).fileCount).toBe(0);
+
+        await read({ file_path });
+        expect(getOverflowStats(workingDirectory).fileCount).toBe(1);
+      });
+    } finally {
+      rmSync(workingDirectory, { recursive: true, force: true });
+    }
   });
 
   test("keeps binary Read data intact through clamping and approval normalization", async () => {
