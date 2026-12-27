@@ -7,6 +7,7 @@ import {
   sendCodexMessage,
   startCodexTurn,
 } from "./codex-app-server";
+import { isKnownCodexReasoningEffort } from "./codex-model-catalog";
 import { FakeCodexTransport } from "./codex-test-transport";
 import { classifyExternalCodingAgentStartupError } from "./external-coding-agent";
 
@@ -25,6 +26,22 @@ const model = {
   ),
 };
 
+test("starts a turn with persistent reasoning when the catalog is empty", async () => {
+  const fake = new FakeCodexTransport();
+  const turn = await startCodexTurn(
+    { ...options, reasoningEffort: "persistent" },
+    { createTransport: () => fake.transport() },
+  );
+  expect(isKnownCodexReasoningEffort("persistent")).toBe(true);
+  expect(
+    fake.requests.find((r) => r.method === "turn/start")?.params,
+  ).toMatchObject({
+    effort: "persistent",
+  });
+  fake.complete();
+  expect((await turn.completion).success).toBe(true);
+});
+
 test("rejects an unknown effort with an empty catalog before starting a thread", async () => {
   const fake = new FakeCodexTransport();
   await expect(
@@ -33,7 +50,7 @@ test("rejects an unknown effort with an empty catalog before starting a thread",
       { createTransport: () => fake.transport() },
     ),
   ).rejects.toThrow(
-    'Codex model gpt-5.4 does not support reasoning_effort "bogus". Supported values are none, minimal, low, medium, high, xhigh, max, ultra.',
+    'Codex model gpt-5.4 does not support reasoning_effort "bogus". Supported values are none, minimal, low, medium, high, xhigh, max, ultra, persistent.',
   );
   expect(fake.requests.map(({ method }) => method).slice(-1)).toEqual([
     "model/list",

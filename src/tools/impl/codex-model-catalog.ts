@@ -39,6 +39,7 @@ const CODEX_REASONING_EFFORTS = [
   "xhigh",
   "max",
   "ultra",
+  "persistent",
 ];
 
 export function isKnownCodexReasoningEffort(effort: string): boolean {
