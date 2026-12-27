@@ -191,6 +191,15 @@ test("scopes skill roots to the selected repository and explicit parent", () => 
 });
 
 describe("external coding agent commands", () => {
+  test("uses the default stdio transport for Codex", () => {
+    const command = buildExternalCodingAgentCommand({
+      type: "codex",
+      prompt: "Implement it",
+      cwd: "/repo",
+    });
+    expect(command).toEqual({ executable: "codex", args: ["app-server"] });
+  });
+
   test("builds Claude Code JSON invocation with safe root-compatible permissions", () => {
     const command = buildExternalCodingAgentCommand({
       type: "claude-code",

@@ -1,5 +1,9 @@
 import { afterEach, beforeAll, describe, expect, jest, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { text } from "node:stream/consumers";
 import { SubagentLifecycle } from "@/agent/subagents/lifecycle";
 import { settingsManager } from "@/settings-manager";
 import {
@@ -10,6 +14,7 @@ import {
 } from "./codex-app-server";
 import { CodexAppServerClient } from "./codex-app-server-client";
 import { CODEX_CAPACITY_ERROR } from "./codex-app-server-payloads";
+import { spawnCodexTransport } from "./codex-app-server-transport";
 import { FakeCodexTransport } from "./codex-test-transport";
 
 beforeAll(() => settingsManager.initialize());
@@ -26,6 +31,33 @@ function pauseReply(fake: FakeCodexTransport, method: string) {
 }
 
 describe("Codex app-server lifecycle", () => {
+  test.skipIf(process.platform === "win32")(
+    "passes config before app-server and uses the default stdio transport",
+    async () => {
+      const cwd = await mkdtemp(join(tmpdir(), "app-server-"));
+      try {
+        await writeFile(
+          join(cwd, "codex"),
+          '#!/bin/sh\nprintf "%s\\n" "$@"\n',
+          {
+            mode: 0o755,
+          },
+        );
+        const transport = await spawnCodexTransport({
+          cwd,
+          env: { PATH: cwd },
+          configArgs: ["-c", 'model="test"'],
+        });
+        expect(await text(transport.stdout)).toBe(
+          '-c\nmodel="test"\napp-server\n',
+        );
+        expect(await transport.exited).toMatchObject({ code: 0 });
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
   test("starts a native thread and turn, then resolves completion", async () => {
     const fake = new FakeCodexTransport();
     let started: string | undefined;
