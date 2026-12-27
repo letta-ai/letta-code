@@ -20,7 +20,7 @@ export function safeSocketSend(
     trackBoundaryError({ errorType, error, context });
   try {
     if (typeof payload === "string") {
-      if (Buffer.byteLength(payload) > WIRE_LIMITS.SCOPE_BYTES)
+      if (Buffer.byteLength(payload) > WIRE_LIMITS.FRAME_BYTES)
         throw new Error("Outbound frame exceeds the wire byte budget");
       payload = JSON.parse(payload);
     }
@@ -40,7 +40,7 @@ export function safeSocketSend(
     const maxBytes =
       readReply && message.encoding === "base64"
         ? WIRE_LIMITS.BASE64_REPLY_BYTES - WIRE_EVENT_SEQ_BYTES
-        : WIRE_LIMITS.SCOPE_BYTES;
+        : WIRE_LIMITS.FRAME_BYTES;
     return sendWirePayload(
       socket,
       encodeWireJson(payload, maxBytes),

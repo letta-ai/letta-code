@@ -33,7 +33,6 @@ export interface OutboundFrame {
   build(): { payload: string; perfKey: string; onSent?: () => void } | null;
   onSendError?(error: unknown): void;
   onDropped?(): void;
-  onOverflow?(): void;
   onGateRejected?(): void;
 }
 
@@ -70,6 +69,7 @@ class WireWriter {
     return writers.get(paired)?.queue;
   });
   killed = false;
+  terminated = false;
   draining = false;
   timer?: ReturnType<typeof setTimeout>;
   immediate?: ReturnType<typeof setImmediate>;
@@ -91,6 +91,7 @@ class WireWriter {
   }
 
   terminate(reason: string): void {
+    this.terminated = true;
     this.close();
     recordOutboundQueuePerf("queue:killed", 1);
     debugWarn("Listen Wire", `Terminating stalled transport (${reason})`);
@@ -235,7 +236,7 @@ export function enqueueOutboundFrame(
     largeFileReply:
       frame.control &&
       frame.typeLabel === "read_file_response" &&
-      (frame.bytes ?? 0) > WIRE_LIMITS.SCOPE_BYTES,
+      (frame.bytes ?? 0) > WIRE_LIMITS.FRAME_BYTES,
     failure: frame.failure,
     bytes: Math.max(1, frame.bytes ?? 1),
     coalesceKey: frame.frameClass === "status" ? frame.coalesceKey : undefined,
@@ -249,9 +250,7 @@ export function enqueueOutboundFrame(
     if (!writer.killed) {
       if (frame.disconnectOnOverflow)
         writer.terminate("outbound queue capacity exceeded");
-      else if (frame.onOverflow && writer.queue.firstOverflow(scope))
-        frame.onOverflow();
-      frame.onSendError?.(new Error("Outbound scope queue capacity exceeded"));
+      frame.onSendError?.(new Error("Outbound queue capacity exceeded"));
     }
   } else {
     if (frame.ready && !state)
@@ -278,7 +277,7 @@ export function enqueueOutboundFrame(
     ...(!admitted && !writer.killed
       ? {
           writable: () => !writer.killed && writer.queue.fits(entry),
-          onCredit: (wake: () => void) => writer.queue.onCredit(entry, wake),
+          onCredit: (wake: () => void) => writer.queue.onCredit(wake),
         }
       : {}),
   };
@@ -290,6 +289,7 @@ export function getOutboundQueueStats(transport: ListenerTransport) {
     queuedFrames: writer?.queue.count ?? 0,
     queuedBytes: writer?.queue.bytes ?? 0,
     killed: writer?.killed ?? false,
+    terminated: writer?.terminated ?? false,
   };
 }
 

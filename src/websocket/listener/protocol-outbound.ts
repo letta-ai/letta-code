@@ -55,7 +55,7 @@ import {
 } from "./protocol-outbound-routing";
 import {
   buildProtocolWirePayload,
-  createWireResyncNotice,
+  createWireGateFailureNotice,
   encodeProtocolWireBody,
   type OutboundProtocolMessage,
 } from "./protocol-wire-payload";
@@ -331,7 +331,6 @@ export function emitProtocolV2Message(
     isCurrent?: () => boolean;
     claim?: () => boolean;
     resyncNotice?: boolean;
-    displayEcho?: boolean;
   },
 ): OutboundMessageDelivery {
   const listener = getListenerRuntime(runtime);
@@ -360,14 +359,7 @@ export function emitProtocolV2Message(
   };
   if (!envelope?.claim && !envelope?.ready) observe();
   const frameClass = classifyOutboundFrame(message);
-  const resyncOnOverflow =
-    frameClass === "critical" &&
-    !envelope?.resyncNotice &&
-    !envelope?.displayEcho;
-  const failScope = (
-    reason: "capacity" | "gate",
-    connection?: ListenerConnectionState | null,
-  ): void => {
+  const failGate = (connection?: ListenerConnectionState | null): void => {
     if (
       envelope?.isCurrent?.() === false ||
       (connection && listener?.connections.get(connection.id) !== connection)
@@ -377,7 +369,7 @@ export function emitProtocolV2Message(
     emitProtocolV2Message(
       socket,
       runtime,
-      createWireResyncNotice(listener, runtimeScope, reason),
+      createWireGateFailureNotice(),
       runtimeScope,
       connection ? toListenerConnection(connection.id) : routing,
       false,
@@ -402,7 +394,7 @@ export function emitProtocolV2Message(
   } catch (error) {
     debugWarn("Listen V2", `Cannot encode ${message.type}`, error);
     for (const { connection } of targets) {
-      if (resyncOnOverflow) failScope("capacity", connection);
+      invalidateDeviceStatus(connection?.writer ?? socket, runtimeScope);
       receipts.push({
         connectionId: connection?.id ?? null,
         generation: connection ?? undefined,
@@ -453,13 +445,10 @@ export function emitProtocolV2Message(
           envelope?.idempotencyKey,
         );
       },
-      onGateRejected: envelope?.ready
-        ? () => failScope("gate", connection)
-        : undefined,
-      onOverflow: resyncOnOverflow
-        ? () => failScope("capacity", connection)
-        : undefined,
+      onGateRejected: envelope?.ready ? () => failGate(connection) : undefined,
+      disconnectOnOverflow: frameClass === "critical",
       onSendError: (error) => {
+        invalidateDeviceStatus(connection?.writer ?? socket, runtimeScope);
         debugWarn("Listen V2", `Failed to emit ${message.type}`, error);
         safeEmitWsEvent("send", "lifecycle", {
           type: "_ws_send_error",
@@ -612,8 +601,6 @@ export function emitDequeuedUserMessage(
         conversation_id: incoming.conversationId,
       },
       TO_SUBSCRIBERS,
-      true,
-      { displayEcho: true },
     );
   }
 }

@@ -18,7 +18,6 @@ import {
   recordListenerWorkRetriably,
 } from "./interrupted-turn-record";
 import { normalizeToolReturnWireMessage } from "./interrupts";
-import { awaitStreamHandoff } from "./outbound-delivery";
 import {
   emitCanonicalMessageDelta,
   emitLoopStatusUpdate,
@@ -225,7 +224,7 @@ export async function drainTurnStreamWithEmission(
             chunk as unknown as Record<string, unknown>,
           );
         if (normalizedChunk) {
-          const delivery = emitCanonicalMessageDelta(
+          emitCanonicalMessageDelta(
             socket,
             runtime,
             {
@@ -240,7 +239,6 @@ export async function drainTurnStreamWithEmission(
               conversation_id: conversationId,
             },
           );
-          await awaitStreamHandoff(delivery, turnAbortSignal);
         }
       }
 
