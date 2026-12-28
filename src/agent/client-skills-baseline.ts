@@ -66,8 +66,16 @@ export function inheritForkClientSkillsBaseline(
 export function planClientSkillsRequest(
   backend: Backend,
   scope: ClientSkillsScope,
-  current: ClientSkillsPayload,
+  discovered: ClientSkillsPayload,
 ): ClientSkillsRequestPlan {
+  const excluded = new Set(
+    process.env.LETTA_EXCLUDED_CLIENT_SKILLS?.split(","),
+  );
+  const visible = (skills: ClientSkillsPayload) =>
+    excluded.size
+      ? skills.filter((skill) => !excluded.has(skill.name))
+      : skills;
+  const current = visible(discovered);
   const baselines = getBaselines(backend);
   const key = scopeKey(scope);
   const baseline = getOrLoadBaseline(backend, baselines, key);
@@ -83,12 +91,17 @@ export function planClientSkillsRequest(
         }),
     };
   }
+  const frozen = visible(baseline.frozen);
   return {
-    clientSkills: baseline.frozen,
-    reminder: buildClientSkillsUpdateReminder(baseline.announced, current),
+    clientSkills: frozen,
+    reminder: buildClientSkillsUpdateReminder(
+      visible(baseline.announced),
+      current,
+    ),
     accept: () =>
       acceptBaseline(backend, baselines, key, {
         ...baseline,
+        frozen,
         announced: current,
       }),
   };

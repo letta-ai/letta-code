@@ -68,6 +68,54 @@ describe("client_skills baseline persistence", () => {
     ).toEqual([alpha]);
   });
 
+  test("exclusions apply to fresh skills and both lists restored from a fork", () => {
+    const parent = { conversationId: "conv-parent" };
+    const fork = { conversationId: "conv-fork" };
+    const before = backendFor("srv");
+    planClientSkillsRequest(before, parent, [alpha, bravo]).accept();
+    inheritForkClientSkillsBaseline(before, parent, fork);
+    resetClientSkillsBaselinesForTests();
+
+    const previous = process.env.LETTA_EXCLUDED_CLIENT_SKILLS;
+    process.env.LETTA_EXCLUDED_CLIENT_SKILLS = "bravo,charlie";
+    try {
+      const after = backendFor("srv");
+      const charlie = {
+        name: "charlie",
+        description: "C",
+        location: "/charlie",
+      };
+      const hiddenChange = planClientSkillsRequest(after, fork, [
+        alpha,
+        charlie,
+      ]);
+      expect(hiddenChange.reminder).toBeNull();
+      expect(hiddenChange.clientSkills).toEqual([alpha]);
+      hiddenChange.accept();
+
+      const mixed = planClientSkillsRequest(after, fork, [
+        { ...alpha, description: "edited" },
+        bravo,
+        charlie,
+      ]);
+      expect(parseSkillDeltaReminder(mixed.reminder)).toEqual({
+        added: [],
+        updated: ["alpha"],
+        removed: [],
+        current: ["alpha"],
+      });
+
+      notifyConversationCompacted({ backend: after, ...fork });
+      const fresh = planClientSkillsRequest(after, fork, [bravo, charlie]);
+      expect(fresh.clientSkills).toEqual([]);
+      expect(fresh.reminder).toBeNull();
+    } finally {
+      if (previous === undefined)
+        delete process.env.LETTA_EXCLUDED_CLIENT_SKILLS;
+      else process.env.LETTA_EXCLUDED_CLIENT_SKILLS = previous;
+    }
+  });
+
   test("an unaccepted plan after a restart does not consume the delta", () => {
     const scope = { conversationId: "conv-reject" };
     planClientSkillsRequest(backendFor("srv"), scope, [alpha]).accept();
