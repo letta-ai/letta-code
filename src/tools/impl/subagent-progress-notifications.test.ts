@@ -97,33 +97,37 @@ test("flushes only new excerpts at 90s, then 3m, then every 5m with shared seque
   expect(messages[4]).toContain("<seq>5</seq>\n<status>completed</status>");
 });
 
-test("quiet updates track worker events without replaying flushed text", () => {
+test("tool calls do not postpone progress, even when the last call stalls", () => {
   const { advance, messages, pending, controller } = start();
-  advance(180_000);
-  expect(messages[0]).toContain("last event 180s ago");
-  advance(200_000);
-  addProgressText(id, "first");
-  advance(480_000);
-  expect(messages[1]).toContain("last event 280s ago");
-  expect(messages[1]).toContain("<result>first</result>");
-  advance(720_000);
-  addToolCall(id, "call", "Read", "{}");
-  advance(780_000);
-  expect(messages[2]).toContain("last event 60s ago");
-  expect(messages[2]).not.toContain("first");
+  addToolCall(id, "one", "Read", "{}");
+  advance(89_999);
+  addToolCall(id, "two", "Bash", "{}");
+  expect(messages).toHaveLength(0);
+  advance(90_000);
+  expect(messages[0]).toContain("<status>running</status>");
+  expect(messages[0]).toContain("tool_uses: 2");
+  expect(messages[0]).toContain("Bash");
+  advance(270_000);
+  expect(messages[1]).toContain("last event 180s ago");
+  expect(pending()).toBe(570_000);
   controller.abort();
   expect(pending()).toBeUndefined();
 });
 
-test("late first text starts the quiet cooldown from delivery", () => {
+test("a silent worker reports elapsed time and flushes later text only once", () => {
   const { advance, messages, pending } = start();
+  advance(90_000);
+  expect(messages[0]).toContain("<status>running</status>");
+  expect(messages[0]).toContain("duration_ms: 90000");
   advance(120_000);
   addProgressText(id, "first");
   expect(messages).toHaveLength(1);
-  expect(pending()).toBe(300_000);
-  advance(300_000);
-  expect(messages[1]).toContain("last event 180s ago");
-  expect(pending()).toBe(600_000);
+  expect(pending()).toBe(270_000);
+  advance(270_000);
+  expect(messages[1]).toContain("<result>first</result>");
+  advance(570_000);
+  expect(messages[2]).not.toContain("first");
+  expect(messages[2]).toContain("last event 450s ago");
 });
 
 test.each(["completed", "failed", "stopped", "aborted"])(

@@ -12,7 +12,7 @@ export function reminderAgeLines(
   const lines = [`${kind} written ${age} ago.`];
   if (elapsed > 3_600_000) {
     lines.push(
-      `Stale ${kind.toLowerCase()} alert: this ${kind.toLowerCase()} is likely stale. Before acting, fetch the current conversation or thread and verify the targets and assumptions below.`,
+      `Stale ${kind.toLowerCase()}. Verify current state before acting.`,
     );
   }
   return lines;

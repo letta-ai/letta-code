@@ -53,8 +53,12 @@ export async function resolveSecretEnvFromCommand(
   command: string | readonly string[],
   agentId?: string,
 ): Promise<Record<string, string>> {
-  const own = extractSecretEnvFromCommand(command, agentId);
   const parts = typeof command === "string" ? [command] : command;
+  if (!parts.some((part) => part.search(SECRET_PATTERN) !== -1)) return {};
+  try {
+    await ensureSecretsLoaded(agentId);
+  } catch {}
+  const own = extractSecretEnvFromCommand(command, agentId);
   const missing = parts.some((part) =>
     [...part.matchAll(SECRET_PATTERN)].some(
       (match) => match[1] !== undefined && !(match[1] in own),

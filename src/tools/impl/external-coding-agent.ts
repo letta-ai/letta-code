@@ -328,7 +328,7 @@ export function buildExternalCodingAgentCommand(
     return { executable: "claude", args, stdin: options.prompt };
   }
 
-  return { executable: "codex", args: ["app-server", "--stdio"] };
+  return { executable: "codex", args: ["app-server"] };
 }
 
 function normalizeError(error: unknown): string {

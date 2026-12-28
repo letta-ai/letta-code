@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { getSharedBuiltinSkillsDir } from "@/agent/skills";
 import { updateCommandPolicy } from "@/permissions/org-command-policy";
 import { runWithRuntimeContext } from "@/runtime-context";
+import { listAntigravityModels } from "./antigravity-acp";
 import {
   runAntigravityTurn,
   sendAntigravityMessage,
@@ -65,6 +66,8 @@ const configModelIds = modelConfig?.options
   .map((option) => option.value);
 const legacyModelIds = legacyModels?.map((option) => option.modelId);
 let model = modelConfig?.currentValue;
+let effort;
+let thinking = JSON.parse(process.env.TEST_AGY_THINKING ?? "null");
 const setModel = (id, method, value, offeredModels) => {
   if (value === model) {
     send({id, error: {code: -32602, message: "Model is already selected"}});
@@ -73,7 +76,8 @@ const setModel = (id, method, value, offeredModels) => {
   } else {
     model = value;
     fs.writeFileSync("model-method", method);
-    result(id);
+    thinking = JSON.parse(process.env.TEST_AGY_MODEL_THINKING ?? "null");
+    result(id, thinking ? {configOptions: [modelConfig, thinking]} : {});
   }
 };
 lines.on("line", (line) => {
@@ -98,7 +102,7 @@ lines.on("line", (line) => {
     case "session/load":
       sessionId = params.sessionId;
     case "session/new": {
-      const configOptions = [{id: "thought_level", category: "thought_level", type: "select"}];
+      const configOptions = thinking ? [thinking] : [];
       if (modelConfig) configOptions.push(modelConfig);
       result(id, {sessionId, configOptions, models: legacyModels && {availableModels: legacyModels}});
       break;
@@ -106,6 +110,11 @@ lines.on("line", (line) => {
     case "session/set_config_option":
       if (modelConfig && params.configId === modelConfig.id && params.sessionId === sessionId) {
         setModel(id, method, params.value, configModelIds);
+        break;
+      }
+      if (params.configId === (thinking?.id ?? "thought_level") && params.value === "future-level") {
+        effort = params.value;
+        result(id);
         break;
       }
       send({id, error: {code: -32602, message: "Thinking level " + params.value + " is not offered"}});
@@ -132,6 +141,9 @@ lines.on("line", (line) => {
         }
         update(report);
         result(id, {stopReason: stopReason ?? "end_turn"});
+      } else if (prompt === "report effort") {
+        update(effort);
+        result(id, {stopReason: "end_turn"});
       } else if (prompt === "report model") {
         update(model);
         result(id, {stopReason: "end_turn"});
@@ -437,6 +449,12 @@ for (const {
     expectedModel: "gemini-4-neon",
   },
   {
+    label: "does not reselect the current explicit model",
+    currentValue: "gemini-2.5-pro",
+    explicitModel: "gemini-2.5-pro",
+    expectedModel: "gemini-2.5-pro",
+  },
+  {
     label: "honors an explicit model",
     currentValue: "gemini-3.1-pro",
     explicitModel: "gemini-4-carbon",
@@ -493,6 +511,34 @@ for (const {
 }
 
 test.skipIf(process.platform === "win32")(
+  "lets ACP decide an effort when the catalog omits thinking options",
+  async () =>
+    withFakeAgy(async (cwd, env) => {
+      env.TEST_AGY_LEGACY_MODELS = JSON.stringify([
+        { modelId: "legacy", name: "Legacy" },
+      ]);
+      expect(await listAntigravityModels(cwd, env)).toMatchObject([
+        { id: "legacy", displayName: "Legacy" },
+      ]);
+      const options = { cwd, parentAgentId: "owner", prompt: "report effort" };
+      const result = await runAntigravityTurn(
+        { ...options, reasoningEffort: "future-level" },
+        env,
+        {},
+      );
+      expect(result.success, result.error).toBe(true);
+      expect(result.report).toBe("future-level");
+      const rejected = await runAntigravityTurn(
+        { ...options, reasoningEffort: "invalid" },
+        env,
+        {},
+      );
+      expect(rejected.success).toBe(false);
+      expect(rejected.error).toContain("Thinking level invalid is not offered");
+    }),
+);
+
+test.skipIf(process.platform === "win32")(
   "selects an explicit grouped model through config options when legacy models also list it",
   async () =>
     withFakeAgy(async (cwd, env) => {
@@ -502,11 +548,34 @@ test.skipIf(process.platform === "win32")(
         category: "model",
         type: "select",
         currentValue: "gemini-2.5-flash",
-        options: [{ options: [{ value: model }] }],
+        options: [
+          { options: [{ value: model }, { value: "gemini-2.5-flash" }] },
+        ],
       });
       env.TEST_AGY_LEGACY_MODELS = JSON.stringify([{ modelId: model }]);
+      env.TEST_AGY_THINKING = JSON.stringify({
+        id: "old",
+        category: "thought_level",
+        type: "select",
+        options: [{ options: [{ value: "low" }] }],
+      });
+      const listed = await listAntigravityModels(cwd, env);
+      expect(listed[0]?.supportedEffortLevels).toBeUndefined();
+      expect(listed[1]?.supportedEffortLevels).toEqual(["low"]);
+      env.TEST_AGY_MODEL_THINKING = JSON.stringify({
+        id: "new-level",
+        category: "thought_level",
+        type: "select",
+        options: [{ value: "future-level" }],
+      });
       const result = await runAntigravityTurn(
-        { cwd, parentAgentId: "owner", prompt: "report model", model },
+        {
+          cwd,
+          parentAgentId: "owner",
+          prompt: "report model",
+          model,
+          reasoningEffort: "future-level",
+        },
         env,
         {},
       );

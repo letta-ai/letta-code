@@ -55,6 +55,18 @@ const catalog: ModelListItem[] = [
     ],
   },
   {
+    id: "future-model",
+    displayName: "Future Model",
+    parameters: [
+      { id: "context", values: [{ value: "high" }] },
+      {
+        id: "depth",
+        displayName: "Reasoning Effort",
+        values: [{ value: "future-level" }],
+      },
+    ],
+  },
+  {
     id: "plain-model",
     displayName: "Plain Model",
     parameters: [
@@ -68,6 +80,13 @@ const catalog: ModelListItem[] = [
 
 test("resolves bare reasoning_effort to the model's parameter ID across effort, reasoning, and reasoning_effort", async () => {
   const listModels = async () => catalog;
+  expect(
+    await resolveCursorReasoningParams(
+      "future-model",
+      "future-level",
+      listModels,
+    ),
+  ).toEqual([{ id: "depth", value: "future-level" }]);
   expect(
     await resolveCursorReasoningParams("claude-sonnet-4-6", "high", listModels),
   ).toEqual([{ id: "effort", value: "high" }]);

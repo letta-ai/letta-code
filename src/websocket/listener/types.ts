@@ -547,6 +547,7 @@ export type ListenerRuntime = {
   _unsubscribeSubagentState?: (() => void) | undefined;
   _unsubscribeSubagentStreamEvents?: (() => void) | undefined;
   _unsubscribeBackgroundProcessState?: (() => void) | undefined;
+  _stopOverflowCleanup?: (() => void) | undefined;
   _stopDiskSpaceWatch?: (() => void) | undefined;
   _stopWorkloadWatch?: (() => void) | undefined;
 };

@@ -212,6 +212,7 @@ function setCache(
   agentId: string,
   secrets: Record<string, string> | null,
 ): void {
+  refreshes.delete(agentId);
   getCache().set(agentId, secrets === null ? null : { ...secrets });
   getLoadedAt().set(agentId, Date.now());
 }
@@ -223,6 +224,7 @@ async function mutateCloudSecret(
   value?: string,
 ): Promise<boolean> {
   const changed = await mutate(agentId, key, value);
+  refreshes.delete(agentId);
   const secrets = getCache().get(agentId);
   if (secrets) {
     if (value === undefined) delete secrets[key];
@@ -239,7 +241,7 @@ export function __testSetSecretsMaxAgeMs(ms: number | null): void {
   testSecretsMaxAgeOverride = ms;
 }
 
-const staleRefreshes = new Map<string, Promise<void>>();
+const refreshes = new Map<string, Promise<void>>();
 
 const LOCAL_SECRET_NAME_PATTERN = /^[A-Z_][A-Z0-9_]*$/;
 
@@ -408,21 +410,15 @@ function resolveSecretsAgentId(explicitAgentId?: string): string | null {
   return envAgentId || null;
 }
 
-async function loadSecretsFromServer(
+async function readSecretsFromServer(
   agentId: string,
   allowForbidden = false,
   timeoutMs?: number,
-): Promise<void> {
-  if (isLocalAgentId(agentId)) {
-    setCache(agentId, await loadLocalAgentSecrets(agentId));
-    return;
-  }
+): Promise<Record<string, string> | null> {
+  if (isLocalAgentId(agentId)) return loadLocalAgentSecrets(agentId);
 
   const backend = getSecretsBackend();
-  if (!backend.capabilities.serverSecrets) {
-    setCache(agentId, {});
-    return;
-  }
+  if (!backend.capabilities.serverSecrets) return {};
   let agentSecrets: Awaited<ReturnType<SecretsBackend["listAgentSecrets"]>>;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -453,8 +449,7 @@ async function loadSecretsFromServer(
         "secrets",
         `Vault read returned HTTP 403 for agent ${agentId}. Caching no secrets.`,
       );
-      setCache(agentId, null);
-      return;
+      return null;
     }
     throw error;
   } finally {
@@ -470,11 +465,38 @@ async function loadSecretsFromServer(
     }
   }
 
-  setCache(agentId, secrets);
+  return secrets;
+}
+
+async function loadSecretsFromServer(agentId: string): Promise<void> {
+  setCache(agentId, await readSecretsFromServer(agentId));
+}
+
+export function isSecretsCacheFresh(agentId: string): boolean {
+  const vaultId = readVaultId(agentId);
+  const loadedAt = getLoadedAt().get(vaultId);
+  const maxAge = testSecretsMaxAgeOverride ?? DEFAULT_SECRETS_MAX_AGE_MS;
+  return loadedAt !== undefined && Date.now() - loadedAt < maxAge;
 }
 
 export function initSecretsFromServer(agentId: string): Promise<void> {
-  return loadSecretsFromServer(agentId, true, SECRETS_REFRESH_TIMEOUT_MS);
+  const vaultId = readVaultId(agentId);
+  const pending = refreshes.get(vaultId);
+  if (pending) return pending;
+
+  const refresh = readSecretsFromServer(
+    vaultId,
+    true,
+    SECRETS_REFRESH_TIMEOUT_MS,
+  )
+    .then((secrets) => {
+      if (refreshes.get(vaultId) === refresh) setCache(vaultId, secrets);
+    })
+    .finally(() => {
+      if (refreshes.get(vaultId) === refresh) refreshes.delete(vaultId);
+    });
+  refreshes.set(vaultId, refresh);
+  return refresh;
 }
 
 const VAULT_LINKS_KEY = Symbol.for("@letta/secretsVaultLinks");
@@ -491,7 +513,7 @@ export function linkSecretsVault(sessionId: string, vaultAgentId: string) {
   getVaultLinks().set(sessionId, vaultAgentId);
 }
 
-function readVaultId(agentId: string): string {
+export function readVaultId(agentId: string): string {
   return getVaultLinks().get(agentId) ?? agentId;
 }
 
@@ -512,30 +534,19 @@ export type EnsureSecretsLoadedOptions = {
 };
 
 export async function ensureSecretsLoaded(
-  agentId: string,
+  agentId?: string,
   options?: EnsureSecretsLoadedOptions,
 ): Promise<void> {
-  const vaultId = readVaultId(agentId);
-  if (!getCache().has(vaultId)) {
-    await loadSecretsFromServer(vaultId, true, SECRETS_REFRESH_TIMEOUT_MS);
-    return;
-  }
-  const loadedAt = getLoadedAt().get(vaultId) ?? 0;
-  const maxAge = testSecretsMaxAgeOverride ?? DEFAULT_SECRETS_MAX_AGE_MS;
-  if (Date.now() - loadedAt < maxAge) return;
-  let refresh = staleRefreshes.get(vaultId);
-  if (!refresh) {
-    refresh = loadSecretsFromServer(vaultId, true, SECRETS_REFRESH_TIMEOUT_MS)
-      .catch(() => undefined)
-      .finally(() => {
-        if (staleRefreshes.get(vaultId) === refresh) {
-          staleRefreshes.delete(vaultId);
-        }
-      });
-    staleRefreshes.set(vaultId, refresh);
-  }
-  if (options?.backgroundIfCached) return;
-  await refresh;
+  const resolved = resolveSecretsAgentId(agentId);
+  if (!resolved) return;
+  const vaultId = readVaultId(resolved);
+  if (vaultId.startsWith("conv-")) return;
+  if (!refreshes.has(vaultId) && isSecretsCacheFresh(vaultId)) return;
+  const cached = getCache().has(vaultId);
+  const refresh = initSecretsFromServer(vaultId);
+  if (!cached) return refresh;
+  const settled = refresh.catch(() => undefined);
+  if (!options?.backgroundIfCached) await settled;
 }
 
 export function listSecretNames(agentId?: string): string[] {
@@ -592,7 +603,7 @@ export async function applySecretBatch(
   }
 
   const vaultId = readVaultId(agentId);
-  if (getCache().get(vaultId) === null) {
+  if (!getCache().get(vaultId)) {
     await loadSecretsFromServer(vaultId);
   }
   const next: Record<string, string> = { ...loadSecrets(agentId) };
@@ -689,21 +700,15 @@ export async function deleteSecretOnServer(
 }
 
 export function clearSecretsCache(agentId?: string | null): void {
-  if (agentId === null) {
-    getCache().clear();
-    getLoadedAt().clear();
-    staleRefreshes.clear();
-    return;
-  }
-  const resolvedAgentId = resolveSecretsAgentId(agentId);
-  if (resolvedAgentId) {
-    getCache().delete(resolvedAgentId);
-    getLoadedAt().delete(resolvedAgentId);
-    staleRefreshes.delete(readVaultId(resolvedAgentId));
-    staleRefreshes.delete(resolvedAgentId);
+  const resolved = agentId === null ? null : resolveSecretsAgentId(agentId);
+  if (resolved) {
+    const vaultId = readVaultId(resolved);
+    getCache().delete(vaultId);
+    getLoadedAt().delete(vaultId);
+    refreshes.delete(vaultId);
     return;
   }
   getCache().clear();
   getLoadedAt().clear();
-  staleRefreshes.clear();
+  refreshes.clear();
 }
