@@ -19,7 +19,7 @@ import {
   clearBackgroundProcessCleanup,
   clearBackgroundTaskCleanup,
 } from "./process_manager";
-import { agent, handoff } from "./subagent-tools";
+import { agent, handoff, parseHandoffArgs } from "./subagent-tools";
 import { spawnBackgroundSubagentTask } from "./task";
 import { recordTaskProgressText } from "./task-transcript";
 import * as wakeModule from "./wake";
@@ -37,6 +37,8 @@ test("validates the local Agent and Handoff schema boundaries", () => {
     { timeout_seconds: 120 },
     { description: "Find a number" },
     { prompt: "Find a number" },
+    { missing_context: "Off-thread notes" },
+    { start_fresh: true },
   ]) {
     expect(validateAgent({ title: "Find a number", ...args })).toBe(false);
   }
@@ -44,7 +46,8 @@ test("validates the local Agent and Handoff schema boundaries", () => {
   const validateHandoff = ajv.compile(buildHandoffSchema({}));
   const assignment = {
     title: "Update docs",
-    task: "Update the install instructions and verify the command.",
+    missing_context: "The release checklist is in the docs repository.",
+    start_fresh: false,
   };
   expect(validateHandoff(assignment)).toBe(false);
   expect(validateHandoff({ title: assignment.title, harness: "codex" })).toBe(
@@ -54,6 +57,78 @@ test("validates the local Agent and Handoff schema boundaries", () => {
     validateHandoff({ ...assignment, harness: "letta", computer: "local" }),
   ).toBe(true);
   expect(validateHandoff({ ...assignment, harness: "codex" })).toBe(true);
+  expect(validateHandoff({ harness: "codex" })).toBe(false);
+  for (const legacy of [{ task: "Update docs" }, { fork_context: true }]) {
+    expect(
+      validateHandoff({ ...assignment, harness: "codex", ...legacy }),
+    ).toBe(false);
+  }
+});
+
+test("Handoff sends each worker its title and only caps extra context for forks", async () => {
+  const assignment = {
+    title: "Update docs",
+    harness: "codex",
+    computer: "build-box",
+  };
+  const context = "x".repeat(1_000);
+  const overLimit = `${context}🌍`;
+  const long = "x".repeat(10_000);
+  for (const fields of [
+    { missing_context: context },
+    { missing_context: context, start_fresh: false },
+    {
+      missing_context: context,
+      task: long,
+      start_fresh: false,
+      fork_context: false,
+    },
+    { task: context, fork_context: true },
+  ]) {
+    expect(parseHandoffArgs({ ...assignment, ...fields })).toEqual({
+      args: {
+        harness: assignment.harness,
+        computer: assignment.computer,
+        description: assignment.title,
+        prompt: `${assignment.title}\n\n${context}`,
+        fork_context: true,
+      },
+    });
+  }
+  for (const fields of [
+    { missing_context: long, start_fresh: true },
+    { task: long, fork_context: false },
+  ]) {
+    expect(parseHandoffArgs({ ...assignment, ...fields })).toMatchObject({
+      args: { fork_context: false, prompt: `${assignment.title}\n\n${long}` },
+    });
+  }
+  expect(parseHandoffArgs(assignment)).toMatchObject({
+    args: { fork_context: true, prompt: assignment.title },
+  });
+  for (const fields of [
+    { start_fresh: true },
+    { start_fresh: true, missing_context: "  " },
+    { fork_context: false },
+  ]) {
+    expect(await handoff({ ...assignment, ...fields })).toMatchObject({
+      status: "error",
+      content: expect.stringContaining("missing_context"),
+    });
+  }
+  for (const fields of [
+    { missing_context: overLimit },
+    { missing_context: overLimit, start_fresh: false },
+    { task: overLimit },
+    { task: overLimit, fork_context: true },
+  ]) {
+    const result = await handoff({ ...assignment, ...fields });
+    expect(result.status).toBe("error");
+    expect(result.content).toStartWith(
+      "Error: missing_context is 1001 characters (limit: 1,000).",
+    );
+    expect(result.content).not.toContain("start_fresh");
+  }
 });
 
 test("rejects cross-tool arguments at execution even with the legacy flag set", async () => {
@@ -89,26 +164,17 @@ test("rejects cross-tool arguments at execution even with the legacy flag set", 
       status: "error",
       content: expect.stringContaining("the limit is 5000"),
     });
-    expect(
-      await handoff({
-        ...assignment,
-        harness: "codex",
-        task: "x".repeat(5_001),
-      }),
-    ).toMatchObject({
-      status: "error",
-      content: expect.stringContaining("rewrite the task in under 1,000"),
-    });
     expect(await agent({ ...assignment, fork_context: false })).toMatchObject({
       status: "error",
       content: expect.stringContaining("task is required"),
     });
-    expect(
-      await handoff({ ...assignment, harness: "codex", fork_context: false }),
-    ).toMatchObject({
-      status: "error",
-      content: expect.stringContaining("task is required"),
-    });
+    for (const field of [{ start_fresh: "false" }, { missing_context: 123 }]) {
+      expect(
+        await handoff({ ...assignment, harness: "codex", ...field }),
+      ).toMatchObject({
+        status: "error",
+      });
+    }
     expect(
       await handoff({ ...assignment, task: "Search", harness: "letta" }),
     ).toMatchObject({

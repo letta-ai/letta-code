@@ -11,11 +11,11 @@
     "title": {
       "type": "string",
       "maxLength": 100,
-      "description": "Short task title shown to the user, 100 characters max."
+      "description": "Name the work this worker owns in 100 characters or fewer. For parallel handoffs, give each worker a distinct assignment. The title is shown to the user and sent to the worker."
     },
-    "task": {
+    "missing_context": {
       "type": "string",
-      "description": "Forked workers (the default) already receive this entire conversation history and tool-call summaries in their starting context. Do not restate anything already above. Keep this to a few short sentences: only the specific ask, work split, or file, skill, or memory pointers the worker cannot already see. Omit to use the title as the task. Trust the worker to discover or ask for anything else."
+      "description": "Optional short note for context NOT already in this conversation (1,000-char limit when start_fresh is false). Do NOT restate the plan, bug list, file paths, or step-by-step recipe already discussed in this thread. Omit it when title + inherited conversation is enough, or write 1–2 short sentences naming only off-thread pointers, constraints, or scope splits. Required only when start_fresh is true."
     },
     "harness": {
       "type": "string",
@@ -29,9 +29,10 @@
       ],
       "description": "Choose a listed harness installed on the selected computer."
     },
-    "fork_context": {
+    "start_fresh": {
       "type": "boolean",
-      "description": "Defaults to true. Fork for almost all work, including follow-ups, parallel splits, and anything that builds on this conversation. A cloud or remote worker runs on a separate machine and filesystem but still gets this conversation's history when forked, so a fresh machine is not a reason to set false. Set false only when the worker must not see this conversation: an independent review, keeping this conversation out of a public repository, or a genuinely unrelated task."
+      "default": false,
+      "description": "Leave false (default) for almost all work, including follow-ups, parallel splits, and tasks on a connected laptop or fresh cloud sandbox. A worker on another machine still inherits this conversation's full history when start_fresh is false. Set true ONLY when the worker must not see this conversation (an independent review or a genuinely unrelated task). Never set start_fresh: true just because the worker runs on another computer or needs a clean repo checkout."
     },
     "model": {
       "type": "string",
