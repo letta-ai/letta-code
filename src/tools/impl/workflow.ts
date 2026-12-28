@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { getConversationId } from "@/agent/context";
 import { resolveModel } from "@/agent/model-catalog";
@@ -7,6 +7,7 @@ import { getPrimaryAgentModelHandle } from "@/agent/subagents/subagent-model";
 import { INHERIT_PARENT_MODEL } from "@/backend/api/ephemeral-conversations";
 import { resolveBackendMode } from "@/backend/backend-mode";
 import { permissionMode } from "@/permissions/mode";
+import { assertPathAllowed } from "@/permissions/org-file-policy";
 import {
   getCurrentWorkingDirectory,
   getRuntimeContext,
@@ -349,10 +350,9 @@ export async function workflow(
   let script = typeof args.script === "string" ? args.script : undefined;
   if (typeof args.scriptPath === "string" && args.scriptPath) {
     try {
-      script = readFileSync(
-        resolve(getCurrentWorkingDirectory(), args.scriptPath),
-        "utf8",
-      );
+      const path = resolve(getCurrentWorkingDirectory(), args.scriptPath);
+      assertPathAllowed(path);
+      script = await readFile(path, "utf8");
     } catch (error) {
       return {
         toolReturn: `Cannot read scriptPath ${args.scriptPath}: ${String(error)}`,

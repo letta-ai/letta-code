@@ -487,9 +487,6 @@
     "saveSnapshot fs.writeFileSync(temporary, JSON.stringify({ savedAt: Date.now(), snapshot: compact }), { mode: 0o600 })",
     "watch_pr fs.rmSync(outputFile, { force: true })"
   ],
-  "src/tools/impl/workflow.ts": [
-    "workflow fs.readFileSync(resolve(getCurrentWorkingDirectory(), args.scriptPath), \"utf8\")"
-  ],
   "src/tools/runtime-script.ts": [
     "cleanup fs.rmSync(tempDir, { recursive: true, force: true })",
     "createTempRuntimeScriptCommand fs.mkdtempSync(join(tmpdir(), \"letta-runtime-script-\"))",

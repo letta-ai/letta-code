@@ -1,6 +1,7 @@
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { experimentManager } from "@/experiments/manager";
+import { assertPathAllowed } from "@/permissions/org-file-policy";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { validateRequiredParams } from "./validation";
 
@@ -79,6 +80,7 @@ function resolveArtifactPath(path: string): {
   if (relativeToRoot.startsWith("..") || isAbsolute(relativeToRoot)) {
     throw new Error("artifact path must resolve inside ~/.letta/artifacts");
   }
+  assertPathAllowed(absolutePath);
   return { absolutePath, relativePath };
 }
 

@@ -12,9 +12,16 @@ import {
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { buildClientSkillsPayload } from "@/agent/client-skills";
 import { spawnManagedWorkloadProcess } from "@/agent/subagents/subagent-process";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { requireOsSandboxBackend } from "@/test-utils/sandbox-fixture";
+import { executeExternalToolRequest } from "@/tools/external-tool-execution";
+import {
+  read_artifact_file,
+  write_artifact_file,
+} from "@/tools/impl/artifact-files";
+import { provisionWorktree } from "@/tools/impl/enter-worktree";
 import {
   appendClaudePolicy,
   withOpenCodePolicy,
@@ -23,14 +30,18 @@ import { glob } from "@/tools/impl/glob";
 import { grep } from "@/tools/impl/grep";
 import { ls } from "@/tools/impl/ls";
 import { applyShellSandbox } from "@/tools/impl/shell-sandbox";
+import { loadRenderedSkillContent } from "@/tools/impl/skill";
 import {
   executeTool,
   prepareToolExecutionContextForSpecificTools,
 } from "@/tools/manager";
+import MessageChannel from "@/tools/schemas/MessageChannel.json";
 import { releaseToolExecutionContext } from "@/tools/tool-context-retention";
+import { TOOL_DEFINITIONS } from "@/tools/tool-definitions";
 import { checkPermission } from "./checker";
 import { evaluateCommandPolicyHook } from "./command-policy-hook";
 import {
+  FILE_POLICY_DENIAL,
   getBlockedPaths,
   getFilePolicyPath,
   isPathBlocked,
@@ -165,6 +176,139 @@ test.skipIf(process.platform === "win32")(
     expect(read("visible").decision).toBe("allow");
   },
 );
+
+test("every registered path argument is checked before unrestricted approval", () => {
+  const tools = {
+    ...TOOL_DEFINITIONS,
+    MessageChannel: { schema: MessageChannel },
+  };
+  for (const [name, { schema }] of Object.entries(tools)) {
+    for (const key of Object.keys(schema.properties ?? {})) {
+      if (!/(paths?|workdir|media)$/i.test(key)) continue;
+      const path = "alias/credentials";
+      const args = { [key]: key === "file_paths" ? ["visible", path] : path };
+      expect(
+        checkPermission(name, args, {}, repo, { mode: "unrestricted" })
+          .matchedRule,
+        `${name}.${key}`,
+      ).toBe("organization-file-policy");
+    }
+  }
+});
+
+test("external uploads recheck the final media path at execution", async () => {
+  const result = await runWithRuntimeContext({ workingDirectory: repo }, () =>
+    executeExternalToolRequest(
+      "upload",
+      "message_channel",
+      { media: " alias/credentials " },
+      async () => ({ content: [], isError: false }),
+    ),
+  );
+  expect(result.status).toBe("error");
+  expect(result.toolReturn).toContain(FILE_POLICY_DENIAL);
+});
+
+test("skill discovery, invocation and resource listings exclude restricted paths", async () => {
+  const root = join(repo, "skills");
+  const skill = join(root, "example");
+  await mkdir(skill, { recursive: true });
+  await writeFile(
+    join(skill, "SKILL.md"),
+    "---\nname: example\n---\nAllowed instructions",
+  );
+  await writeFile(join(skill, "public.md"), "public");
+  await writeFile(join(skill, "key.pem"), "restricted");
+  await mkdir(join(skill, "secrets"));
+  await writeFile(join(skill, "secrets", "token"), "restricted");
+  const content = await loadRenderedSkillContent("example", {
+    skillsDir: root,
+  });
+  expect(content).toContain("public.md");
+  expect(content).not.toContain("key.pem");
+  expect(content).not.toContain("secrets/token");
+
+  const blocked = join(repo, "hidden", "SKILL.md");
+  await writeFile(
+    blocked,
+    "---\nname: restricted-skill\n---\nRestricted instructions",
+  );
+  await symlink(
+    join(repo, "hidden"),
+    join(root, "linked"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  if (process.platform !== "win32") {
+    await mkdir(join(root, "linked-file"));
+    await symlink(blocked, join(root, "linked-file", "SKILL.md"));
+  }
+  const discover = () =>
+    buildClientSkillsPayload({
+      workingDirectory: repo,
+      skillsDirectory: root,
+      skillSources: ["project"],
+    });
+  expect((await discover()).skillPathById).toEqual({
+    example: join(skill, "SKILL.md"),
+  });
+  await updateFilePolicy([...getBlockedPaths(), ...entries(skill)]);
+  expect((await discover()).skillPathById).toEqual({});
+  await expect(
+    loadRenderedSkillContent("restricted-skill", { skillsDir: root }),
+  ).rejects.toThrow();
+});
+
+test("worktree provisioning skips blocked sources and destinations", async () => {
+  const worktreePath = join(dir, "worktree");
+  await mkdir(worktreePath);
+  await writeFile(
+    join(repo, ".worktreeinclude"),
+    "visible\nprivate\nsub\nother",
+  );
+  await writeFile(join(repo, "other"), "restricted destination");
+  await updateFilePolicy([
+    ...getBlockedPaths(),
+    ...entries(join(worktreePath, "other")),
+  ]);
+  await provisionWorktree({
+    primaryRoot: repo,
+    worktreePath,
+    symlinkDependencies: false,
+  });
+  expect(await readFile(join(worktreePath, "visible"), "utf8")).toBe(
+    "match allowed",
+  );
+  for (const path of ["private", "sub/secrets/token", "other"])
+    await expect(stat(join(worktreePath, path))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+});
+
+test("artifact aliases enforce the policy under the artifact root", async () => {
+  const enabled = process.env.LETTA_ARTIFACTS;
+  const root = process.env.LETTA_ARTIFACTS_DIR;
+  process.env.LETTA_ARTIFACTS = "1";
+  process.env.LETTA_ARTIFACTS_DIR = repo;
+  try {
+    await expect(
+      read_artifact_file({ path: "artifacts/alias/credentials" }),
+    ).rejects.toThrow(FILE_POLICY_DENIAL);
+    await expect(
+      write_artifact_file({
+        path: "external/artifacts/alias/new",
+        content: "blocked",
+      }),
+    ).rejects.toThrow(FILE_POLICY_DENIAL);
+    expect((await read_artifact_file({ path: "visible" })).content).toBe(
+      "match allowed",
+    );
+  } finally {
+    if (enabled === undefined) delete process.env.LETTA_ARTIFACTS;
+    else process.env.LETTA_ARTIFACTS = enabled;
+    if (root === undefined) delete process.env.LETTA_ARTIFACTS_DIR;
+    else process.env.LETTA_ARTIFACTS_DIR = root;
+  }
+});
 
 test("Windows drive rules cover mixed separators, case and extended paths", async () => {
   await updateFilePolicy(

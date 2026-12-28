@@ -1519,7 +1519,7 @@ async function executeModTool(
       const modContext = toolExecutionModContext(executionScope, options);
       const context: ModToolRunContext = {
         ...modContext,
-        args: args as Record<string, unknown>,
+        args: checkedPathArgs(toolName, args, options.workingDirectory),
         toolCallId: options.toolCallId ?? null,
         signal,
         secret: createModSecretResolver({
