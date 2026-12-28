@@ -12,6 +12,7 @@ import {
   captureNativeSession as sealNativeSession,
   setNativeSessionCaptureSealHookForTests,
 } from "./native-session-capture";
+import { persistNativeSessionOwner } from "./native-session-owner";
 
 const ID = "11111111-1111-4111-8111-111111111111";
 const scope = {
@@ -109,6 +110,57 @@ async function endpoint(
 }
 
 describe("native CLI JSONL capture", () => {
+  test("a restored worker uploads only new bytes across turns after a restart", async () => {
+    const prefix = Buffer.from('{"text":"café"}\n');
+    const { path, env } = await fixture("codex", prefix);
+    persistNativeSessionOwner("codex", ID, {
+      ...scope,
+      restoredByteOffset: prefix.length,
+      restoredChunkIndex: 7,
+    });
+    const calls: Parameters<typeof endpoint>[0] = [];
+    const options = {
+      baseUrl: await endpoint(calls),
+      apiKey: "test",
+      cloudUrl: "https://api.letta.com",
+    };
+    await captureNativeSession("codex", ID, scope, env, options);
+    expect(calls).toHaveLength(0);
+    for (const line of ["first\n", "second\n"]) {
+      await appendFile(path, line);
+      await captureNativeSession("codex", ID, scope, env, options);
+    }
+    expect(
+      calls.map(({ body }) => [
+        body.chunk_index,
+        Buffer.from(String(body.data_base64), "base64").toString(),
+      ]),
+    ).toEqual([
+      [7, "first\n"],
+      [8, "second\n"],
+    ]);
+  });
+
+  test.each([
+    { restoredByteOffset: 8, restoredChunkIndex: 2 },
+    { restoredByteOffset: 1 },
+    { restoredChunkIndex: 2 },
+  ])("ignores an unusable restore position %j", async (position) => {
+    const bytes = Buffer.from("{}\n");
+    const { env } = await fixture("claude_code", bytes);
+    persistNativeSessionOwner("claude_code", ID, { ...scope, ...position });
+    const calls: Parameters<typeof endpoint>[0] = [];
+    rememberNativeSession("claude_code", ID, scope, "https://api.letta.com");
+    await captureNativeSession("claude_code", ID, scope, env, {
+      baseUrl: await endpoint(calls),
+      apiKey: "test",
+      cloudUrl: "https://api.letta.com",
+    });
+    expect(calls.map(({ body }) => body)).toMatchObject([
+      { chunk_index: 0, data_base64: bytes.toString("base64") },
+    ]);
+  });
+
   test("shares discovery and upload when two captures start together", async () => {
     const { path, env } = await fixture("claude_code", Buffer.from("first\n"));
     const calls: Array<{

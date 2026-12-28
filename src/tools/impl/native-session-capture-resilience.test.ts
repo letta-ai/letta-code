@@ -19,6 +19,7 @@ import {
   setNativeSessionCaptureSealHookForTests,
   setNativeSessionPrefixVerificationHookForTests,
 } from "./native-session-capture";
+import { persistNativeSessionOwner } from "./native-session-owner";
 
 const ID = "11111111-1111-4111-8111-111111111111";
 const scope = {
@@ -92,8 +93,13 @@ async function endpoint(
 }
 
 describe("native CLI JSONL capture resilience", () => {
-  test("retries real same-inode growth under the original actor admission", async () => {
-    const { path, env } = await fixture(Buffer.from("actor-a\n"));
+  test("retries same-inode growth under the original actor after restore", async () => {
+    const { path, env } = await fixture(Buffer.from("old\nactor-a\n"));
+    persistNativeSessionOwner("codex", ID, {
+      ...scope,
+      restoredByteOffset: 4,
+      restoredChunkIndex: 3,
+    });
     const calls: Array<{
       url: string;
       body: Record<string, unknown>;
@@ -117,6 +123,7 @@ describe("native CLI JSONL capture resilience", () => {
     await expect(actorA.capture()).resolves.toBeUndefined();
     await awaitNativeSessionCaptureDrainForTests("codex", ID);
     expect(calls).toHaveLength(1);
+    expect(calls[0]?.body.chunk_index).toBe(3);
     expect(calls[0]?.actingUser).toBe("actor-a");
     expect(
       Buffer.from(String(calls[0]?.body.data_base64), "base64").toString(),

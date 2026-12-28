@@ -19,6 +19,12 @@ export interface NativeSessionOwner {
   model?: string;
   reasoningEffort?: string;
   description?: string;
+  restoredByteOffset?: number;
+  restoredChunkIndex?: number;
+}
+
+function validRestorePosition(value: number | undefined): boolean {
+  return value === undefined || (Number.isSafeInteger(value) && value >= 0);
 }
 
 function ownerPath(source: NativeSessionSource, sessionId: string): string {
@@ -39,6 +45,8 @@ export function readNativeSessionOwner(
     if (
       typeof owner.agentId === "string" &&
       typeof owner.conversationId === "string" &&
+      validRestorePosition(owner.restoredByteOffset) &&
+      validRestorePosition(owner.restoredChunkIndex) &&
       (owner.cloudSkillRepositories === undefined ||
         isCloudRepositoryNames(owner.cloudSkillRepositories))
     )
