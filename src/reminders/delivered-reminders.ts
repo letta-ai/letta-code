@@ -15,6 +15,7 @@ type DeliveredReminders = {
   scope: string;
   contextMessageId: string;
   agentInfoKey: string | null;
+  variablesKey?: string | null;
   secretNamesKey: string | null;
   mcpServerNamesKey: string | null;
 };
@@ -43,6 +44,7 @@ async function loadDeliveredReminders(
       saved.scope === scope &&
       typeof saved.contextMessageId === "string" &&
       isKey(saved.agentInfoKey) &&
+      isKey(saved.variablesKey ?? null) &&
       isKey(saved.secretNamesKey) &&
       isKey(saved.mcpServerNamesKey)
       ? (saved as DeliveredReminders)
@@ -67,6 +69,8 @@ export async function syncConversationReminderState(
     const saved = await loadDeliveredReminders(backend, scope);
     if (saved?.contextMessageId === contextMessageId) {
       state.lastSentAgentInfoKey = saved.agentInfoKey;
+      state.lastSentVariablesKey = saved.variablesKey ?? null;
+      state.hasSentVariablesInfo = state.lastSentVariablesKey !== null;
       state.hasSentSecretsInfo = saved.secretNamesKey !== null;
       state.lastSentSecretNamesKey = saved.secretNamesKey;
       state.hasSentMcpServersInfo = saved.mcpServerNamesKey !== null;
@@ -91,6 +95,9 @@ export async function saveDeliveredReminders(
     scope,
     contextMessageId: state.lastContextMessageId,
     agentInfoKey: state.hasSentAgentInfo ? state.lastSentAgentInfoKey : null,
+    variablesKey: state.hasSentVariablesInfo
+      ? state.lastSentVariablesKey
+      : null,
     secretNamesKey: state.hasSentSecretsInfo
       ? state.lastSentSecretNamesKey
       : null,
