@@ -91,6 +91,26 @@ describe("Background bash completion notifications", () => {
     rmSync(fixtureDir, { recursive: true, force: true });
   });
 
+  test.each([undefined, "Print both streams"])(
+    "keeps the output budget for a long script with description %s",
+    async (description) => {
+      const script = command(
+        "process.stdout.write('@'.repeat(4980)); process.stderr.write('~'.repeat(4980))",
+      );
+      const bashId = await startBackground({
+        command: `${script}\n${"# script body\n".repeat(400)}`,
+        description,
+      });
+
+      const { text } = await waitForNotification(bashId);
+      const output = text.match(/<result>([\s\S]*?)<\/result>/)?.[1];
+      expect(output?.match(/@/g)).toHaveLength(4980);
+      expect(output?.match(/~/g)).toHaveLength(4980);
+      expect(text.length).toBeLessThan(11_000);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
   test(
     "scrubs and bounds automatic completion output",
     async () => {
