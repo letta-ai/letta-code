@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { __testSetBackend, type Backend } from "@/backend";
 import { listAvailableSecretNames } from "@/reminders/engine";
 import { createSharedReminderState } from "@/reminders/state";
@@ -94,12 +94,42 @@ describe("inherited secrets refresh", () => {
     });
   });
 
+  test("a shell reference refreshes its own expired value before substitution", async () => {
+    await ensureSecretsLoaded(PARENT);
+    parentVault.OLD_SECRET = "replacement";
+    __testSetSecretsMaxAgeMs(0);
+    expect(
+      await resolveSecretEnvFromCommand(["print", "$OLD_SECRET"], PARENT),
+    ).toEqual({
+      OLD_SECRET: "replacement",
+    });
+  });
+
   test("a failed refresh keeps the previously loaded secrets", async () => {
     await ensureSecretsLoaded(PARENT);
     failFetch = true;
     __testSetSecretsMaxAgeMs(0);
     await ensureSecretsLoaded(PARENT);
     expect(loadSecrets(PARENT)).toEqual({ OLD_SECRET: "old-secret-value" });
+  });
+
+  test("a shell uses the cached value on a transient failure and retries on its next command", async () => {
+    jest.useFakeTimers();
+    try {
+      await ensureSecretsLoaded(PARENT);
+      jest.advanceTimersByTime(60_000);
+      failFetch = true;
+      expect(await resolveSecretEnvFromCommand("$OLD_SECRET", PARENT)).toEqual({
+        OLD_SECRET: "old-secret-value",
+      });
+      failFetch = false;
+      parentVault.OLD_SECRET = "replacement";
+      expect(await resolveSecretEnvFromCommand("$OLD_SECRET", PARENT)).toEqual({
+        OLD_SECRET: "replacement",
+      });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("concurrent stale lookups share one fetch", async () => {

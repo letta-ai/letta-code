@@ -1,23 +1,33 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Stream } from "@letta-ai/letta-client/core/streaming";
 import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
-import { configureClientSkillsBaselineStoreForTests } from "@/agent/client-skills-baseline-store";
+import {
+  configureClientSkillsBaselineStoreForTests,
+  conversationStateFile,
+} from "@/agent/client-skills-baseline-store";
 import * as memoryPostTurnSync from "@/agent/memory-post-turn-sync";
 import { __testSetBackend } from "@/backend";
 import { LocalBackend } from "@/backend/local/local-backend";
 import { settingsManager } from "@/settings-manager";
+import { isolateAmbientLettaTestEnv } from "@/test-utils/test-process-env";
 import {
   __testOverrideLocalSecretStorage,
   clearSecretsCache,
 } from "@/utils/secrets-store";
+import {
+  deleteVariableOnServer,
+  setVariableOnServer,
+} from "@/utils/variables-store";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { createRuntime } from "./lifecycle";
+import { getConversationRuntimeKey } from "./scope";
 import { handleIncomingMessage } from "./turn";
 
 let root: string;
+let restoreEnv: () => void;
 let backend: LocalBackend;
 let agentId: string;
 let secretNames: string[];
@@ -29,6 +39,9 @@ let restores: Array<{ mockRestore(): void }>;
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "reconnect-reminders-"));
+  restoreEnv = isolateAmbientLettaTestEnv({
+    LETTA_LOCAL_BACKEND_DIR: join(root, "backend"),
+  });
   configureClientSkillsBaselineStoreForTests({ rootDir: join(root, "state") });
   backend = new LocalBackend({
     storageDir: join(root, "backend"),
@@ -57,6 +70,7 @@ beforeEach(async () => {
     model: "anthropic/claude-sonnet-4-6",
   });
   agentId = agent.id;
+  await setVariableOnServer("REGION", "west", agentId);
   settingsManager.setMemfsEnabled(agentId, false);
   const retrieve = backend.retrieveConversation.bind(backend);
   restores = [
@@ -100,11 +114,13 @@ afterEach(async () => {
   clearSecretsCache(agentId);
   __testSetBackend(null);
   configureClientSkillsBaselineStoreForTests(undefined);
+  restoreEnv();
   await rm(root, { recursive: true, force: true });
 });
 
 const SECTIONS = {
   agent: /providing information about you/,
+  variables: /\$REGION|agent variables were updated/,
   secrets: /secrets are set on your agent|agent secrets were updated/,
   mcp: /MCP servers with available tools/,
 };
@@ -145,6 +161,10 @@ test("a reconnect re-sends only the reminder sections that changed", async () =>
   expect(await connect(conversationId)()).toEqual(ALL);
   expect(await connect(conversationId)()).toEqual([]);
 
+  await setVariableOnServer("REGION", "east", agentId);
+  expect(await connect(conversationId)()).toEqual(["variables"]);
+  expect(await connect(conversationId)()).toEqual([]);
+
   secretNames = ["FIRST_KEY", "SECOND_KEY"];
   expect(await connect(conversationId)()).toEqual(["secrets"]);
   expect(await connect(conversationId)()).toEqual([]);
@@ -152,6 +172,29 @@ test("a reconnect re-sends only the reminder sections that changed", async () =>
   await backend.updateAgent(agentId, { name: "Renamed" });
   expect(await connect(conversationId)()).toEqual(["agent"]);
   expect(await connect(await newConversation())()).toEqual(ALL);
+});
+
+test("removing the last variable is reported once across reconnects", async () => {
+  const conversationId = await newConversation();
+  expect(await connect(conversationId)()).toEqual(ALL);
+  await deleteVariableOnServer("REGION", agentId);
+  expect(await connect(conversationId)()).toEqual(["variables"]);
+  expect(await connect(conversationId)()).toEqual([]);
+});
+
+test("a v1 file without a variables key preserves the other sections", async () => {
+  const conversationId = await newConversation();
+  expect(await connect(conversationId)()).toEqual(ALL);
+  const scope = getConversationRuntimeKey(agentId, conversationId);
+  const path = conversationStateFile(backend, "delivered-reminders", scope);
+  if (!path) throw new Error("Missing reminder state path");
+  const saved = JSON.parse(await readFile(path, "utf8"));
+  expect(saved.variablesKey).not.toContain("west");
+  delete saved.variablesKey;
+  await writeFile(path, JSON.stringify(saved));
+
+  expect(await connect(conversationId)()).toEqual(["variables"]);
+  expect(await connect(conversationId)()).toEqual([]);
 });
 
 test("a compaction re-sends every section, whether or not the listener was connected", async () => {

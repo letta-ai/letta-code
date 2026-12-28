@@ -30,24 +30,9 @@ export async function readCodexModelCatalog(
   return models;
 }
 
-const CODEX_REASONING_EFFORTS = [
-  "none",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-  "ultra",
-];
-
-export function isKnownCodexReasoningEffort(effort: string): boolean {
-  return CODEX_REASONING_EFFORTS.includes(effort);
-}
-
 interface CodexReasoningEfforts {
   model: string;
-  supported: string[];
+  supported: string[] | undefined;
 }
 
 export async function readCodexReasoningEfforts(
@@ -75,7 +60,7 @@ export async function readCodexReasoningEfforts(
       ? entry.supportedReasoningEfforts
           .map((option) => readString(option, "reasoningEffort"))
           .filter((effort) => effort !== undefined)
-      : CODEX_REASONING_EFFORTS,
+      : undefined,
   };
 }
 
@@ -83,7 +68,7 @@ export function assertCodexReasoningEffort(
   effort: string,
   { model, supported }: CodexReasoningEfforts,
 ): void {
-  if (!supported.includes(effort))
+  if (supported && !supported.includes(effort))
     throw new Error(
       `Codex model ${model} does not support reasoning_effort ${JSON.stringify(effort)}. Supported values are ${supported.join(", ") || "(none)"}.`,
     );
