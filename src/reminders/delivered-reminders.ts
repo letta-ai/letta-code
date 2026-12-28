@@ -5,6 +5,8 @@ import {
   conversationStateFile,
   pruneBaselineFiles,
 } from "@/agent/client-skills-baseline-store";
+import type { Backend } from "@/backend";
+import { getConversationRuntimeKey } from "@/websocket/listener/scope";
 import {
   type SharedReminderState,
   syncReminderStateFromContextMessages,
@@ -14,6 +16,7 @@ type DeliveredReminders = {
   version: 1;
   scope: string;
   contextMessageId: string;
+  forkParentConversationId?: string;
   agentInfoKey: string | null;
   secretNamesKey: string | null;
   mcpServerNamesKey: string | null;
@@ -43,6 +46,8 @@ async function loadDeliveredReminders(
     return saved?.version === 1 &&
       saved.scope === scope &&
       typeof saved.contextMessageId === "string" &&
+      (saved.forkParentConversationId === undefined ||
+        typeof saved.forkParentConversationId === "string") &&
       isKey(saved.agentInfoKey) &&
       isKey(saved.secretNamesKey) &&
       isKey(saved.mcpServerNamesKey) &&
@@ -68,6 +73,7 @@ export async function syncConversationReminderState(
   ) {
     const saved = await loadDeliveredReminders(backend, scope);
     if (saved?.contextMessageId === contextMessageId) {
+      state.forkParentConversationId = saved.forkParentConversationId;
       state.lastSentAgentInfoKey = saved.agentInfoKey;
       state.hasSentSecretsInfo = saved.secretNamesKey !== null;
       state.lastSentSecretNamesKey = saved.secretNamesKey;
@@ -86,10 +92,9 @@ export async function saveDeliveredReminders(
 ): Promise<void> {
   if (state.reminderDelivery === "lost") return;
   state.reminderDelivery = "delivered";
+  state.forkParentConversationId = undefined;
   if (!state.lastContextMessageId) return;
-  const path = deliveredRemindersFile(backend, scope);
-  if (!path) return;
-  const saved: DeliveredReminders = {
+  await writeDeliveredReminders(backend, {
     version: 1,
     scope,
     contextMessageId: state.lastContextMessageId,
@@ -103,7 +108,52 @@ export async function saveDeliveredReminders(
     sessionContextKey: state.hasSentSessionContext
       ? state.lastSentSessionContextKey
       : null,
+  });
+}
+
+export async function prepareForkDeliveredReminders(
+  backend: Backend,
+  agentId: string,
+  parentConversationId: string,
+): Promise<((forkConversationId: string) => Promise<void>) | undefined> {
+  const parent = await loadDeliveredReminders(
+    backend,
+    getConversationRuntimeKey(agentId, parentConversationId),
+  );
+  if (!parent) return;
+  return async (forkConversationId) => {
+    let contextMessageId = parent.contextMessageId;
+    if (backend.getLocalStorageDir?.()) {
+      try {
+        const sourceIds =
+          parentConversationId === "default"
+            ? (await backend.retrieveAgent(agentId)).message_ids
+            : (await backend.retrieveConversation(parentConversationId))
+                .in_context_message_ids;
+        if (sourceIds?.[1] !== contextMessageId) return;
+        const fork = await backend.retrieveConversation(forkConversationId);
+        const clonedId = fork.in_context_message_ids?.[1];
+        if (!clonedId) return;
+        contextMessageId = clonedId;
+      } catch {
+        return;
+      }
+    }
+    await writeDeliveredReminders(backend, {
+      ...parent,
+      scope: getConversationRuntimeKey(agentId, forkConversationId),
+      contextMessageId,
+      forkParentConversationId: parentConversationId,
+    });
   };
+}
+
+async function writeDeliveredReminders(
+  backend: object,
+  saved: DeliveredReminders,
+): Promise<void> {
+  const path = deliveredRemindersFile(backend, saved.scope);
+  if (!path) return;
   const directory = dirname(path);
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
   try {

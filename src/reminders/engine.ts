@@ -70,7 +70,10 @@ async function buildAgentInfoReminder(
     const scopeAgentId = await getMcpScopeAgentId(context.agent.id);
     if (scopeAgentId !== context.agent.id) parentAgentId = scopeAgentId;
   } catch {}
-  const buildReminder = (lastRunAt: string | null | undefined) =>
+  const buildReminder = (
+    lastRunAt: string | null | undefined,
+    conversationId = context.agent.conversationId,
+  ) =>
     buildAgentInfo({
       parentAgentId,
       agentInfo: {
@@ -79,14 +82,23 @@ async function buildAgentInfoReminder(
         description: context.agent.description,
         lastRunAt,
       },
-      conversationId: context.agent.conversationId,
+      conversationId,
     });
   const key = buildReminder(null);
-  const unchanged = context.state.lastSentAgentInfoKey === key;
+  const previous = context.state.lastSentAgentInfoKey;
+  const parent = context.state.forkParentConversationId;
 
   context.state.hasSentAgentInfo = true;
   context.state.lastSentAgentInfoKey = key;
-  return unchanged ? null : buildReminder(context.agent.lastRunAt) || null;
+  if (previous === key) return null;
+  if (
+    parent &&
+    context.agent.conversationId &&
+    previous === buildReminder(null, parent)
+  ) {
+    return `${SYSTEM_REMINDER_OPEN}Current conversation ID: ${context.agent.conversationId}${SYSTEM_REMINDER_CLOSE}`;
+  }
+  return buildReminder(context.agent.lastRunAt) || null;
 }
 
 export async function listAvailableSecretNames(

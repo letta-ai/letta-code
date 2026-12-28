@@ -1,6 +1,7 @@
 import { inheritForkClientSkillsBaseline } from "@/agent/client-skills-baseline";
 import { updateConversationLLMConfig } from "@/agent/modify";
 import type { Backend } from "@/backend";
+import { prepareForkDeliveredReminders } from "@/reminders/delivered-reminders";
 import { settingsManager } from "@/settings-manager";
 import { DISPATCH_CONVERSATION_TAG } from "@/utils/subagent-launch-marker";
 import type { SubagentConfig } from ".";
@@ -85,6 +86,11 @@ export async function forkParentConversation(
     })
   )();
 
+  const seedReminders = await prepareForkDeliveredReminders(
+    params.backend,
+    params.parentAgentId,
+    params.parentConversationId,
+  );
   const forkedConversation = await params.backend.forkConversation(
     params.parentConversationId,
     {
@@ -127,6 +133,7 @@ export async function forkParentConversation(
       params.parentConversationId,
       forkedConversation.id,
     );
+    await seedReminders?.(forkedConversation.id);
     inheritForkClientSkillsBaseline(
       params.backend,
       {

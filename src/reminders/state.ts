@@ -25,6 +25,7 @@ export type SessionContextReason =
 
 export interface SharedReminderState {
   lastContextMessageId?: string;
+  forkParentConversationId?: string;
   reminderDelivery: "delivered" | "pending" | "lost";
   hasSentAgentInfo: boolean;
   lastSentAgentInfoKey: string | null;
@@ -52,6 +53,7 @@ export interface SharedReminderState {
 export function createSharedReminderState(): SharedReminderState {
   return {
     lastContextMessageId: undefined,
+    forkParentConversationId: undefined,
     reminderDelivery: "delivered",
     hasSentAgentInfo: false,
     lastSentAgentInfoKey: null,
@@ -86,6 +88,7 @@ export function markPostCompactionContextRemindersPending(
   state.reminderDelivery = "delivered";
   state.hasSentAgentInfo = false;
   state.lastSentAgentInfoKey = null;
+  state.forkParentConversationId = undefined;
   state.hasSentSessionContext = false;
   state.lastSentSessionContextKey = null;
   state.workspaceTrustDirectory = undefined;
