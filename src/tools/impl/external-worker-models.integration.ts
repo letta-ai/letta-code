@@ -2,6 +2,26 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { listExternalWorkerModels } from "./external-worker-models";
+
+test("worker discovery preserves advertised reasoning efforts and omits missing levels", async () => {
+  const model = { model: "example", displayName: "Example" };
+  const { models } = await listExternalWorkerModels("codex", {
+    env: {},
+    listNativeModels: async () => [
+      {
+        ...model,
+        supportedReasoningEfforts: [
+          { reasoningEffort: "low" },
+          { reasoningEffort: "future-level" },
+        ],
+      },
+      { ...model, model: "other" },
+    ],
+  });
+  expect(models[0]?.reasoning_efforts).toEqual(["low", "future-level"]);
+  expect(models[1]).not.toHaveProperty("reasoning_efforts");
+});
 
 for (const worker of ["claude-code", "codex", "opencode"]) {
   for (const missing of [false, true]) {

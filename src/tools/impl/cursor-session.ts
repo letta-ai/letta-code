@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import type { ModelListItem } from "@cursor/sdk";
 import { ACTING_USER_ID_ENV } from "@/agent/acting-user";
 import type { SubagentResult } from "@/agent/subagents";
 import { getCurrentSubagentDepth } from "@/agent/subagents/subagent-depth";
@@ -410,7 +411,7 @@ export async function listCursorModels(
   cwd: string,
   env: NodeJS.ProcessEnv,
   timeoutMs = 30_000,
-): Promise<unknown[]> {
+): Promise<ModelListItem[]> {
   if (!env.CURSOR_API_KEY)
     throw new Error(
       "Cursor is not signed in: add CURSOR_API_KEY to the agent's secrets or the selected computer's environment.",

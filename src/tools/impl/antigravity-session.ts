@@ -11,6 +11,7 @@ import { isRecord } from "@/utils/type-guards";
 import {
   AntigravityRpcError,
   antigravityConfig,
+  antigravityModelOptions,
   flattenAntigravityOptions,
   openAntigravitySession,
   withAntigravityAcp,
@@ -204,25 +205,27 @@ export async function runAntigravityTurn(
 
       try {
         signal?.throwIfAborted();
+        const configure = async (
+          method: string,
+          params: Record<string, string>,
+        ) => {
+          const result = await client.request(method, {
+            sessionId: id,
+            ...params,
+          });
+          if (Array.isArray(result.configOptions))
+            setup.configOptions = result.configOptions;
+        };
+        const setConfig = (configId: string, value: string) =>
+          configure("session/set_config_option", { configId, value });
         let selectedModel = options.model;
         if (!options.resumeSessionId) {
           if (selectedModel === undefined) {
-            const modelConfig = antigravityConfig(setup, "model");
-            if (modelConfig) {
-              const topModel = flattenAntigravityOptions(modelConfig.options)
-                .map((option) => option.value)
-                .find(
-                  (value): value is string =>
-                    typeof value === "string" && value.length > 0,
-                );
-              if (topModel && topModel !== modelConfig.currentValue) {
-                await client.request("session/set_config_option", {
-                  sessionId: id,
-                  configId: modelConfig.id,
-                  value: topModel,
-                });
-                selectedModel = topModel;
-              }
+            const { config, offered, current } = antigravityModelOptions(setup);
+            const topModel = offered[0]?.id;
+            if (config && topModel && topModel !== current) {
+              await setConfig(config.id, topModel);
+              selectedModel = topModel;
             }
           }
           persistNativeSessionOwner("antigravity", id, {
@@ -244,48 +247,27 @@ export async function runAntigravityTurn(
             (entry) => entry.value === "accept-edits",
           )
         ) {
-          await client.request("session/set_config_option", {
-            sessionId: id,
-            configId: mode.id,
-            value: "accept-edits",
-          });
+          await setConfig(mode.id, "accept-edits");
         }
         if (options.model) {
-          const model = antigravityConfig(setup, "model");
-          const offeredConfigModels = flattenAntigravityOptions(model?.options)
-            .map((entry) => entry.value)
-            .filter(
-              (value): value is string =>
-                typeof value === "string" && value.length > 0,
-            );
-          const legacyModels = isRecord(setup.models)
-            ? setup.models.availableModels
-            : undefined;
-          const offeredLegacyModels = Array.isArray(legacyModels)
-            ? legacyModels
-                .filter(isRecord)
-                .map((entry) => entry.modelId)
-                .filter(
-                  (value): value is string =>
-                    typeof value === "string" && value.length > 0,
-                )
-            : [];
+          const {
+            config: model,
+            offered,
+            legacy,
+          } = antigravityModelOptions(setup);
+          const offeredConfigModels = offered.map((entry) => entry.id);
+          const offeredLegacyModels = legacy.map((entry) => entry.id);
           const useLegacy =
             !model ||
             (offeredLegacyModels.includes(options.model) &&
               !offeredConfigModels.includes(options.model));
           try {
             if (useLegacy) {
-              await client.request("session/set_model", {
-                sessionId: id,
+              await configure("session/set_model", {
                 modelId: options.model,
               });
-            } else {
-              await client.request("session/set_config_option", {
-                sessionId: id,
-                configId: model.id,
-                value: options.model,
-              });
+            } else if (model.currentValue !== options.model) {
+              await setConfig(model.id, options.model);
             }
           } catch (error) {
             if (!(error instanceof AntigravityRpcError)) throw error;
@@ -301,15 +283,10 @@ export async function runAntigravityTurn(
         }
         if (options.reasoningEffort !== undefined) {
           const thinking = antigravityConfig(setup, "thought_level");
-          if (!thinking)
-            throw new Error(
-              "This Antigravity ACP session does not support reasoning_effort",
-            );
-          await client.request("session/set_config_option", {
-            sessionId: id,
-            configId: thinking.id,
-            value: options.reasoningEffort,
-          });
+          await setConfig(
+            thinking?.id ?? "thought_level",
+            options.reasoningEffort,
+          );
         }
         signal?.throwIfAborted();
 
