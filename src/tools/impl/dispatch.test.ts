@@ -72,7 +72,7 @@ test("Handoff sends each worker its title and only caps extra context for forks"
     computer: "build-box",
   };
   const context = "x".repeat(1_000);
-  const overLimit = "x".repeat(1_001);
+  const overLimit = `${context}🌍`;
   const long = "x".repeat(10_000);
   for (const fields of [
     { missing_context: context },
@@ -103,9 +103,19 @@ test("Handoff sends each worker its title and only caps extra context for forks"
       args: { fork_context: false, prompt: `${assignment.title}\n\n${long}` },
     });
   }
-  expect(parseHandoffArgs({ ...assignment, start_fresh: true })).toMatchObject({
-    args: { fork_context: false, prompt: assignment.title },
+  expect(parseHandoffArgs(assignment)).toMatchObject({
+    args: { fork_context: true, prompt: assignment.title },
   });
+  for (const fields of [
+    { start_fresh: true },
+    { start_fresh: true, missing_context: "  " },
+    { fork_context: false },
+  ]) {
+    expect(await handoff({ ...assignment, ...fields })).toMatchObject({
+      status: "error",
+      content: expect.stringContaining("missing_context"),
+    });
+  }
   for (const fields of [
     { missing_context: overLimit },
     { missing_context: overLimit, start_fresh: false },
@@ -114,7 +124,9 @@ test("Handoff sends each worker its title and only caps extra context for forks"
   ]) {
     const result = await handoff({ ...assignment, ...fields });
     expect(result.status).toBe("error");
-    expect(result.content).toContain("missing_context");
+    expect(result.content).toStartWith(
+      "Error: missing_context is 1001 characters (limit: 1,000).",
+    );
     expect(result.content).not.toContain("start_fresh");
   }
 });

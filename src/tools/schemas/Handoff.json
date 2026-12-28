@@ -15,7 +15,7 @@
     },
     "missing_context": {
       "type": "string",
-      "description": "The worker already gets this conversation by default. Add only context missing from it, such as pointers to other threads, memory, or constraints the worker cannot see. Omit if nothing is missing. Do not restate the conversation or prescribe a solution. Limit of 1,000 characters for forked workers."
+      "description": "Optional short note for context NOT already in this conversation (1,000-char limit when start_fresh is false). Do NOT restate the plan, bug list, file paths, or step-by-step recipe already discussed in this thread. Omit it when title + inherited conversation is enough, or write 1–2 short sentences naming only off-thread pointers, local safety constraints, or scope splits. Required only when start_fresh is true."
     },
     "harness": {
       "type": "string",
@@ -32,7 +32,7 @@
     "start_fresh": {
       "type": "boolean",
       "default": false,
-      "description": "Omit or leave false to share this conversation, even on a connected computer or in a fresh Cloud sandbox. Set true only when the worker must not see this conversation, such as for an independent review. In that case, provide any context the worker needs in missing_context."
+      "description": "Leave false (default) for almost all work, including follow-ups, parallel splits, and tasks on a connected laptop or fresh cloud sandbox. A worker on another machine still inherits this conversation's full history when start_fresh is false. Set true ONLY when the worker must not see this conversation (an independent review, keeping private chat out of a public repo, or a genuinely unrelated task). Never set start_fresh: true just because the worker runs on another computer or needs a clean repo checkout."
     },
     "model": {
       "type": "string",

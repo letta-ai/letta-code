@@ -99,10 +99,13 @@ export function parseHandoffArgs(
   );
   if ("error" in launch) return launch;
   const { description, prompt } = launch.args;
-  if (forked && prompt && Array.from(prompt).length > HANDOFF_CONTEXT_LIMIT) {
+  if (!forked && !prompt?.trim()) {
+    return { error: "missing_context is required when start_fresh is true." };
+  }
+  const missingContextLen = forked && prompt ? Array.from(prompt).length : 0;
+  if (missingContextLen > HANDOFF_CONTEXT_LIMIT) {
     return {
-      error:
-        "The forked worker already has this conversation. Trim missing_context to only what is missing (1,000 characters max).",
+      error: `missing_context is ${missingContextLen} characters (limit: 1,000). The forked worker already has this conversation. Either omit missing_context completely or cut it to 1 or 2 short sentences (under 500 characters) naming only what is not in this thread.`,
     };
   }
   launch.args.prompt = prompt?.trim()
