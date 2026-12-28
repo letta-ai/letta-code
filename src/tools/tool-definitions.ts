@@ -123,8 +123,16 @@ ${WINDOWS_UNIFIED_EXEC_GUIDANCE}`;
 
 export function buildBashDescriptionForPlatform(
   platform: NodeJS.Platform = process.platform,
+  hasSetWorkingDirectory = true,
 ): string {
-  const baseDescription = applyCommitTrailer(BashDescription.trim());
+  const baseDescription = applyCommitTrailer(
+    BashDescription.trim().replace(
+      "{{WORKING_DIRECTORY_GUIDANCE}}",
+      hasSetWorkingDirectory
+        ? " To change the working directory for later tool calls, use `SetWorkingDirectory`."
+        : "",
+    ),
+  );
   return platform === "win32"
     ? `${baseDescription}\n\n${WINDOWS_BASH_EXECUTION_GUIDANCE}`
     : baseDescription;

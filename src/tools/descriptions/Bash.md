@@ -1,6 +1,6 @@
 Executes a shell command and returns its output.
 
-- Each Bash call starts from the conversation's current working directory. A `cd` affects only that command and does not change the directory used by later tool calls. To change the working directory for later tool calls, use `SetWorkingDirectory`. For a one-off command elsewhere, use an absolute path or an option such as `git -C /path/to/repo status`.
+- Each Bash call starts from the conversation's current working directory. A `cd` affects only that command and does not change the directory used by later tool calls.{{WORKING_DIRECTORY_GUIDANCE}} For a one-off command elsewhere, use an absolute path or an option such as `git -C /path/to/repo status`.
 - IMPORTANT: Avoid using this tool to run `cat`, `head`, `tail`, `sed`, `awk`, or `echo` commands, unless explicitly instructed. Use Read, Edit and Write for file operations instead. Quote paths that contain spaces.
 - Command output is displayed to you, not reliably to the user.
 - `timeout` is in milliseconds; foreground timeouts max out at 600000. Without it, a command that can't continue in the background times out after 120000; others run until they exit.
