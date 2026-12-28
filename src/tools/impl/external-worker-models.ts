@@ -189,10 +189,15 @@ export async function listExternalWorkerModels(
           throw new Error(
             "Native model catalog entry is missing its ID or name",
           );
+        const levels =
+          worker === "codex" && Array.isArray(model.supportedReasoningEfforts)
+            ? model.supportedReasoningEfforts
+                .filter(isRecord)
+                .map((entry) => entry.reasoningEffort)
+            : model.supportedEffortLevels;
         const efforts =
-          model.supportsEffort !== false &&
-          Array.isArray(model.supportedEffortLevels)
-            ? model.supportedEffortLevels.filter(
+          model.supportsEffort !== false && Array.isArray(levels)
+            ? levels.filter(
                 (level) => typeof level === "string" && level.length > 0,
               )
             : [];

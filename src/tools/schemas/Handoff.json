@@ -39,7 +39,7 @@
     },
     "reasoning_effort": {
       "type": "string",
-      "description": "Reasoning level passed to the selected harness. Check `letta model list --worker <harness>` on the target computer for advertised reasoning_efforts. Cursor also accepts an explicit parameter as key=value."
+      "description": "Reasoning level passed to the selected harness (for example, high)."
     },
     "agent_id": {
       "type": "string",
