@@ -2,6 +2,11 @@ import { existsSync } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  assertPathAllowed,
+  filePolicyRules,
+  isPathBlocked,
+} from "@/permissions/org-file-policy";
 import { parseFrontmatter } from "@/utils/frontmatter";
 import { resolveGlobalStateDir } from "@/utils/settings-path";
 import { isLocalAgentId } from "./agent-id";
@@ -172,7 +177,7 @@ async function discoverSkillsFromDir(
 ): Promise<SkillDiscoveryResult> {
   const errors: SkillDiscoveryError[] = [];
 
-  if (!existsSync(skillsPath)) {
+  if (isPathBlocked(skillsPath) || !existsSync(skillsPath)) {
     return { skills: [], errors: [] };
   }
 
@@ -253,6 +258,7 @@ async function findSkillFiles(
   errors: SkillDiscoveryError[],
   source: SkillSource,
   visitedRealPaths: Set<string> = new Set(),
+  rules = filePolicyRules(),
 ): Promise<void> {
   try {
     const resolvedPath = await realpath(currentPath);
@@ -273,6 +279,7 @@ async function findSkillFiles(
 
     for (const entry of entries) {
       const fullPath = join(currentPath, entry.name);
+      if (rules.length && isPathBlocked(fullPath, rules)) continue;
 
       try {
         let isDirectory = entry.isDirectory();
@@ -292,6 +299,7 @@ async function findSkillFiles(
             errors,
             source,
             visitedRealPaths,
+            rules,
           );
         } else if (isFile && entry.name.toUpperCase() === "SKILL.MD") {
           try {
@@ -321,12 +329,17 @@ async function findSkillFiles(
   }
 }
 
+export async function readSkillFile(path: string): Promise<string> {
+  assertPathAllowed(path);
+  return readFile(path, "utf-8");
+}
+
 async function parseSkillFile(
   filePath: string,
   rootPath: string,
   source: SkillSource,
 ): Promise<Skill | null> {
-  const content = await readFile(filePath, "utf-8");
+  const content = await readSkillFile(filePath);
 
   const { frontmatter, body } = parseFrontmatter(content);
 

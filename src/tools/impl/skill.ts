@@ -1,5 +1,4 @@
 import { type Dirent, existsSync, readdirSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { AttachedAgentRepository } from "@/agent/attached-repositories";
 import { getCloudProjectSkillDirectories } from "@/agent/client-skills";
@@ -21,9 +20,11 @@ import {
   getGlobalSkillsDir,
   isSkillAvailableForAgent,
   PROJECT_SKILLS_DIR,
+  readSkillFile,
   SKILLS_DIR,
 } from "@/agent/skills";
 import { SKILL_CONTENT_TAG } from "@/constants";
+import { filePolicyRules, isPathBlocked } from "@/permissions/org-file-policy";
 import {
   getCurrentWorkingDirectory,
   getRuntimeContext,
@@ -65,7 +66,7 @@ async function readSkillFromRoot(
   }
 
   try {
-    const content = await readFile(discoveredSkill.path, "utf-8");
+    const content = await readSkillFile(discoveredSkill.path);
     return { content, path: discoveredSkill.path };
   } catch {
     return null;
@@ -105,6 +106,7 @@ interface SkillResources {
 
 function listSkillResources(skillMdPath: string): SkillResources {
   const skillDir = dirname(skillMdPath);
+  const rules = filePolicyRules();
   const paths: string[] = [];
   let truncated = false;
 
@@ -125,12 +127,14 @@ function listSkillResources(skillMdPath: string): SkillResources {
       if (relativePath.toUpperCase() === "SKILL.MD") {
         continue;
       }
+      const path = join(directory, entry.name);
+      if (rules.length && isPathBlocked(path, rules)) continue;
       if (paths.length >= MAX_LISTED_SKILL_RESOURCES) {
         truncated = true;
         return;
       }
       if (entry.isDirectory()) {
-        walk(join(directory, entry.name), relativePath);
+        walk(path, relativePath);
         if (truncated) {
           return;
         }
@@ -140,7 +144,7 @@ function listSkillResources(skillMdPath: string): SkillResources {
     }
   }
 
-  walk(skillDir, "");
+  if (!isPathBlocked(skillDir, rules)) walk(skillDir, "");
   return { paths, truncated };
 }
 
@@ -191,7 +195,7 @@ export async function readSkillContent(
   );
   if (sharedSkill) {
     try {
-      const content = await readFile(sharedSkill.path, "utf-8");
+      const content = await readSkillFile(sharedSkill.path);
       return { content, path: sharedSkill.path };
     } catch {}
   }
@@ -206,7 +210,7 @@ export async function readSkillContent(
   if (bundledSkill?.path && isSkillAvailableForAgent(bundledSkill, agentId)) {
     try {
       const path = bundledSkill.path;
-      const content = await readFile(path, "utf-8");
+      const content = await readSkillFile(path);
       return { content, path };
     } catch {}
   }
@@ -214,7 +218,7 @@ export async function readSkillContent(
   try {
     const bundledSkillsDir = join(process.cwd(), "skills", "skills");
     const bundledSkillPath = join(bundledSkillsDir, skillId, "SKILL.md");
-    const content = await readFile(bundledSkillPath, "utf-8");
+    const content = await readSkillFile(bundledSkillPath);
     return { content, path: bundledSkillPath };
   } catch {
     throw new Error(
