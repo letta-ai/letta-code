@@ -70,6 +70,20 @@ const MAX_ACTIVE_WAKES = 20;
 const MIN_RECURRING_INTERVAL_MS = 60 * 60 * 1000;
 const MAX_NAME_LENGTH = 80;
 const MAX_PROMPT_LENGTH = 4000;
+const MAX_PREVIEW_CODE_POINTS = 160;
+
+function promptPreview(prompt: string | null): string | null {
+  if (prompt === null || prompt.length <= MAX_PREVIEW_CODE_POINTS)
+    return prompt;
+  const prefix: string[] = [];
+  for (const point of prompt) {
+    if (prefix.length === MAX_PREVIEW_CODE_POINTS) {
+      return `${prefix.slice(0, -1).join("")}…`;
+    }
+    prefix.push(point);
+  }
+  return prompt;
+}
 
 function result(
   status: WakeResult["status"],
@@ -433,7 +447,10 @@ export async function wake(
         return result("success", {
           action: "listed",
           conversation_id: scope.conversationId,
-          wakes: current.wakes,
+          wakes: current.wakes.map((record) => ({
+            ...record,
+            prompt: promptPreview(record.prompt),
+          })),
           warnings: current.warnings,
         });
       }

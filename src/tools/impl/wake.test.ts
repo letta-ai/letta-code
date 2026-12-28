@@ -87,6 +87,49 @@ describe("Wake", () => {
     expect(deleted).toBe(true);
   });
 
+  test("previews long cloud prompts without changing schedule metadata", async () => {
+    process.env.LETTA_MANAGED_CLOUD_RUNTIME = "1";
+    const prefix = `${"a".repeat(158)}🚀`;
+    const prompts = [`${prefix}more`, `${prefix}!`, null];
+    const schedules = prompts.map((content, index) =>
+      cloudSchedule({
+        id: `wake-${index}`,
+        message: { messages: [{ role: "user", content }] },
+        schedule: { type: "recurring", cron_expression: "0 * * * *" },
+        status: "paused",
+        next_scheduled_time: null,
+      }),
+    );
+    const listed = await inScope(() =>
+      wake(
+        { action: "list" },
+        {
+          listLocal: async () => [],
+          listCloud: async () => ({
+            scheduled_messages: schedules,
+            has_next_page: false,
+          }),
+        },
+      ),
+    );
+
+    expect(payload(listed)).toMatchObject({
+      wakes: [
+        {
+          id: "wake-0",
+          name: "check build",
+          prompt: `${prefix}…`,
+          recurring: true,
+          cron: "0 * * * *",
+          status: "paused",
+          scheduled_at: null,
+        },
+        { id: "wake-1", prompt: `${prefix}!` },
+        { id: "wake-2", prompt: null },
+      ],
+    });
+  });
+
   test("does not cancel an exact Cloud wake owned by another conversation", async () => {
     process.env.LETTA_MANAGED_CLOUD_RUNTIME = "1";
     let deleted = false;
@@ -178,11 +221,12 @@ describe("Wake", () => {
         agentId: "agent-local-test",
         conversationId: "conv-local",
       };
+      const prompt = "Resume local work.".repeat(100);
       const created = await runWithRuntimeContext(scope, () =>
         wake({
           action: "create",
           name: "local follow-up",
-          prompt: "Resume local work.",
+          prompt,
           after_seconds: 60,
         }),
       );
@@ -199,8 +243,11 @@ describe("Wake", () => {
         wake({ action: "list" }),
       );
       expect(payload(listed)).toMatchObject({
-        wakes: [{ id }],
+        wakes: [{ id, prompt: `${prompt.slice(0, 159)}…` }],
       });
+      expect((await listTasks({ agent_id: scope.agentId }))[0]?.prompt).toBe(
+        prompt,
+      );
 
       const cancelled = await runWithRuntimeContext(scope, () =>
         wake({ action: "cancel", id }),
