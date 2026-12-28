@@ -3,6 +3,11 @@ import { homedir } from "node:os";
 import path from "node:path";
 import picomatch from "picomatch";
 import type WebSocket from "ws";
+import {
+  assertPathAllowed,
+  filePolicyRules,
+  isPathBlocked,
+} from "@/permissions/org-file-policy";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
 import { debugLog, debugWarn } from "@/utils/debug";
 import { writeUtf8Text } from "@/utils/text-files";
@@ -20,7 +25,11 @@ import {
   isWatchFileCommand,
   isWriteFileCommand,
 } from "./protocol-inbound";
-import { writeBase64File, writeUtf8FileViaTools } from "./write-file-command";
+import {
+  assertToolFilePathAllowed,
+  writeBase64File,
+  writeUtf8FileViaTools,
+} from "./write-file-command";
 
 const logFileCommand = debugLog.bind(null, "file-commands");
 const warnFileCommand = debugWarn.bind(null, "file-commands");
@@ -154,15 +163,14 @@ function parseLettaIgnore(content: string): string[] {
 
 async function getIgnoreConfig(root: string): Promise<IgnoreConfig> {
   const absRoot = normalizeAbsPath(root);
+  const ignorePath = path.join(absRoot, ".letta", ".lettaignore");
+  if (isPathBlocked(ignorePath)) return { nameMatchers: [], pathMatchers: [] };
   const cached = ignoreConfigCache.get(absRoot);
   if (cached) return cached;
 
   let patterns: string[] = [];
   try {
-    const content = await readFile(
-      path.join(absRoot, ".letta", ".lettaignore"),
-      "utf-8",
-    );
+    const content = await readFile(ignorePath, "utf-8");
     patterns = parseLettaIgnore(content);
   } catch {
     patterns = [];
@@ -192,13 +200,14 @@ function isAlwaysExcludedRelativePath(relativePath: string): boolean {
   );
 }
 
-async function shouldSkipEntry(options: {
+function shouldSkipEntry(options: {
+  ignore: IgnoreConfig;
   root: string;
   absPath: string;
   name: string;
   isDirectory: boolean;
   recursive: boolean;
-}): Promise<boolean> {
+}): boolean {
   const { root, absPath, name, isDirectory, recursive } = options;
   const relativePath = toPosixPath(
     path.relative(normalizeAbsPath(root), absPath),
@@ -210,7 +219,7 @@ async function shouldSkipEntry(options: {
     return true;
   if (shouldSkipProtectedHomePath(root, absPath)) return true;
 
-  const { nameMatchers, pathMatchers } = await getIgnoreConfig(root);
+  const { nameMatchers, pathMatchers } = options.ignore;
   if (nameMatchers.some((matcher) => matcher(name))) return true;
   if (relativePath && pathMatchers.some((matcher) => matcher(relativePath))) {
     return true;
@@ -225,11 +234,14 @@ async function listDirectoryDirect(
   includeFiles: boolean,
   options: { recursive?: boolean } = {},
 ): Promise<DirListing> {
+  assertPathAllowed(absDir);
   if (shouldSkipProtectedHomePath(root, absDir)) {
     return { folders: [], files: [] };
   }
 
   const entries = await readdir(absDir, { withFileTypes: true });
+  const ignore = await getIgnoreConfig(root);
+  const rules = filePolicyRules();
   const folders: string[] = [];
   const files: string[] = [];
 
@@ -237,7 +249,9 @@ async function listDirectoryDirect(
     if (!entry.isDirectory() && !entry.isFile()) continue;
     const absPath = path.join(absDir, entry.name);
     if (
-      await shouldSkipEntry({
+      isPathBlocked(absPath, rules) ||
+      shouldSkipEntry({
+        ignore,
         root,
         absPath,
         name: entry.name,
@@ -267,6 +281,7 @@ async function searchFilesDirect(options: {
   maxResults: number;
 }): Promise<TreeEntry[]> {
   const root = normalizeAbsPath(options.root);
+  assertPathAllowed(root);
   const query = options.query.trim().toLowerCase();
   const maxResults = Math.max(
     1,
@@ -334,6 +349,7 @@ async function getTreeDirect(options: {
   depth: number;
 }): Promise<{ entries: TreeEntry[]; hasMoreDepth: boolean }> {
   const root = normalizeAbsPath(options.root);
+  assertPathAllowed(root);
   const maxDepth = Math.max(0, options.depth);
   const entries: TreeEntry[] = [];
   let hasMoreDepth = false;
@@ -471,7 +487,8 @@ export function createFileCommandSession(params: {
     if (isGrepInFilesCommand(parsed)) {
       runDetachedListenerTask("grep_in_files", async () => {
         try {
-          const searchRoot = parsed.cwd ?? process.cwd();
+          const searchRoot = normalizeAbsPath(parsed.cwd ?? process.cwd());
+          assertPathAllowed(searchRoot);
           const { matches, totalMatches, totalFiles, truncated } =
             isHomeDirectory(searchRoot)
               ? {
@@ -794,12 +811,13 @@ export function createFileCommandSession(params: {
 
     if (isWatchFileCommand(parsed)) {
       runDetachedListenerTask("watch_file", async () => {
-        const existing = fileWatchers.get(parsed.path);
-        if (existing) {
-          existing.refCount++;
-          return;
-        }
         try {
+          assertPathAllowed(parsed.path);
+          const existing = fileWatchers.get(parsed.path);
+          if (existing) {
+            existing.refCount++;
+            return;
+          }
           const { watch } = await import("node:fs");
           const { stat } = await import("node:fs/promises");
           if (cancelledWatches.delete(parsed.path)) return;
@@ -812,28 +830,27 @@ export function createFileCommandSession(params: {
               if (existing) clearTimeout(existing);
               watchDebounceTimers.set(
                 parsed.path,
-                setTimeout(() => {
+                setTimeout(async () => {
                   watchDebounceTimers.delete(parsed.path);
-                  stat(parsed.path)
-                    .then((s) => {
-                      safeSocketSend(
-                        socket,
-                        {
-                          type: "file_changed",
-                          path: parsed.path,
-                          lastModified: Math.round(s.mtimeMs),
-                        },
-                        "listener_file_changed_send_failed",
-                        "listener_watch_file",
-                      );
-                    })
-                    .catch(() => {
-                      const entry = fileWatchers.get(parsed.path);
-                      if (entry) {
-                        entry.watcher.close();
-                        fileWatchers.delete(parsed.path);
-                      }
-                    });
+                  try {
+                    assertPathAllowed(parsed.path);
+                    const stats = await stat(parsed.path);
+                    assertPathAllowed(parsed.path);
+                    safeSocketSend(
+                      socket,
+                      {
+                        type: "file_changed",
+                        path: parsed.path,
+                        lastModified: Math.round(stats.mtimeMs),
+                      },
+                      "listener_file_changed_send_failed",
+                      "listener_watch_file",
+                    );
+                  } catch {
+                    watcher.close();
+                    if (fileWatchers.get(parsed.path)?.watcher === watcher)
+                      fileWatchers.delete(parsed.path);
+                  }
                 }, 150),
               );
             },
@@ -856,7 +873,7 @@ export function createFileCommandSession(params: {
           entry.watcher.close();
           fileWatchers.delete(parsed.path);
         }
-      } else {
+      } else if (!isPathBlocked(parsed.path)) {
         cancelledWatches.add(parsed.path);
       }
       const timer = watchDebounceTimers.get(parsed.path);
@@ -873,6 +890,7 @@ export function createFileCommandSession(params: {
       );
       runDetachedListenerTask("edit_file", async () => {
         try {
+          assertToolFilePathAllowed(parsed.file_path);
           const { edit } = await import("@/tools/impl/edit");
 
           logFileCommand(
@@ -956,6 +974,7 @@ export function createFileCommandSession(params: {
       if (parsed.document_content !== undefined) {
         runDetachedListenerTask("file_ops", async () => {
           try {
+            assertPathAllowed(parsed.path);
             const content = parsed.document_content as string;
             await writeUtf8Text(parsed.path, content);
             logFileCommand(
