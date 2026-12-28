@@ -17,6 +17,7 @@ export interface ScheduledTaskPromptInput {
   recurrence: ScheduledTaskRecurrence;
   prompt: string;
   promptWrittenAt?: Date;
+  includeAutonomousNotice?: boolean;
 }
 
 export interface ScheduledTaskPromptInfo {
@@ -172,8 +173,7 @@ export function formatScheduledTaskPrompt(
     `Current time: ${formatTimezoneQualifiedIso(input.currentTime, input.timezone)}`,
     formatRecurrence(input.recurrence),
     "",
-    AUTONOMOUS_NOTICE,
-    "",
+    ...(input.includeAutonomousNotice === false ? [] : [AUTONOMOUS_NOTICE, ""]),
     ...reminderAgeLines(
       "Prompt",
       input.promptWrittenAt?.getTime() ?? NaN,
