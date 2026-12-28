@@ -31,6 +31,7 @@ import { wrapLauncher } from "@/sandbox/wrap";
 interface ApplyShellSandboxOptions {
   availability?: SandboxAvailability;
   skipProcessIsolation?: boolean;
+  scriptWorker?: boolean;
 }
 
 export interface ShellSandboxResult {
@@ -94,9 +95,10 @@ export async function applyShellSandbox(
   const unchanged: ShellSandboxResult = { launcher, env, backend: null };
   const requestedWorkspaceSandbox = getRuntimeContext()?.workspaceSandbox;
   const isolatePid =
-    !options.skipProcessIsolation &&
-    getRuntimeSessionSource() === "headless" &&
-    isShellPidIsolationEnabled(env);
+    options.scriptWorker ||
+    (!options.skipProcessIsolation &&
+      getRuntimeSessionSource() === "headless" &&
+      isShellPidIsolationEnabled(env));
   if (!requestedWorkspaceSandbox && !isolatePid && !protectPolicy)
     return unchanged;
   const available = options.availability ?? (await detectSandboxBackend());
@@ -119,6 +121,7 @@ export async function applyShellSandbox(
       isolationRoot: workspaceSandbox.isolationRoot,
       env,
     });
+    if (options.scriptWorker) spec.process.isolatePid = true;
     if (protectPolicy)
       await applyCommandPolicyReadonlyRoots(spec, env, available.backend);
     const wrapped = wrapLauncher(
@@ -145,6 +148,7 @@ export async function applyShellSandbox(
     enforcement: "best-effort",
   });
   spec.process.isolatePid = isolatePid;
+  if (options.scriptWorker) spec.process.dieWithParent = true;
   if (protectPolicy)
     await applyCommandPolicyReadonlyRoots(spec, env, available.backend);
   const wrapped = wrapLauncher(

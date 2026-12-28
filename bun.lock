@@ -45,6 +45,7 @@
         "husky": "9.1.7",
         "ink-spinner": "^5.0.0",
         "ink-text-input": "^5.0.0",
+        "json5": "2.2.3",
         "lint-staged": "16.2.4",
         "madge": "^8.0.0",
         "openai": "^6.48.0",
