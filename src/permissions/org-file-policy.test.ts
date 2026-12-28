@@ -88,7 +88,7 @@ afterEach(async () => {
 });
 
 test("enforces persisted paths, linked parents and patch destinations before unrestricted mode", async () => {
-  await updateFilePolicy([...getBlockedPaths(), ...entries("~/.ssh")]);
+  await updateFilePolicy([...getBlockedPaths(), ...entries("  ~/.ssh  ")]);
   expect(isPathBlocked(join(homedir(), ".ssh", "key"))).toBe(true);
   const policy = getFilePolicyPath();
   const config = process.env.LETTA_CONFIG_DIR;
@@ -149,6 +149,22 @@ test("enforces persisted paths, linked parents and patch destinations before unr
     ).decision,
   ).toBe("allow");
 });
+
+test.skipIf(process.platform === "win32")(
+  "file policy resolves a trailing-space symlink independently of its sibling",
+  async () => {
+    await symlink(join(repo, "private"), join(repo, "visible "));
+    const read = (file_path: string) =>
+      checkPermission("Read", { file_path }, {}, repo, {
+        mode: "unrestricted",
+      });
+    expect(read("visible ")).toMatchObject({
+      decision: "deny",
+      matchedRule: "organization-file-policy",
+    });
+    expect(read("visible").decision).toBe("allow");
+  },
+);
 
 test("Windows drive rules cover mixed separators, case and extended paths", async () => {
   await updateFilePolicy(
