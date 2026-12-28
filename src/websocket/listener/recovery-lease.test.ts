@@ -13,7 +13,6 @@ import { cleanupListenerConnection } from "./connection-lifecycle";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { enqueueInboundUserMessage } from "./inbound-queue";
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
-import { consumeInterruptQueue } from "./interrupts";
 import { createRuntime } from "./lifecycle";
 import { getOutboundQueueStats, OUTBOUND_QUEUE_LIMITS } from "./outbound-wire";
 import { startRecoveredApprovalContinuation } from "./recovery";
@@ -21,6 +20,7 @@ import { createStoreBoundRecoveryEvidenceWriter } from "./recovery-evidence";
 import { acquireRecoveryClaim } from "./recovery-ownership";
 import { clearConversationRuntimeState, setActiveRuntime } from "./runtime";
 import type { ListenerTransport } from "./transport";
+import { consumeTurnRecoveryInput } from "./turn-setup";
 import { finishListenerTurn } from "./turn-terminal";
 import type { RecoveredApprovalState, StartListenerOptions } from "./types";
 
@@ -459,9 +459,19 @@ describe("recovered approval lease boundaries", () => {
     expect(runtime.pendingInterruptedResults).toEqual(createToolResults());
     expect(runtime.pendingInterruptedToolCallIds).toEqual([]);
     expect(runtime.recoveredApprovalState).toBeNull();
-    const queued = consumeInterruptQueue(runtime, "agent-1", "conv-1");
+    const { messagesToSend } = consumeTurnRecoveryInput(
+      runtime,
+      "agent-1",
+      "conv-1",
+    );
     expect(recordedOtids).toHaveLength(1);
-    expect(queued?.approvalMessage.otid).toBe(recordedOtids[0]);
+    expect(messagesToSend).toEqual([
+      expect.objectContaining({
+        type: "approval",
+        otid: recordedOtids[0],
+        approvals: createToolResults(),
+      }),
+    ]);
   });
 
   test("recovered denial returns results then drains attributed queued work as a new turn", async () => {

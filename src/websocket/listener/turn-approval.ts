@@ -301,7 +301,7 @@ export async function handleApprovalStop(params: {
     );
   const waitForDelivery = async () => {
     const result = await waitForTransportOpen(isDeliveryReady, shouldInterrupt);
-    if (result === "interrupted" && recoveryLineageId) {
+    if (result === "interrupted") {
       runtime.turnLifecycle.markTransportInterruption(turnLease);
     }
     return result;
@@ -476,6 +476,13 @@ export async function handleApprovalStop(params: {
     return interruptTermination();
   }
 
+  const effectBoundary = await checkpointToolExecution(
+    decisions,
+    checkpoint,
+    shouldInterrupt,
+  );
+  if (shouldInterrupt()) return interruptTermination();
+
   const approvedDecisions = decisions.filter((item) => item.type === "approve");
   const executionRunId =
     runId || runtime.activeRunId || msgRunIds[msgRunIds.length - 1];
@@ -488,12 +495,6 @@ export async function handleApprovalStop(params: {
   if (shouldInterrupt()) {
     return interruptTermination();
   }
-  const effectBoundary = await checkpointToolExecution(
-    decisions,
-    checkpoint,
-    shouldInterrupt,
-  );
-  if (shouldInterrupt()) return interruptTermination();
   const emitToolExecutionOutput = createToolExecutionOutputEmitter(
     socket,
     runtime,
@@ -671,7 +672,7 @@ export async function handleApprovalStop(params: {
       );
       if (!processOwnedTurn) {
         const result = await awaitTerminalDeliveries(abortedDeliveries);
-        if (result === "interrupted" && recoveryLineageId) {
+        if (result === "interrupted") {
           runtime.turnLifecycle.markTransportInterruption(turnLease);
         }
       }

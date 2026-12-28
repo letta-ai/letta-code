@@ -15,6 +15,7 @@ import { recoverApprovalStateForSync } from "./recovery-sync";
 import { getPendingControlRequests } from "./runtime";
 import { replaySyncStateForRuntime } from "./sync-replay";
 import type { LocalTransport } from "./transport";
+import { consumeTurnRecoveryInput } from "./turn-setup";
 import type {
   ConversationRuntime,
   IncomingMessage,
@@ -169,6 +170,31 @@ describe("recoverApprovalStateForSync restart recovery", () => {
         approval: bashApproval,
         reason: STALE_APPROVAL_RECOVERY_DENIAL_REASON,
       },
+    ]);
+  });
+
+  test("stale approvals reach the next turn without a user interruption", async () => {
+    const runtime = createScopedRuntime();
+    await recoverApprovalStateForSync(
+      runtime,
+      scope,
+      createDeps([bashApproval]),
+    );
+    const { messagesToSend } = consumeTurnRecoveryInput(
+      runtime,
+      scope.agent_id,
+      scope.conversation_id,
+    );
+    expect(messagesToSend).toEqual([
+      expect.objectContaining({
+        type: "approval",
+        approvals: [
+          expect.objectContaining({
+            tool_call_id: bashApproval.toolCallId,
+            approve: false,
+          }),
+        ],
+      }),
     ]);
   });
 

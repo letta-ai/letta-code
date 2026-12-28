@@ -673,18 +673,23 @@ export function populateInterruptQueue(
     !runtime.pendingInterruptedContext;
 
   if (!shouldPopulate) return false;
+  const state = runtime.turnLifecycle.snapshot();
+  const context = {
+    agentId: input.agentId,
+    conversationId: input.conversationId,
+    continuationEpoch: runtime.continuationEpoch,
+    ...("interruptionCause" in state && state.interruptionCause
+      ? { cause: state.interruptionCause }
+      : {}),
+    ...(input.requestOtid ? { requestOtid: input.requestOtid } : {}),
+  };
 
   if (input.lastExecutionResults && input.lastExecutionResults.length > 0) {
     runtime.pendingInterruptedResults = normalizeInterruptedApprovalsForQueue(
       input.lastExecutionResults,
       input.lastExecutingToolCallIds,
     );
-    runtime.pendingInterruptedContext = {
-      agentId: input.agentId,
-      conversationId: input.conversationId,
-      continuationEpoch: runtime.continuationEpoch,
-      ...(input.requestOtid ? { requestOtid: input.requestOtid } : {}),
-    };
+    runtime.pendingInterruptedContext = context;
     runtime.pendingInterruptedToolCallIds = [...input.lastExecutingToolCallIds];
     return true;
   }
@@ -698,12 +703,7 @@ export function populateInterruptQueue(
         status: "error" as const,
       }),
     );
-    runtime.pendingInterruptedContext = {
-      agentId: input.agentId,
-      conversationId: input.conversationId,
-      continuationEpoch: runtime.continuationEpoch,
-      ...(input.requestOtid ? { requestOtid: input.requestOtid } : {}),
-    };
+    runtime.pendingInterruptedContext = context;
     runtime.pendingInterruptedToolCallIds = [...input.lastExecutingToolCallIds];
     return true;
   }
@@ -721,12 +721,7 @@ export function populateInterruptQueue(
       approve: false,
       reason: input.denialReason ?? "User interrupted the stream",
     }));
-    runtime.pendingInterruptedContext = {
-      agentId: input.agentId,
-      conversationId: input.conversationId,
-      continuationEpoch: runtime.continuationEpoch,
-      ...(input.requestOtid ? { requestOtid: input.requestOtid } : {}),
-    };
+    runtime.pendingInterruptedContext = context;
     runtime.pendingInterruptedToolCallIds = null;
     return true;
   }
@@ -826,6 +821,7 @@ export function stashRecoveredApprovalInterrupts(
     reason: "User interrupted the stream",
   }));
   runtime.pendingInterruptedContext = {
+    cause: "explicit_user",
     agentId: recovered.agentId,
     conversationId: recovered.conversationId,
     continuationEpoch: runtime.continuationEpoch,

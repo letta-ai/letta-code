@@ -114,9 +114,21 @@ export function finishListenerTurn(
   if (options.canCommit && !options.canCommit()) {
     return rejectedCommit();
   }
-  if (runtime.turnLifecycle.isTransportInterruptedRecovery(lease)) {
+  const resumeRecordedTurn =
+    runtime.turnLifecycle.getInterruptionCause(lease) === "transport" &&
+    options.expectedInterruptedRevision !== undefined &&
+    !options.recoveryLineageId;
+  if (
+    resumeRecordedTurn ||
+    runtime.turnLifecycle.isTransportInterruptedRecovery(lease)
+  ) {
     const transition = runtime.turnLifecycle.finish(lease, options.stopReason);
     runtime.activeConnectionId = null;
+    if (resumeRecordedTurn) {
+      runtime.pendingApprovalBatchByToolCallId.clear();
+      runtime.approvalMessageIdByToolCallId.clear();
+      runtime.listener.scheduleRecordedRecovery?.(runtime);
+    }
     if (transition.previousKind === "active") {
       emitRuntimeStateUpdates(runtime, {
         agent_id: options.agentId ?? null,

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { MessageCreate } from "@letta-ai/letta-client/resources/agents/agents";
 import type { ApprovalCreate } from "@letta-ai/letta-client/resources/agents/messages";
+import { INTERRUPT_RECOVERY_ALERT } from "@/agent/prompt-assets";
 import { isZaiNonRetryableError } from "@/cli/helpers/zai-errors";
 import type { StopReasonType } from "@/types/protocol_v2";
 import {
@@ -443,6 +444,19 @@ export interface PendingApprovalInfo {
   toolCallId: string;
   toolName: string;
   toolArgs: string;
+}
+
+export type TurnInterruptionCause = "explicit_user" | "transport";
+
+export function buildInterruptRecoveryMessage(
+  cause: TurnInterruptionCause | undefined,
+): MessageCreate | null {
+  if (cause !== "explicit_user") return null;
+  return {
+    role: "user",
+    content: INTERRUPT_RECOVERY_ALERT,
+    otid: randomUUID(),
+  };
 }
 
 export const STALE_APPROVAL_RECOVERY_DENIAL_REASON =

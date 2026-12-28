@@ -482,6 +482,12 @@ export async function handleAbortMessageInput(
   });
   scopedRuntime.queueRuntime.pause({ taskNotifications: true });
   const interruptedRunId = cancellation.runId;
+  const interruptContext = {
+    cause: "explicit_user" as const,
+    agentId: scopedRuntime.agentId,
+    conversationId: scopedRuntime.conversationId,
+    continuationEpoch: scopedRuntime.continuationEpoch,
+  };
   const pendingRequestsSnapshot = hasPendingApprovals
     ? resolvedDeps.getPendingControlRequests(listener, scope)
     : [];
@@ -498,11 +504,7 @@ export async function handleAbortMessageInput(
         tool_return: INTERRUPTED_BY_USER,
         status: "error",
       }));
-    scopedRuntime.pendingInterruptedContext = {
-      agentId: scopedRuntime.agentId,
-      conversationId: scopedRuntime.conversationId,
-      continuationEpoch: scopedRuntime.continuationEpoch,
-    };
+    scopedRuntime.pendingInterruptedContext = interruptContext;
     scopedRuntime.pendingInterruptedToolCallIds = [
       ...cancellation.executingToolCallIds,
     ];
@@ -513,11 +515,7 @@ export async function handleAbortMessageInput(
     cancellation.executingToolCallIds.length === 0 &&
     !scopedRuntime.pendingInterruptedContext
   ) {
-    scopedRuntime.pendingInterruptedContext = {
-      agentId: scopedRuntime.agentId,
-      conversationId: scopedRuntime.conversationId,
-      continuationEpoch: scopedRuntime.continuationEpoch,
-    };
+    scopedRuntime.pendingInterruptedContext = interruptContext;
     scopedRuntime.pendingInterruptedResults = [];
   }
 
@@ -560,11 +558,7 @@ export async function handleAbortMessageInput(
         reason: "User interrupted the stream",
       }),
     );
-    scopedRuntime.pendingInterruptedContext = {
-      agentId: scope.agent_id,
-      conversationId: scope.conversation_id,
-      continuationEpoch: scopedRuntime.continuationEpoch,
-    };
+    scopedRuntime.pendingInterruptedContext = interruptContext;
     scopedRuntime.pendingInterruptedToolCallIds = null;
     resolvedDeps.emitInterruptedStatusDelta(params.socket, scopedRuntime, {
       runId: interruptedRunId,

@@ -162,6 +162,11 @@ async function handleIncomingMessageInner(
   if (!runtime.turnLifecycle.isCurrent(turnLease))
     throw new Error("Cannot continue a turn with a stale lifecycle lease");
   const turnAbortSignal = turnLease.signal;
+  const canParkInterrupt = () =>
+    runtime.turnLifecycle.isCurrent(turnLease) &&
+    (runtime.turnLifecycle.getInterruptionCause(turnLease) !== "transport" ||
+      (!interruptedRevisionRef.current &&
+        !!approvalProgress.lastExecutionResults?.length));
   const buffers = createBuffers(agentId ?? undefined);
   let cachedTitleAgent: AgentState | null = null;
   const finalizer = createTurnFinalizer({
@@ -860,7 +865,7 @@ async function handleIncomingMessageInner(
         return;
       }
       if (approvalResult.kind === "interrupted") {
-        if (runtime.turnLifecycle.isCurrent(turnLease)) {
+        if (canParkInterrupt()) {
           populateInterruptQueue(runtime, {
             ...approvalProgress,
             agentId,
@@ -908,8 +913,7 @@ async function handleIncomingMessageInner(
       runId: runtime.activeRunId || msgRunIds[msgRunIds.length - 1],
     });
     const canParkUnsentResults =
-      runtime.turnLifecycle.isCurrent(turnLease) &&
-      !lastApprovalContinuationAccepted;
+      canParkInterrupt() && !lastApprovalContinuationAccepted;
     if (
       canParkUnsentResults &&
       (turnAbortSignal.aborted || continuationSendFailed)

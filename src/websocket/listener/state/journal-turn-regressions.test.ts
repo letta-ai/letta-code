@@ -43,6 +43,7 @@ import { handleTeleportFailure } from "@/websocket/listener/teleport";
 import { handleApprovalStop } from "@/websocket/listener/turn-approval";
 import { createTurnCheckpoint } from "@/websocket/listener/turn-checkpoint";
 import { createTurnFinishedStore } from "@/websocket/listener/turn-finished-replay";
+import { finishListenerTurn } from "@/websocket/listener/turn-terminal";
 import type { IncomingMessage } from "@/websocket/listener/types";
 
 const scope = { agentId: "agent", conversationId: "conv" };
@@ -319,6 +320,101 @@ test("a repaired approval terminal submits the parked steering message before co
     )?.replayCompleted,
   ).toBe(true);
 });
+test.each(["before", "after"] as const)(
+  "ordinary turn survives transport loss %s execution and journal reopen",
+  async (when) => {
+    const identity = await admit("user", "started");
+    const saved = f.turns.write({
+      ...original,
+      durableInputIdentities: [identity],
+    });
+    const revision = { current: saved.revision };
+    const lease = f.runtime.turnLifecycle.begin({
+      origin: "message",
+      workingDirectory: "/",
+    });
+    const approval = { toolCallId: "call", toolName: "Read", toolArgs: "{}" };
+    const exact = {
+      type: "tool" as const,
+      tool_call_id: "call",
+      status: "success" as const,
+      tool_return: "read",
+    };
+    const evidence =
+      when === "before"
+        ? { unstartedToolCallIds: ["call"], results: [] }
+        : { unstartedToolCallIds: [], results: [exact] };
+    let open = when === "after";
+    let executions = 0;
+    const socket = {
+      kind: "runtime" as const,
+      bufferedAmount: 0,
+      isOpen: () => open,
+      send() {},
+    };
+    const result = await handleApprovalStop({
+      ...scope,
+      approvals: [approval],
+      runtime: f.runtime,
+      socket,
+      turnWorkingDirectory: "/",
+      turnPermissionModeState: { mode: "strict" },
+      dequeuedBatchId: "original",
+      msgRunIds: [],
+      turnInput: { messages: [] },
+      pendingNormalizationInterruptedToolCallIds: [],
+      turnToolContextId: null,
+      turnLease: lease,
+      interruptedRevisionRef: revision,
+      buildSendOptions: () => ({}),
+      dependencies: {
+        classifyApprovals: async () => ({
+          autoAllowed: [
+            {
+              approval,
+              permission: { decision: "allow" },
+              parsedArgs: {},
+              context: null,
+            },
+          ],
+          autoDenied: [],
+          needsUserInput: [],
+        }),
+        ensureSecretsHydrated: async () => {},
+        executeApprovalBatch: async () => {
+          executions++;
+          open = false;
+          return [exact];
+        },
+        waitForApprovalTransportOpen: async () => {
+          expect(f.turns.read("agent", "conv")).toMatchObject(evidence);
+          return "interrupted";
+        },
+      },
+    });
+    expect(result.kind).toBe("interrupted");
+    expect(executions).toBe(when === "before" ? 0 : 1);
+    const transition = finishListenerTurn(f.runtime, lease, {
+      ...scope,
+      stopReason: "cancelled",
+      socket,
+      turnId: "original",
+      durableInputIdentities: [identity],
+      expectedInterruptedRevision: revision.current,
+    });
+    expect(transition.interruptionCause).toBe("transport");
+    await reopen();
+    expect(f.turns.read("agent", "conv")).toMatchObject({
+      ...evidence,
+      revision: revision.current,
+      durableInputIdentities: [identity],
+    });
+    expect(
+      f.ledger.entries.get(dispositionKey(f.runtime.key, identity))
+        ?.replayCompleted,
+    ).not.toBe(true);
+  },
+);
 test("fresh dequeue waits for ordinary interrupted tool evidence to retire", async () => {
   const exact = {
     type: "tool" as const,

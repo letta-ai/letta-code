@@ -1,3 +1,4 @@
+import type { TurnInterruptionCause } from "@/agent/turn-recovery-policy";
 import { releaseToolExecutionContext } from "@/tools/tool-context-retention";
 import type { LoopStatus, StopReasonType } from "@/types/protocol_v2";
 
@@ -7,7 +8,7 @@ export type ActiveTurnLoopStatus = Exclude<
 >;
 
 export type TurnOrigin = "message" | "approval_recovery";
-export type TurnInterruptionCause = "explicit_user" | "transport";
+export type { TurnInterruptionCause } from "@/agent/turn-recovery-policy";
 
 export type TurnLease = Readonly<{
   id: string;

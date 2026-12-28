@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Stream } from "@letta-ai/letta-client/core/streaming";
 import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
+import { INTERRUPT_RECOVERY_ALERT } from "@/agent/prompt-assets";
 import { __testSetBackend } from "@/backend";
 import {
   createAssistantMessageStream,
@@ -13,6 +14,7 @@ import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { createRuntime } from "./lifecycle";
 import { setActiveRuntime } from "./runtime";
 import type { ListenerTransport } from "./transport";
+import { consumeTurnRecoveryInput } from "./turn-setup";
 import { finishListenerTurn } from "./turn-terminal";
 import type { StartListenerOptions } from "./types";
 
@@ -161,6 +163,17 @@ async function exerciseCancellation(withAgentOwner: boolean): Promise<void> {
       status: "cancelled",
       stop_reason: "cancelled",
     });
+
+    const resume = () =>
+      consumeTurnRecoveryInput(runtime, agent?.id ?? null, conversation.id)
+        .messagesToSend;
+    expect(resume()).toEqual([
+      expect.objectContaining({
+        role: "user",
+        content: INTERRUPT_RECOVERY_ALERT,
+      }),
+    ]);
+    expect(resume()).toEqual([]);
 
     const followUp = await backend.createConversationMessageStream(
       conversation.id,

@@ -4,6 +4,7 @@ import {
   warmOrganizationId,
 } from "@/agent/organization-id";
 import { startScheduler as startCronScheduler } from "@/cron/scheduler";
+import { isManagedCloudRuntime } from "@/managed-cloud-runtime";
 import { createSharedReminderState } from "@/reminders/state";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
 import {
@@ -626,9 +627,20 @@ async function connectWithRetry(
 
   const streamUrl = supportsSplitStatusChannels ? new URL(url) : null;
   if (streamUrl) streamUrl.searchParams.set("channel", "stream");
-  const socket = createListenerSocket(url, apiKey);
-  let streamSocket =
-    streamUrl && !pairIdentity ? createListenerSocket(streamUrl, apiKey) : null;
+  let credentialsRejected = false;
+  const managedKey =
+    isManagedCloudRuntime() && apiKey === process.env.LETTA_API_KEY;
+  const rejectCredentials = () => {
+    credentialsRejected = true;
+  };
+  const openSocket = (endpoint: URL) =>
+    createListenerSocket(
+      endpoint,
+      apiKey,
+      managedKey ? rejectCredentials : undefined,
+    );
+  const socket = openSocket(url);
+  let streamSocket = streamUrl && !pairIdentity ? openSocket(streamUrl) : null;
 
   const lifecycleLog = createListenerLifecycleLog(opts);
   const fileCommandSession = createFileCommandSession({
@@ -696,7 +708,7 @@ async function connectWithRetry(
             identity: pairIdentity,
             createStreamSocket: () => {
               if (!streamUrl) throw new Error("Paired stream URL is missing");
-              streamSocket = createListenerSocket(streamUrl, apiKey);
+              streamSocket = openSocket(streamUrl);
               return streamSocket;
             },
             trackListenerError,
@@ -795,6 +807,7 @@ async function connectWithRetry(
     const reasonText = reason.toString();
     const terminalClose =
       runtime.intentionallyClosed ||
+      (credentialsRejected && apiKey === process.env.LETTA_API_KEY) ||
       (code === 1008 &&
         reasonText !== CLOUD_ENVIRONMENT_NOT_FOUND_CLOSE_REASON) ||
       (code === 1000 && reasonText === "Replaced by new connection");

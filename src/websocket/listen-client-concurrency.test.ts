@@ -774,7 +774,6 @@ describe("listen-client multi-worker concurrency", () => {
       "conv-int",
     );
     const socket = new MockSocket();
-
     runtime.pendingInterruptedResults = [
       {
         type: "approval",
@@ -784,6 +783,7 @@ describe("listen-client multi-worker concurrency", () => {
       },
     ] as never;
     runtime.pendingInterruptedContext = {
+      cause: "explicit_user",
       agentId: "agent-1",
       conversationId: "conv-int",
       continuationEpoch: runtime.continuationEpoch,
