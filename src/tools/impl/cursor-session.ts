@@ -19,6 +19,7 @@ import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
 import { discoverMcpServers, nativeMcpServers } from "./cloud-tools-config";
 import type { CursorWorkerEvent, CursorWorkerStart } from "./cursor-worker";
 import { withCommandPolicyNotice } from "./external-command-policy";
+import { tokenCount } from "./external-token-usage";
 import {
   type ExternalToolCallListener,
   type ExternalWorkerListeners,
@@ -229,6 +230,7 @@ export async function runCursorTurn(
           result = {
             ...base,
             model: event.result.model?.id ?? options.model,
+            totalTokens: tokenCount(event.result.usage?.totalTokens),
             success: event.result.status === "finished",
             report: redact(event.result.result ?? ""),
             ...(event.result.status !== "finished"

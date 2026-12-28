@@ -35,7 +35,7 @@ test(
     const fixture = trackedFixture();
     const queued: QueuedMessage[] = [];
     const observedStatuses: string[] = [];
-    const { taskId } = spawnBackgroundSubagentTask({
+    const { taskId, subagentId } = spawnBackgroundSubagentTask({
       subagentType: "claude-code",
       prompt: "research",
       description: "research",
@@ -87,6 +87,12 @@ test(
       uuid: "turn-1",
       is_error: false,
       result: "FULL REPORT",
+      usage: {
+        input_tokens: 10,
+        cache_creation_input_tokens: 20,
+        cache_read_input_tokens: 30,
+        output_tokens: 4,
+      },
     });
     await Bun.sleep(5);
 
@@ -110,6 +116,7 @@ test(
     fixture.emit({
       type: "result",
       uuid: "turn-2",
+      usage: { input_tokens: 11, output_tokens: 2 },
       is_error: false,
       result: "That is just the grep finishing; nothing changes.",
     });
@@ -133,7 +140,8 @@ test(
     expect(terminal.indexOf("nothing changes")).toBeGreaterThan(
       terminal.indexOf("FULL REPORT"),
     );
-    expect(terminal).toContain("<usage>");
+    expect(getSubagentById(subagentId)?.totalTokens).toBe(77);
+    expect(terminal).toContain("total_tokens: 77");
     expect(terminal).not.toContain("Task");
   },
   BACKGROUND_TEST_TIMEOUT_MS,

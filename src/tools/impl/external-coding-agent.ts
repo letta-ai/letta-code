@@ -53,6 +53,7 @@ import {
   resolveBlockedExecutableMap,
 } from "./external-command-policy";
 import { resolveExternalCodingAgentSkillRoots } from "./external-skill-workspaces";
+import { claudeTotalTokens } from "./external-token-usage";
 import {
   type ExternalWorkerListeners,
   modelOutputListeners,
@@ -452,7 +453,7 @@ function assertPreflightReady(
 export function parseExternalCodingAgentOutput(
   type: ExternalCodingAgentType,
   stdout: string,
-): { report: string; sessionId?: string } {
+): { report: string; sessionId?: string; totalTokens?: number } {
   if (type === "claude-code") {
     const value = JSON.parse(stdout) as Record<string, unknown>;
     if (value.is_error === true) {
@@ -461,6 +462,7 @@ export function parseExternalCodingAgentOutput(
       );
     }
     return {
+      totalTokens: claudeTotalTokens(value.usage),
       report: typeof value.result === "string" ? value.result : stdout.trim(),
       ...(typeof value.session_id === "string"
         ? { sessionId: value.session_id }
@@ -927,6 +929,7 @@ export async function runExternalCodingAgent(
       runtimeSessionId: parsed.sessionId,
       model: options.model,
       report: parsed.report,
+      totalTokens: parsed.totalTokens,
       success: true,
       durationMs: Date.now() - startedAt,
     });

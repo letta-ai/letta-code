@@ -38,6 +38,7 @@ import {
   resolveBlockedExecutableMap,
 } from "./external-command-policy";
 import { traceClaudeLaunch } from "./external-llm-trace-launch";
+import { claudeTotalTokens } from "./external-token-usage";
 import {
   emitProgress,
   formatExternalToolCallArgs,
@@ -216,7 +217,7 @@ function settle(session: ClaudeSession, result: SubagentResult): void {
   const completedError = new Error("Claude Code session completed");
   rejectControls(session, completedError);
   rejectTurnWaiters(session, completedError);
-  session.resolve(result);
+  session.resolve({ ...result, totalTokens: session.totalTokens });
 }
 
 function acknowledgeInput(session: ClaudeSession, uuid: unknown): void {
@@ -428,6 +429,9 @@ function handleResult(
 ): void {
   session.interruptible = false;
   session.resultCount++;
+  const tokens = claudeTotalTokens(value.usage);
+  if (tokens !== undefined)
+    session.totalTokens = (session.totalTokens ?? 0) + tokens;
   if (
     session.queuedSteer &&
     session.acknowledgesInputs &&

@@ -334,6 +334,12 @@ function handleNotification(
       session.activeWaiter?.execution.modelOutput();
     return true;
   }
+  if (message.method === "thread/tokenUsage/updated") {
+    if (!turnId) return true;
+    if (turnId !== session.activeTurnId || !session.activeWaiter) return false;
+    session.activeWaiter.execution.recordTokenUsage(params.tokenUsage);
+    return true;
+  }
   if (message.method === "item/started") {
     return recordItem(session, message.params, false);
   }

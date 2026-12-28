@@ -61,6 +61,7 @@ export interface ClaudeSession {
   awaitingReplacementStart: boolean;
   suppressedResult?: Record<string, unknown>;
   resultCount: number;
+  totalTokens?: number;
   idleOnBackgroundTasks: boolean;
   controlResponseTimeoutMs: number;
   turnWaiters: Set<TurnWaiter>;

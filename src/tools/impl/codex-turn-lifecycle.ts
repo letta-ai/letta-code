@@ -5,6 +5,7 @@ import {
   SubagentLifecycle,
 } from "@/agent/subagents/lifecycle";
 import type { ExternalTraceContext } from "./external-llm-trace-session";
+import { tokenCount } from "./external-token-usage";
 
 export interface CodexTurnLifecycleOptions {
   lifecycle?: SubagentLifecycle;
@@ -28,6 +29,8 @@ export class CodexTurnLifecycle {
   private readonly jobs = new Map<string, SubagentBackgroundJob>();
   private readonly retryReports = new Set<string>();
   private result: SubagentResult;
+  private priorTokens?: number;
+  private totalTokens?: number;
 
   constructor(
     private readonly options: CodexTurnLifecycleOptions,
@@ -53,6 +56,7 @@ export class CodexTurnLifecycle {
     this.lifecycle.onTerminal((outcome) =>
       resolve({
         ...this.result,
+        totalTokens: this.totalTokens,
         success: outcome.status === "completed",
         report: this.lifecycle.assembledReport(),
         error: outcome.error,
@@ -62,6 +66,18 @@ export class CodexTurnLifecycle {
 
   modelOutput(): void {
     this.lifecycle.handle({ type: "model_output" });
+  }
+
+  recordTokenUsage(value: unknown): void {
+    const usage = asRecord(value);
+    const total = tokenCount(asRecord(usage?.total)?.totalTokens);
+    const last = tokenCount(asRecord(usage?.last)?.totalTokens);
+    if (total === undefined || last === undefined || last > total) return;
+    this.priorTokens ??= total - last;
+    this.totalTokens = Math.max(
+      this.totalTokens ?? 0,
+      total - this.priorTokens,
+    );
   }
 
   recordJobStates(item: Record<string, unknown>): void {

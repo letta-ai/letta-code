@@ -2,6 +2,7 @@ import type { SubagentResult } from "@/agent/subagents";
 import { getCurrentSubagentDepth } from "@/agent/subagents/subagent-depth";
 import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
 import { isRecord } from "@/utils/type-guards";
+import { tokenCount } from "./external-token-usage";
 import {
   type ExternalToolCallListener,
   type ExternalWorkerListeners,
@@ -10,7 +11,11 @@ import {
   toolOutputText,
 } from "./external-tool-call";
 import { withExternalWorkerSessionId } from "./external-worker-session-prompt";
-import { type OpenCodeEvent, OpenCodeServer } from "./opencode-server";
+import {
+  type OpenCodeEvent,
+  type OpenCodeMessageInfo,
+  OpenCodeServer,
+} from "./opencode-server";
 
 interface OpenCodeTurnOptions
   extends Pick<ExternalWorkerListeners, "onText" | "onReasoning"> {
@@ -30,8 +35,7 @@ interface OpenCodeTurnOptions
 }
 
 interface OpenCodeMessage {
-  info: {
-    role: string;
+  info: OpenCodeMessageInfo & {
     modelID?: string;
     providerID?: string;
     error?: { name: string; data?: { message?: string } };
@@ -50,6 +54,7 @@ interface Turn extends Pick<ExternalWorkerListeners, "onText" | "onReasoning"> {
   reasoningEffort?: string;
   onStarted?: () => void;
   assistantMessageId?: string;
+  tokensByMessage: Map<string, number>;
 }
 
 interface Session {
@@ -120,8 +125,20 @@ function finish(
     agentId: `opencode_${session.id}`,
     runtimeSessionId: session.id,
     durationMs: Date.now() - turn.startedAt,
+    totalTokens: turn.tokensByMessage.size
+      ? [...turn.tokensByMessage.values()].reduce(
+          (sum, count) => sum + count,
+          0,
+        )
+      : undefined,
     ...result,
   });
+}
+
+function recordAssistant(turn: Turn, info: OpenCodeMessageInfo): void {
+  turn.assistantMessageId = info.id;
+  const total = tokenCount(info.tokens?.total);
+  if (total !== undefined) turn.tokensByMessage.set(info.id, total);
 }
 
 function onEvent(session: Session, event: OpenCodeEvent): void {
@@ -133,7 +150,15 @@ function onEvent(session: Session, event: OpenCodeEvent): void {
     event.properties.sessionID ?? part?.sessionID ?? info?.sessionID;
   if (sessionID !== session.id) return;
   if (event.type === "message.updated" && info?.role === "assistant")
-    turn.assistantMessageId = info.id;
+    recordAssistant(turn, info);
+  if (
+    event.type === "message.part.updated" &&
+    part?.type === "step-finish" &&
+    part.messageID
+  ) {
+    const total = tokenCount(part.tokens?.total);
+    if (total !== undefined) turn.tokensByMessage.set(part.messageID, total);
+  }
   if (
     event.type === "message.part.updated" &&
     part?.messageID &&
@@ -307,6 +332,7 @@ function submit(session: Session, turn: Turn, prompt: string): void {
           if (session.stopping || turn.generation !== generation) return;
           if (reply.info.role !== "assistant")
             throw new Error("OpenCode returned no assistant result");
+          recordAssistant(turn, reply.info);
           const error = reply.info.error;
           if (!error) turn.onStarted?.();
           finish(session, turn, {
@@ -350,6 +376,7 @@ function start(session: Session, options: OpenCodeTurnOptions): Turn {
     resolve,
     startedAt: Date.now(),
     generation: 0,
+    tokensByMessage: new Map(),
     seen: new Set(),
     reasoningEffort: options.reasoningEffort,
     onStarted: () => {

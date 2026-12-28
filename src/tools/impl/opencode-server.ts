@@ -40,14 +40,22 @@ function trackProcess(child: ChildProcessWithoutNullStreams): void {
   });
 }
 
+export interface OpenCodeMessageInfo {
+  id: string;
+  role: string;
+  sessionID: string;
+  tokens?: { total?: number };
+}
+
 export interface OpenCodeEvent {
   type: string;
   properties: {
     sessionID?: string;
-    info?: { id: string; role: string; sessionID: string };
+    info?: OpenCodeMessageInfo;
     part?: {
       sessionID: string;
       messageID?: string;
+      tokens?: { total?: number };
       type: string;
       callID?: string;
       id?: string;

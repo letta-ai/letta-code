@@ -114,7 +114,7 @@ export interface AgentSandboxOptions {
 export class WorkerSandboxExpiredError extends Error {
   constructor() {
     super(
-      "The worker's cloud sandbox expired and was deleted. Launch a new worker with Agent.",
+      "The worker's cloud sandbox expired and was deleted. Launch a new worker with Handoff.",
     );
   }
 }
