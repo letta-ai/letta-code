@@ -1,4 +1,4 @@
-import vm from "node:vm";
+import JSON5 from "json5";
 import type { WorkflowMeta } from "./types.ts";
 
 const META_PATTERN = /export\s+const\s+meta\s*=\s*\{/;
@@ -59,9 +59,7 @@ export function parseWorkflowMeta(script: string): WorkflowMeta {
   const { literal } = extractMetaLiteral(script);
   let parsed: unknown;
   try {
-    parsed = new vm.Script(`(${literal})`).runInContext(vm.createContext({}), {
-      timeout: 1000,
-    });
+    parsed = JSON5.parse(literal);
   } catch (error) {
     throw new Error(
       `The meta block must be a pure literal (no variables, calls, or interpolation): ${String(error)}`,
