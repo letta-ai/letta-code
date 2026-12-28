@@ -83,7 +83,7 @@ export const SHARED_REMINDER_CATALOG: ReadonlyArray<SharedReminderDefinition> =
     },
     {
       id: "mcp-servers-info",
-      description: "MCP servers with tools available through letta mcp",
+      description: "MCP server names, tool counts, and optional descriptions",
       modes: [
         "interactive",
         "headless-one-shot",

@@ -21,6 +21,7 @@ import { applyCommandShims } from "@/permissions/command-shims";
 import {
   buildMcpServersReminderText,
   listMcpServersForAgent,
+  type McpServerReminderEntry,
   type McpServersReminderDependencies,
 } from "@/reminders/engine";
 import { createSharedReminderState } from "@/reminders/state";
@@ -83,10 +84,7 @@ export interface ExternalCodingAgentMcpOptions {
   servers?: string[];
 }
 
-export interface ExternalCodingAgentMcpEntry {
-  name: string;
-  toolCount: number | null;
-}
+export type ExternalCodingAgentMcpEntry = McpServerReminderEntry;
 
 export interface ExternalCodingAgentRunOptions extends ExternalWorkerListeners {
   type: ExternalCodingAgentType;

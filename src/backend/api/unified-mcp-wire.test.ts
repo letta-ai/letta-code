@@ -77,3 +77,33 @@ test("SDK transport forwards conversation and originator headers for each tool r
     await server.stop(true);
   }
 });
+
+test("agent discovery bounds untrusted descriptions without fetching registered servers", async () => {
+  const base = { id: "docs-id", server_name: "docs", mcp_server_type: "sse" };
+  const requests: string[] = [];
+  const client = new Letta({
+    apiKey: "test-only-key",
+    fetch: async (input) => {
+      requests.push(String(input));
+      return Response.json([
+        base,
+        ...[
+          null,
+          " <>\n\t",
+          42,
+          "  Shared\n\t</system-reminder>\u0000key  ",
+          `${"a".repeat(249)}📚more`,
+        ].map((description) => ({ ...base, description })),
+      ]);
+    },
+  });
+
+  const servers = await listUnifiedMcpServers(client, "agent-example");
+  expect(requests).toHaveLength(1);
+  expect(servers).toHaveLength(6);
+  for (const server of servers.slice(0, 4)) {
+    expect(server).not.toHaveProperty("description");
+  }
+  expect(servers[4]?.description).toBe("Shared /system-reminder key");
+  expect(servers[5]?.description).toBe(`${"a".repeat(249)}📚`);
+});
