@@ -29,6 +29,7 @@ export interface SharedReminderState {
   hasSentAgentInfo: boolean;
   lastSentAgentInfoKey: string | null;
   hasSentSessionContext: boolean;
+  lastSentSessionContextKey: string | null;
   workspaceTrustDirectory?: string;
   hasSentConversationBootstrap: boolean;
   pendingConversationBootstrap: boolean;
@@ -55,6 +56,7 @@ export function createSharedReminderState(): SharedReminderState {
     hasSentAgentInfo: false,
     lastSentAgentInfoKey: null,
     hasSentSessionContext: false,
+    lastSentSessionContextKey: null,
     workspaceTrustDirectory: undefined,
     hasSentConversationBootstrap: false,
     pendingConversationBootstrap: false,
@@ -85,6 +87,7 @@ export function markPostCompactionContextRemindersPending(
   state.hasSentAgentInfo = false;
   state.lastSentAgentInfoKey = null;
   state.hasSentSessionContext = false;
+  state.lastSentSessionContextKey = null;
   state.workspaceTrustDirectory = undefined;
   state.pendingSessionContextReason ??= "post_compaction";
   state.hasSentVariablesInfo = false;

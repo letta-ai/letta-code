@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { platform } from "node:os";
 import { basename } from "node:path";
 import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
@@ -123,7 +124,7 @@ ${shellLine}
 
 export async function buildSessionContext(
   options?: BuildSessionContextOptions,
-): Promise<string> {
+): Promise<{ text: string; key: string } | null> {
   try {
     const cwd = options?.cwd ?? process.cwd();
     const source = options?.source ?? "interactive-cli";
@@ -157,19 +158,20 @@ export async function buildSessionContext(
 
     const gitInfo = await getGitInfo(cwd);
 
-    let context = `${SYSTEM_REMINDER_OPEN}
+    const header = `${SYSTEM_REMINDER_OPEN}
 This is an automated message providing context about the user's environment.
 ${getIntroText(source, reason)}
 
 ## Device Information
 - **Local time**: ${localTime}
-- **Device type**: ${deviceType}
+`;
+    let deviceInfo = `- **Device type**: ${deviceType}
 ${unixShellLine}- **Letta Code version**: ${version}
 - **Current working directory**: ${cwd}
 `;
 
     if (gitInfo.isGitRepo) {
-      context += `- **Git repository**: Yes (branch: ${gitInfo.branch})
+      deviceInfo += `- **Git repository**: Yes (branch: ${gitInfo.branch})
 - **Git user**: ${gitInfo.gitUser}
 
 ### Recent Commits
@@ -183,18 +185,19 @@ ${gitInfo.status}
 \`\`\`
 `;
     } else {
-      context += `- **Git repository**: No
+      deviceInfo += `- **Git repository**: No
 `;
     }
 
     if (currentPlatform === "win32") {
-      context += buildWindowsShellNotes(options?.shellContext);
+      deviceInfo += buildWindowsShellNotes(options?.shellContext);
     }
 
-    context += SYSTEM_REMINDER_CLOSE;
-
-    return context;
+    return {
+      text: header + deviceInfo + SYSTEM_REMINDER_CLOSE,
+      key: createHash("sha256").update(deviceInfo).digest("hex"),
+    };
   } catch {
-    return "";
+    return null;
   }
 }
