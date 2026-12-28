@@ -30,7 +30,6 @@ import {
 import { codexCatalogFallback } from "./codex-catalog-recovery";
 import {
   assertCodexReasoningEffort,
-  isKnownCodexReasoningEffort,
   readCodexModelCatalog,
   readCodexReasoningEfforts,
 } from "./codex-model-catalog";
@@ -495,14 +494,6 @@ async function createSession(
         });
     if (options.skillRoots?.length) await setSkillRoots(client);
     const method = resumeThreadId ? "thread/resume" : "thread/start";
-    if (
-      reasoningEffort !== undefined &&
-      !isKnownCodexReasoningEffort(reasoningEffort)
-    )
-      assertCodexReasoningEffort(
-        reasoningEffort,
-        await readCodexReasoningEfforts(client, options.model),
-      );
     const params = {
       model: options.model,
       config:
