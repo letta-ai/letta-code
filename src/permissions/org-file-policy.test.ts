@@ -34,6 +34,7 @@ import {
   appendClaudePolicy,
   withOpenCodePolicy,
 } from "@/tools/impl/external-command-policy";
+import { collectForwardedSkills } from "@/tools/impl/forwarded-skills";
 import { glob } from "@/tools/impl/glob";
 import { grep } from "@/tools/impl/grep";
 import { ls } from "@/tools/impl/ls";
@@ -237,6 +238,19 @@ test("skill discovery, invocation and resource listings exclude restricted paths
   expect(content).toContain("public.md");
   expect(content).not.toContain("key.pem");
   expect(content).not.toContain("secrets/token");
+
+  const forwarded = await runWithRuntimeContext(
+    {
+      workingDirectory: repo,
+      skillsDirectory: root,
+      skillSources: ["project"],
+    },
+    () => collectForwardedSkills(["example"], "agent-test"),
+  );
+  expect(forwarded?.map(({ path }) => path).sort()).toEqual([
+    "example/SKILL.md",
+    "example/public.md",
+  ]);
 
   const blocked = join(repo, "hidden", "SKILL.md");
   await writeFile(

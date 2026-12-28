@@ -3,6 +3,7 @@ import { open, readdir, realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { discoverClientSideSkills } from "@/agent/client-skills";
 import { getSkillsDirectory } from "@/agent/context";
+import { filePolicyRules, isPathBlocked } from "@/permissions/org-file-policy";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
 import {
   type ForwardedSkillFile,
@@ -33,6 +34,7 @@ export async function collectForwardedSkills(
     workingDirectory: getCurrentWorkingDirectory(),
     skillsDirectory: getSkillsDirectory() ?? process.env.LETTA_SKILLS_DIRECTORY,
   });
+  const rules = filePolicyRules();
   const files: ForwardedSkillFile[] = [];
   const directoryNames = new Set<string>();
   let bytes = 0;
@@ -42,7 +44,9 @@ export async function collectForwardedSkills(
     source: string,
     prefix: string,
     top: boolean,
+    original: string,
   ) {
+    if (isPathBlocked(original, rules)) return;
     if ((await realpath(source)) !== source)
       throw new Error("Cannot forward a linked skill resource");
     const children = await readdir(source, { withFileTypes: true });
@@ -64,8 +68,10 @@ export async function collectForwardedSkills(
       if (!isForwardedSkillPath(path))
         throw new Error("Invalid skill resource path");
       const absolutePath = join(source, child.name);
+      const originalPath = join(original, child.name);
+      if (isPathBlocked(originalPath, rules)) continue;
       if (child.isDirectory()) {
-        await collectDirectory(absolutePath, path, false);
+        await collectDirectory(absolutePath, path, false, originalPath);
         continue;
       }
 
@@ -126,6 +132,7 @@ export async function collectForwardedSkills(
       await realpath(dirname(skill.path)),
       directory,
       true,
+      dirname(skill.path),
     );
     if (
       !files.slice(start).some((file) => file.path === `${directory}/SKILL.md`)
