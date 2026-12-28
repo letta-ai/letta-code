@@ -32,7 +32,7 @@
     "start_fresh": {
       "type": "boolean",
       "default": false,
-      "description": "Leave false (default) for almost all work, including follow-ups, parallel splits, and tasks on a connected laptop or fresh cloud sandbox. A worker on another machine still inherits this conversation's full history when start_fresh is false. Set true ONLY when the worker must not see this conversation (an independent review, keeping private chat out of a public repo, or a genuinely unrelated task). Never set start_fresh: true just because the worker runs on another computer or needs a clean repo checkout."
+      "description": "Leave false (default) for almost all work, including follow-ups, parallel splits, and tasks on a connected laptop or fresh cloud sandbox. A worker on another machine still inherits this conversation's full history when start_fresh is false. Set true ONLY when the worker must not see this conversation (an independent review or a genuinely unrelated task). Never set start_fresh: true just because the worker runs on another computer or needs a clean repo checkout."
     },
     "model": {
       "type": "string",
