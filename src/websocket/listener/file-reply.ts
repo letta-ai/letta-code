@@ -1,5 +1,6 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
+import { assertPathAllowed } from "@/permissions/org-file-policy";
 import { decodeUtf8TextStrict } from "@/utils/text-files";
 import { MAX_BASE64_READ_BYTES, WIRE_LIMITS } from "./outbound-scheduler";
 
@@ -7,6 +8,7 @@ export async function readFileReply(
   path: string,
   encoding: "base64" | "utf8",
 ): Promise<string> {
+  assertPathAllowed(path);
   const flags =
     process.platform === "win32"
       ? constants.O_RDONLY
