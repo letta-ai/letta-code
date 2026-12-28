@@ -15,7 +15,7 @@
     },
     "missing_context": {
       "type": "string",
-      "description": "Optional short note for context NOT already in this conversation (1,000-char limit when start_fresh is false). Do NOT restate the plan, bug list, file paths, or step-by-step recipe already discussed in this thread. Omit it when title + inherited conversation is enough, or write 1–2 short sentences naming only off-thread pointers, local safety constraints, or scope splits. Required only when start_fresh is true."
+      "description": "Optional short note for context NOT already in this conversation (1,000-char limit when start_fresh is false). Do NOT restate the plan, bug list, file paths, or step-by-step recipe already discussed in this thread. Omit it when title + inherited conversation is enough, or write 1–2 short sentences naming only off-thread pointers, constraints, or scope splits. Required only when start_fresh is true."
     },
     "harness": {
       "type": "string",
