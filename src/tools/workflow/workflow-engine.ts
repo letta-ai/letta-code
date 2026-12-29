@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { isCommandPolicyProtectionActive } from "@/permissions/org-command-policy";
-import { isFilePolicyProtectionActive } from "@/permissions/org-file-policy";
+import { getBlockedCommands } from "@/permissions/org-command-policy";
+import { getBlockedPaths } from "@/permissions/org-file-policy";
 import { getRuntimeContext } from "@/runtime-context";
 import {
   addWorkflowRunCost,
@@ -228,8 +228,8 @@ async function executeScript(
   });
 
   const isolated =
-    isFilePolicyProtectionActive() ||
-    isCommandPolicyProtectionActive() ||
+    getBlockedPaths().length > 0 ||
+    getBlockedCommands().length > 0 ||
     !!getRuntimeContext()?.workspaceSandbox;
   function trackCall<T>(pending: Promise<T>): Promise<T> {
     inFlight.add(pending);

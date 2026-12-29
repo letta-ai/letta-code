@@ -499,8 +499,8 @@
     "createExecutionDir fs.writeFileSync(scriptPath, script, { mode: FILE_MODE })"
   ],
   "src/tools/workflow/script-worker.ts": [
-    "send fs.writeSync(3, bytes, offset)",
-    "sync fs.readSync(4, buffer)"
+    "send fs.writeSync(1, bytes, offset)",
+    "sync fs.readSync(0, buffer)"
   ],
   "src/tools/workflow/sdk-loader.ts": [
     "packageEntry fs.readFileSync(join(packageDir, \"package.json\"), \"utf8\")",

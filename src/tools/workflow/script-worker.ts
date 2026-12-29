@@ -1,5 +1,4 @@
 import { readSync, writeSync } from "node:fs";
-import { createInterface } from "node:readline";
 import {
   ASYNC_METHODS,
   observeCall,
@@ -12,7 +11,7 @@ import {
 function send(message: unknown) {
   const bytes = Buffer.from(`${JSON.stringify(message)}\n`);
   let offset = 0;
-  while (offset < bytes.length) offset += writeSync(3, bytes, offset);
+  while (offset < bytes.length) offset += writeSync(1, bytes, offset);
 }
 
 interface Reply {
@@ -37,7 +36,7 @@ function sync(method: string, ...args: unknown[]) {
   const chunks: Buffer[] = [];
   while (true) {
     const buffer = Buffer.allocUnsafe(8192);
-    const n = readSync(4, buffer);
+    const n = readSync(0, buffer);
     if (!n) throw new Error("Script host disconnected.");
     chunks.push(buffer.subarray(0, n));
     if (buffer[n - 1] === 10)
@@ -49,7 +48,9 @@ const pending = new Map<number, PromiseWithResolvers<unknown>>();
 let nextId = 0;
 let observed = false;
 
-async function start(input: ScriptInput & { methods: string[] }) {
+type WorkerInput = ScriptInput & { methods: string[] };
+
+async function start(input: WorkerInput) {
   function call(method: string, ...args: unknown[]) {
     const id = ++nextId;
     const request = Promise.withResolvers<unknown>();
@@ -121,32 +122,26 @@ async function start(input: ScriptInput & { methods: string[] }) {
     ...(input.workflow ? { agent, budget } : {}),
     log: (message) => sync("log", message),
   });
-  await Promise.all(
-    [process.stdout, process.stderr].map(
-      (stream) => new Promise<void>((resolve) => stream.end(() => resolve())),
-    ),
-  );
+  await new Promise<void>((resolve) => process.stderr.end(() => resolve()));
   send({ done: true, result, observed });
 }
 
 setInterval(() => send({ heartbeat: true }), 5000).unref();
-const lines = createInterface({ input: process.stdin });
-let started = false;
-lines.on("line", (line) => {
-  if (!started) {
-    started = true;
-    void start(JSON.parse(line)).catch((error) =>
-      send({
-        done: true,
-        error: {
-          message: String(error?.message ?? error),
-          code: error?.code,
-        },
-      }),
-    );
-    return;
-  }
-  const reply: Reply = JSON.parse(line);
+process.once("message", (input: WorkerInput) => {
+  process.on("message", receiveReply);
+  void start(input).catch((error) =>
+    send({
+      done: true,
+      error: {
+        message: String(error?.message ?? error),
+        code: error?.code,
+      },
+    }),
+  );
+});
+process.on("disconnect", () => process.exit());
+
+function receiveReply(reply: Reply) {
   const request = pending.get(reply.id);
   if (!request) return;
   pending.delete(reply.id);
@@ -155,5 +150,4 @@ lines.on("line", (line) => {
   } catch (error) {
     request.reject(error);
   }
-});
-lines.on("close", () => process.exit());
+}
