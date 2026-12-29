@@ -55,6 +55,7 @@ export interface SendEnvironmentMessageResponse {
 
 export interface CreateAgentSandboxResponse {
   resumed?: boolean;
+  restored?: boolean;
   sandboxId: string;
   deviceId: string;
   connectionName: string;
@@ -173,13 +174,21 @@ export function isSandboxExpiredResponse(error: unknown): boolean {
 
 const SANDBOX_CREATE_RETRY_STATUSES = new Set([502, 503, 504, 520, 522, 523]);
 
+export interface SandboxWorkerRestore {
+  source: "codex" | "claude_code";
+  sessionId: string;
+}
+
+interface CreateAgentSandboxOptions extends AgentSandboxOptions {
+  conversationId?: string;
+  resumeOnly?: boolean;
+  restoreWorker?: SandboxWorkerRestore;
+  retryDelay?: (ms: number) => Promise<void>;
+}
+
 export async function createAgentSandbox(
   agentId: string,
-  options: AgentSandboxOptions & {
-    conversationId?: string;
-    resumeOnly?: boolean;
-    retryDelay?: (ms: number) => Promise<void>;
-  } = {},
+  options: CreateAgentSandboxOptions = {},
   request: typeof apiRequest = apiRequest,
 ): Promise<CreateAgentSandboxResponse> {
   const conversationId =
@@ -188,6 +197,10 @@ export async function createAgentSandbox(
   const body = {
     ...(conversationId && { conversationId }),
     ...(options.resumeOnly && { resumeOnly: true }),
+    ...(options.resumeOnly &&
+      options.restoreWorker && {
+        restoreWorker: options.restoreWorker,
+      }),
     ...(options.waitForClones &&
       !options.resumeOnly && {
         wait_for_clones: true,
@@ -208,7 +221,11 @@ export async function createAgentSandbox(
         path,
         body,
       );
-      if (options.resumeOnly && sandbox.resumed === false)
+      if (
+        options.resumeOnly &&
+        sandbox.resumed === false &&
+        sandbox.restored !== true
+      )
         throw new WorkerSandboxExpiredError();
       return sandbox;
     } catch (error) {
@@ -426,12 +443,9 @@ function parseRetryAfterMs(value: string | null | undefined): number {
 
 export async function resolveAgentSandboxConnectionId(
   agentId: string,
-  options: AgentSandboxOptions & {
-    conversationId?: string;
-    resumeOnly?: boolean;
+  options: CreateAgentSandboxOptions & {
     timeoutMs?: number;
     pollIntervalMs?: number;
-    retryDelay?: (ms: number) => Promise<void>;
   } = {},
 ): Promise<{ connectionId: string; environment: ResolvedSandboxEnvironment }> {
   const timeoutMs = options.timeoutMs ?? 3 * 60_000;
