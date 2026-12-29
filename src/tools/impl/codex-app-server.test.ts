@@ -493,25 +493,30 @@ describe("Codex app-server lifecycle", () => {
 
   test("retires the app-server when a control request gets no reply", async () => {
     const fake = new FakeCodexTransport();
+    const closed = Promise.withResolvers<Error>();
     const client = new CodexAppServerClient(
-      fake.transport(),
+      { ...fake.transport(), stdin: new PassThrough() },
       () => {},
-      () => {},
+      closed.resolve,
     );
-    fake.onSteer = () => true;
+    fake.stderr.write("startup warning");
     jest.useFakeTimers();
     try {
-      const result = client
+      const steer = client
         .request("turn/steer", {})
         .catch((error: unknown) => error);
+      const result = client
+        .request("turn/interrupt", {})
+        .catch((error: unknown) => error);
       jest.advanceTimersByTime(30_000);
-      expect(await result).toEqual(
-        new Error("Codex app-server request turn/steer timed out"),
+      const reason = await closed.promise;
+      expect(reason).toEqual(
+        new Error("Codex app-server request turn/interrupt timed out"),
       );
       expect(fake.killed).toBe(true);
-      await expect(client.request("turn/start", {})).rejects.toThrow(
-        "app-server closed",
-      );
+      expect(await result).toBe(reason);
+      expect(await steer).toBe(reason);
+      await expect(client.request("turn/start", {})).rejects.toBe(reason);
     } finally {
       jest.useRealTimers();
     }
@@ -570,6 +575,8 @@ describe("Codex app-server lifecycle", () => {
         await Promise.resolve();
         jest.advanceTimersByTime(10_000);
         expect(await second).toMatchObject({ mode: "steered", queued: true });
+        jest.advanceTimersByTime(50_000);
+        expect(fake.killed).toBe(false);
         expect(
           fake.requests.filter(({ method }) => method === "turn/steer"),
         ).toHaveLength(1);

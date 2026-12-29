@@ -111,17 +111,21 @@ export class CodexAppServerClient {
   ): Promise<Record<string, unknown>> {
     if (this.closeError) return Promise.reject(this.closeError);
     const id = this.nextRequestId++;
-    let timeout: ReturnType<typeof setTimeout>;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     return new Promise<Record<string, unknown>>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
-      timeout = setTimeout(
-        () => {
-          this.pending.delete(id);
-          reject(new Error(`Codex app-server request ${method} timed out`));
-          if (mode === "required") this.dispose();
-        },
-        mode === "optional" ? 10_000 : APP_SERVER_RPC_TIMEOUT_MS,
-      );
+      if (method !== "turn/steer") {
+        timeout = setTimeout(
+          () => {
+            const error = new Error(
+              `Codex app-server request ${method} timed out`,
+            );
+            if (mode === "required") this.close(undefined, error);
+            else reject(error);
+          },
+          mode === "optional" ? 10_000 : APP_SERVER_RPC_TIMEOUT_MS,
+        );
+      }
       this.transport.stdin.write(
         `${JSON.stringify({ id, method, params })}\n`,
         (error) => {
@@ -166,7 +170,7 @@ export class CodexAppServerClient {
     );
   }
 
-  private close(exit?: CodexExit): void {
+  private close(exit?: CodexExit, reason?: Error): void {
     if (this.closeError) return;
     clearTimeout(this.stdoutCloseTimer);
     this.stdoutCloseTimer = undefined;
@@ -176,9 +180,11 @@ export class CodexAppServerClient {
       : exit?.code != null
         ? ` (exit code ${exit.code}${exit.code === 143 ? "; possibly out of memory" : ""})`
         : "";
-    const error = new Error(
-      `Codex app-server closed${exitDetail}${detail ? `: ${detail}` : ""}`,
-    );
+    const error =
+      reason ??
+      new Error(
+        `Codex app-server closed${exitDetail}${detail ? `: ${detail}` : ""}`,
+      );
     this.closeError = error;
     this.transport.kill?.();
     for (const pending of this.pending.values()) pending.reject(error);
