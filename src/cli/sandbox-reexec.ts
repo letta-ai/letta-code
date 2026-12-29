@@ -39,6 +39,7 @@ import {
   getLettaHomeRoot,
   resolveSandboxScratchDir,
 } from "@/permissions/memory-perimeter";
+import { applySandboxPolicy } from "@/permissions/sandbox-policy";
 import {
   buildSandboxChildEnv,
   buildSandboxProfileSpec,
@@ -364,6 +365,7 @@ export async function planHeadlessSandboxReexec(
     platform,
     cwd,
   });
+  await applySandboxPolicy(spec, env, availability.backend, cwd);
   const wrapped = wrapLauncher(
     [baseLauncher.command, ...baseLauncher.args],
     spec,

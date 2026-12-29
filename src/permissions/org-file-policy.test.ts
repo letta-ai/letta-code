@@ -13,10 +13,17 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildClientSkillsPayload } from "@/agent/client-skills";
+import { wrapSubagentLauncher } from "@/agent/subagents/sandbox";
 import { spawnManagedWorkloadProcess } from "@/agent/subagents/subagent-process";
+import { planHeadlessSandboxReexec } from "@/cli/sandbox-reexec";
 import { executeCommandHook } from "@/hooks/executor";
 import { runWithRuntimeContext } from "@/runtime-context";
-import { requireOsSandboxBackend } from "@/test-utils/sandbox-fixture";
+import type { SandboxAvailability } from "@/sandbox/availability";
+import {
+  getSeatbeltDefineValues,
+  getSeatbeltProfile,
+  requireOsSandboxBackend,
+} from "@/test-utils/sandbox-fixture";
 import { executeExternalToolRequest } from "@/tools/external-tool-execution";
 import {
   read_artifact_file,
@@ -41,6 +48,7 @@ import { releaseToolExecutionContext } from "@/tools/tool-context-retention";
 import { TOOL_DEFINITIONS } from "@/tools/tool-definitions";
 import { checkPermission } from "./checker";
 import { evaluateCommandPolicyHook } from "./command-policy-hook";
+import { createMemoryConfinementLauncherWithAvailability } from "./memory-confinement-launcher";
 import { updateCommandPolicy } from "./org-command-policy";
 import {
   FILE_POLICY_DENIAL,
@@ -503,11 +511,7 @@ test.skipIf(process.platform === "win32")(
     expect(linux.slice(-3)).toEqual(launcher);
     const mac = await wrapped("seatbelt");
     const profile = mac[2] ?? "";
-    const denies = [
-      ...profile.matchAll(
-        /deny file-read\* file-write\* file-link file-clone \(regex #"([^"]+)"/g,
-      ),
-    ].map(([, source]) => new RegExp(source ?? ""));
+    const denies = seatbeltFileDenials(profile);
     for (const path of [
       folder,
       `${folder.toUpperCase()}/credentials`,
@@ -838,5 +842,144 @@ test.skipIf(process.platform !== "linux")(
     );
     expect(result.error).toContain(FILE_POLICY_DENIAL);
     expect(result.stdout).toBe("");
+  },
+);
+
+function seatbeltFileDenials(profile: string) {
+  return [
+    ...profile.matchAll(
+      /deny file-read\* file-write\* file-link file-clone \(regex #"([^"]+)"/g,
+    ),
+  ].map(([, source]) => new RegExp(source ?? ""));
+}
+
+async function outerLaunchers(availability: SandboxAvailability) {
+  const command = "/bin/sh";
+  const args = [
+    "-c",
+    [
+      'cd "$MEMORY_DIR" || exit 1',
+      "cat visible || exit 2",
+      "cat private hidden/credentials sub/secrets/token",
+      "mv sub moved && exit 3",
+      "echo changed > sub/missing && exit 4",
+      'echo changed >> "$LETTA_CONFIG_DIR/policy/file-policy.json" && exit 5',
+      'echo changed >> "$LETTA_CONFIG_DIR/settings.json" && exit 6',
+      'mkdir -p "$LETTA_CONFIG_DIR/hooks" && echo changed > "$LETTA_CONFIG_DIR/hooks/run" && exit 7',
+      "mkdir -p .letta/mods && echo changed > .letta/mods/test.ts && exit 8",
+      "mkdir -p .letta && echo changed > .letta/settings.json && exit 9",
+      'echo ok > sub/sibling && printf " writable"',
+      "exit 0",
+    ].join("; "),
+  ];
+  const env = {
+    HOME: dir,
+    PATH: process.env.PATH,
+    LETTA_CONFIG_DIR: join(dir, "config"),
+    MEMORY_DIR: repo,
+    USER_CWD: repo,
+    LETTA_CODE_BIN: command,
+    LETTA_CODE_BIN_ARGS_JSON: JSON.stringify(args),
+  };
+  const launchers: Record<string, string[]> = {};
+  for (const sandbox of ["read-only", "memory-write", "cross-agent"] as const) {
+    const wrapped = await wrapSubagentLauncher({
+      launcher: { command, args },
+      cwd: repo,
+      sandbox,
+      backendMode: "api",
+      memoryRoots: [repo],
+      inheritedPrimaryRoot: repo,
+      env,
+      availability,
+    });
+    if (!wrapped) throw new Error("Expected a sandboxed subagent");
+    launchers[sandbox] = [wrapped.command, ...wrapped.args];
+  }
+  const plan = await planHeadlessSandboxReexec(
+    ["-p", "hi", "--agent", "agent-self", "--sandbox", "cross-agent"],
+    { env, cwd: repo, detectBackend: async () => availability },
+  );
+  if (plan.kind !== "reexec") throw new Error("Expected sandbox re-exec");
+  launchers.reexec = [plan.command, ...plan.args];
+  launchers.memory = createMemoryConfinementLauncherWithAvailability(
+    {
+      launcher: [command, ...args],
+      env,
+      scratchDir: join(dir, "scratch"),
+    },
+    availability,
+  ).launcher;
+  return { launchers, env };
+}
+
+test.skipIf(process.platform === "win32")(
+  "outer Seatbelt profiles deny blocked paths and globs after memory grants and protect policy artifacts",
+  async () => {
+    const { launchers, env } = await outerLaunchers({
+      backend: "seatbelt",
+      reason: "test",
+    });
+    for (const [name, launcher] of Object.entries(launchers)) {
+      const profile = getSeatbeltProfile(launcher);
+      const denies = seatbeltFileDenials(
+        profile.slice(profile.lastIndexOf("(allow file-read*")),
+      );
+      for (const path of ["private", "hidden/credentials", "key.pem"]) {
+        expect(
+          denies.some((rule) => rule.test(join(repo, path))),
+          name,
+        ).toBe(true);
+      }
+      const writes = [
+        ...profile.matchAll(/deny file-write\* \(regex #"([^"]+)"/g),
+      ].map(([, source]) => new RegExp(source ?? ""));
+      for (const path of [
+        "settings.local.json",
+        "hooks/run",
+        "mods/test.ts",
+        "extensions/test.ts",
+      ]) {
+        expect(
+          writes.some((rule) => rule.test(join(repo, ".letta", path))),
+          name,
+        ).toBe(true);
+      }
+      expect(getSeatbeltDefineValues(launcher, "READONLY_"), name).toContain(
+        join(dir, "config", "policy"),
+      );
+      expect(getSeatbeltDefineValues(launcher, "NO_UNLINK_"), name).toContain(
+        env.LETTA_CONFIG_DIR,
+      );
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "outer OS sandboxes mask canaries inside allowed memory and block ancestor renames and late creation",
+  async () => {
+    const availability = await requireOsSandboxBackend();
+    if (!availability) return;
+    await updateFilePolicy(
+      entries(
+        join(repo, "private"),
+        join(repo, "hidden"),
+        join(repo, "sub/missing"),
+      ),
+    );
+    process.env.LETTA_CONFIG_DIR = join(dir, "parent-config");
+    await updateFilePolicy(entries(join(repo, "sub/secrets/token")));
+    const { launchers, env } = await outerLaunchers(availability);
+    for (const [name, launcher] of Object.entries(launchers)) {
+      const result = spawnSync(launcher[0] ?? "", launcher.slice(1), {
+        env,
+        cwd: repo,
+        encoding: "utf8",
+      });
+      expect(result.status, name + result.stderr).toBe(0);
+      expect(result.stdout, name + result.stderr).toBe(
+        name === "read-only" ? "match allowed" : "match allowed writable",
+      );
+    }
   },
 );
