@@ -1,5 +1,11 @@
-import { rmSync } from "node:fs";
-import { resolve } from "node:path";
+import {
+  accessSync,
+  lstatSync,
+  mkdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, resolve } from "node:path";
 
 import {
   expandMemoryPath,
@@ -11,6 +17,7 @@ import {
   buildSandboxProfileSpec,
 } from "@/permissions/sandbox-profiles";
 import type { SandboxAvailability } from "@/sandbox/availability";
+import { blockedPathChecks } from "@/sandbox/bwrap";
 import {
   canonicalizeRoot,
   type SandboxBackend,
@@ -20,6 +27,12 @@ import {
 import { wrapLauncher } from "@/sandbox/wrap";
 import { LOCAL_BACKEND_DIR_ENV } from "@/utils/local-backend-paths";
 import { TRANSCRIPT_ROOT_ENV } from "@/utils/transcript-paths";
+import {
+  checkBlockerCreationError,
+  checkConfigCreationError,
+  mergeSandboxPolicy,
+  validateFileBlocker,
+} from "./sandbox-policy";
 
 export type SandboxLauncherProfile =
   | "memory-write"
@@ -96,6 +109,61 @@ function isLocalBackendEnv(
   if (explicitLocalBackendDir) return true;
   const flag = env.LETTA_LOCAL_BACKEND_EXPERIMENTAL?.trim().toLowerCase();
   return flag === "1" || flag === "true";
+}
+
+function canMountBlockedPathSync(path: string): boolean {
+  const checks = blockedPathChecks(path);
+  let step = checks.next();
+  while (!step.done) {
+    const { path, mode } = step.value;
+    try {
+      if (mode !== undefined) accessSync(path, mode);
+      step = checks.next(
+        mode === undefined && lstatSync(path).isSymbolicLink(),
+      );
+    } catch (error) {
+      step = checks.throw(error);
+    }
+  }
+  return step.value;
+}
+
+function applySandboxPolicySync(
+  spec: SandboxSpec,
+  env: NodeJS.ProcessEnv,
+  backend: SandboxBackend | null,
+) {
+  const plan = mergeSandboxPolicy(spec, env, backend);
+  if (!plan) return;
+  for (const root of plan.policyDirs) {
+    try {
+      mkdirSync(root, { recursive: true, mode: 0o700 });
+    } catch {}
+  }
+  for (const dir of plan.dirs) {
+    try {
+      mkdirSync(dir, { mode: 0o700 });
+    } catch (error) {
+      checkConfigCreationError(error);
+    }
+  }
+  for (const file of plan.files) {
+    try {
+      writeFileSync(file, "{}\n", { flag: "wx", mode: 0o600 });
+    } catch (error) {
+      checkConfigCreationError(error);
+    }
+  }
+  const { fileBlocker, blockedPaths } = spec;
+  if (!fileBlocker || !blockedPaths) return;
+  spec.blockedPaths = blockedPaths.filter(canMountBlockedPathSync);
+  try {
+    mkdirSync(dirname(fileBlocker), { recursive: true, mode: 0o700 });
+    writeFileSync(fileBlocker, "", { flag: "wx", mode: 0 });
+  } catch (error) {
+    checkBlockerCreationError(error);
+    validateFileBlocker(lstatSync(fileBlocker));
+  }
 }
 
 function createLauncherInternal(
@@ -211,6 +279,7 @@ function createLauncherInternal(
 
   let wrapped: string[] | null;
   try {
+    applySandboxPolicySync(spec, specEnv, availability.backend);
     wrapped = wrapLauncher(input.launcher, spec, availability, {
       context: options.context,
     });
