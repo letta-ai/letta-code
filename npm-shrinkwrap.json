@@ -1,6 +1,6 @@
 {
   "name": "@letta-ai/letta-code",
-  "version": "0.34.128",
+  "version": "0.34.129",
   "lockfileVersion": 3,
   "packages": {
     "node_modules/@alcalzone/ansi-tokenize": {
@@ -2903,9 +2903,9 @@
       }
     },
     "node_modules/gaxios/node_modules/https-proxy-agent": {
-      "version": "7.0.6",
-      "resolved": "https://registry.npmjs.org/https-proxy-agent/-/https-proxy-agent-7.0.6.tgz",
-      "integrity": "sha512-vK9P5/iUfdl95AI+JVyUuIcVtd4ofvtrOr3HNtM2yxC9bnMbEdp3x01OhQNnjb8IJYi38VlTE3mBXwcfvywuSw==",
+      "version": "7.0.7",
+      "resolved": "https://registry.npmjs.org/https-proxy-agent/-/https-proxy-agent-7.0.7.tgz",
+      "integrity": "sha512-4dSsCwudKOIIbrSiIobseg/r+lweE7/fM6i7pfyi3XfWfESIDDy2J2hPD8WkrYpQdMSUVXoneLItp6yU0+9pLQ==",
       "license": "MIT",
       "dependencies": {
         "agent-base": "^7.1.2",
@@ -5114,7 +5114,7 @@
     },
     "": {
       "name": "@letta-ai/letta-code",
-      "version": "0.34.128",
+      "version": "0.34.129",
       "dependencies": {
         "@cursor/sdk": "1.1.0",
         "@earendil-works/pi-ai": "^1.12.0",
