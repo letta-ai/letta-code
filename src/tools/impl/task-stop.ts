@@ -3,6 +3,7 @@ import { getBackend } from "@/backend";
 import { ApiRequestError } from "@/backend/api/request";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { getErrorMessage } from "@/utils/error";
+import { stopAntigravitySession } from "./antigravity-session";
 import { stopClaudeSession } from "./claude-stream-session";
 import { stopCodexSession } from "./codex-app-server";
 import { parseExternalCodingAgentId } from "./external-coding-agent.js";
@@ -185,6 +186,8 @@ export async function task_stop(
       if (remote && !remote.killed) return remote;
       try {
         if (external && !external.computer) {
+          if (external.type === "antigravity")
+            await stopAntigravitySession(external.sessionId);
           if (external.type === "claude-code")
             await stopClaudeSession(external.sessionId);
           if (external.type === "codex")
