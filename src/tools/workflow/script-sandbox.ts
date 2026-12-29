@@ -1,5 +1,4 @@
-import { spawn } from "node:child_process";
-import type { Readable, Writable } from "node:stream";
+import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { filePolicyRules } from "@/permissions/org-file-policy";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
@@ -111,10 +110,9 @@ export async function runScriptWorker(
       ...electronRunAsNodeEnv(process.execPath),
     },
     detached: true,
-    stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
-  });
-  const requests = child.stdio[3] as Readable;
-  const replies = child.stdio[4] as Writable;
+    stdio: ["pipe", "pipe", "pipe", "ipc"],
+  }) as ChildProcessWithoutNullStreams;
+  const requests = child.stdout;
   const dispatch = createDispatcher(bindings);
   const completion = Promise.withResolvers<unknown>();
   let stopped = false;
@@ -131,16 +129,13 @@ export async function runScriptWorker(
   child.once("error", fail);
   child.stdin.on("error", fail);
   requests.on("error", fail);
-  replies.on("error", fail);
   let stderr = "";
-  for (const stream of [child.stdout, child.stderr]) {
-    stream.on("error", fail);
-    stream.setEncoding("utf8");
-    stream.on("data", (text: string) => {
-      if (stream === child.stderr) stderr = (stderr + text).slice(-2048);
-      if (!stopped) bindings.log(text.trimEnd());
-    });
-  }
+  child.stderr.on("error", fail);
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (text: string) => {
+    stderr = (stderr + text).slice(-2048);
+    if (!stopped) bindings.log(text.trimEnd());
+  });
   child.once("close", (code, signal) =>
     fail(new Error(`Script worker exited (${signal ?? code}): ${stderr}`)),
   );
@@ -175,14 +170,16 @@ export async function runScriptWorker(
       (id !== undefined && !Number.isSafeInteger(id))
     )
       throw new Error("Invalid script worker request.");
-    const output = id === undefined ? replies : child.stdin;
-    let data: string;
+    function reply(payload: Record<string, unknown>) {
+      if (stopped) return;
+      if (id === undefined) child.stdin.write(`${JSON.stringify(payload)}\n`);
+      else child.send({ id, ...payload });
+    }
     try {
       const value = await dispatch(method, args, id === undefined);
-      data = JSON.stringify({ id, value });
+      reply({ value });
     } catch (error) {
-      data = JSON.stringify({
-        id,
+      reply({
         error: {
           message: error instanceof Error ? error.message : String(error),
           ...(isRecord(error)
@@ -195,7 +192,6 @@ export async function runScriptWorker(
         },
       });
     }
-    if (!stopped) output.write(`${data}\n`);
   }
 
   let buffer = "";
@@ -220,9 +216,7 @@ export async function runScriptWorker(
     }
   });
   try {
-    child.stdin.write(
-      `${JSON.stringify({ ...input, methods: Object.keys(bindings) })}\n`,
-    );
+    child.send({ ...input, methods: Object.keys(bindings) });
     return await completion.promise;
   } finally {
     stopped = true;

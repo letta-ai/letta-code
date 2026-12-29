@@ -108,6 +108,32 @@ test("a worker cannot dispatch an out-of-scope tool and returns decision errors"
   ]);
 });
 
+test("a worker keeps synchronous state separate from pending tool replies", async () => {
+  if (!(await requireOsSandboxBackend())) return;
+  const text = "data\n".repeat(64 * 1024);
+  let stored: string | undefined;
+  const result = await executeToolScript({
+    script: `
+      const pending = listTools()
+      store("item", args.text)
+      const value = load("item")
+      const [tool] = await pending
+      return [value === args.text, tool.description === args.text + "tool"]
+    `,
+    args: { text },
+    globals: {
+      store(_key: string, value: string) {
+        stored = value;
+      },
+      load: () => stored,
+    },
+    listTools: async () => [
+      { name: "Read", description: `${text}tool`, inputSchema: {} },
+    ],
+  });
+  expect(result).toEqual([true, true]);
+});
+
 test.skipIf(process.platform !== "linux")(
   "Bubblewrap refuses file patterns it cannot mask",
   async () => {
