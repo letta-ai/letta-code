@@ -39,6 +39,20 @@ Instructions`);
     expect(frontmatter.description).toBe("Drive native GUI applications.");
   });
 
+  test("parses list items at the same indentation as their key", () => {
+    const { frontmatter } = parseFrontmatter(`---
+name: web-scraping
+allowed-tools:
+- Read
+- Grep
+description: Scrape websites.
+---
+Instructions`);
+
+    expect(frontmatter["allowed-tools"]).toEqual(["Read", "Grep"]);
+    expect(frontmatter.description).toBe("Scrape websites.");
+  });
+
   test("parses literal block scalar fields", () => {
     const { frontmatter } = parseFrontmatter(`---
 name: web-scraping

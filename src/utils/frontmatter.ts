@@ -101,6 +101,11 @@ export function parseFrontmatter(content: string): {
       continue;
     }
 
+    if (currentKey && (line === "-" || line.startsWith("- "))) {
+      currentArray.push(line.slice(1).trim());
+      continue;
+    }
+
     savePendingKey();
 
     const colonIndex = line.indexOf(":");
