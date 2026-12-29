@@ -53,3 +53,71 @@ test.each(["hybrid", "vector"])(
     );
   },
 );
+
+test.each(["call", "schema"])(
+  "MCP %s ranks close tool names and pairs them with required inputs on a miss",
+  async (action) => {
+    const errors: string[] = [];
+    const tools = [
+      { name: "get_account", required: ["accountId"] },
+      { name: "get_orders", required: ["customerId"] },
+      { name: "getOrder", required: ["storeId", "orderId"] },
+    ];
+
+    const status = await runMcpSubcommand(
+      [action, "mcp__shop__get-ordr", "--agent", "agent-example"],
+      {
+        initializeSettings: async () => {},
+        isServerMcpAvailable: () => true,
+        getLocalServers: () => [],
+        getClient: async () => ({
+          get: async (path) =>
+            path.endsWith("/tools")
+              ? tools.map(({ name, required }) => ({
+                  id: name,
+                  name,
+                  json_schema: {
+                    parameters: { required, properties: { optional: {} } },
+                  },
+                }))
+              : [{ id: "shop-id", server_name: "shop" }],
+          post: async () => {
+            throw new Error("Unexpected tool call");
+          },
+        }),
+        stderr: (message) => errors.push(message),
+      },
+    );
+
+    expect(status).toBe(1);
+    const { code, hint } = JSON.parse(errors.join("")).error;
+    expect(code).toBe("tool_not_found");
+    expect(hint).toMatch(
+      /mcp__shop__getOrder.*storeId.*orderId.*mcp__shop__get_orders.*customerId/s,
+    );
+    expect(hint).not.toMatch(/get_account|accountId|optional/);
+  },
+);
+
+test("an unknown MCP server still offers discovery without opening other servers", async () => {
+  const errors: string[] = [];
+  const status = await runMcpSubcommand(
+    ["call", "mcp__missing__lookup", "--agent", "agent-example"],
+    {
+      initializeSettings: async () => {},
+      isServerMcpAvailable: () => false,
+      getLocalServers: () => [
+        { name: "other", transport: "stdio", command: "other" },
+      ],
+      connectLocalServer: async () => {
+        throw new Error("Unexpected connection");
+      },
+      stderr: (message) => errors.push(message),
+    },
+  );
+  expect(status).toBe(1);
+  const { code, hint } = JSON.parse(errors.join("")).error;
+  expect(code).toBe("tool_not_found");
+  expect(hint).toContain("letta mcp search");
+  expect(hint).toContain("letta mcp schema");
+});

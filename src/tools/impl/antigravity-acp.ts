@@ -125,8 +125,13 @@ class AntigravityAcp {
         this.fail(error instanceof Error ? error : new Error(String(error)));
       }
     });
-    void this.running.completion.then(() => {
-      this.fail(new Error(this.diagnostic.trim() || "Antigravity ACP exited"));
+    void this.running.completion.then(({ exitCode, exitSignal }) => {
+      const detail = this.diagnostic.trim();
+      this.fail(
+        new Error(
+          `Antigravity ACP exited (code ${exitCode}, signal ${exitSignal})${detail ? `: ${detail}` : ""}`,
+        ),
+      );
     });
   }
 
@@ -181,16 +186,25 @@ class AntigravityAcp {
     else entry?.resolve(isRecord(result) ? result : {});
   }
 
-  async request(method: string, params: RecordValue, timeout = 30_000) {
+  async request(
+    method: string,
+    params: RecordValue,
+    timeout = 30_000,
+    signal?: AbortSignal,
+  ) {
+    signal?.throwIfAborted();
     if (this.error) throw this.error;
     const id = ++this.nextId;
     const result = new Promise<RecordValue>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
       this.write({ id, method, params });
     });
+    const abort = () => this.pending.get(id)?.reject(signal?.reason);
+    signal?.addEventListener("abort", abort, { once: true });
     try {
       return await (timeout ? withAcpTimeout(result, method, timeout) : result);
     } finally {
+      signal?.removeEventListener("abort", abort);
       this.pending.delete(id);
     }
   }
@@ -217,14 +231,17 @@ export async function openAntigravitySession(
   cwd: string,
   apiKey: boolean,
   sessionId?: string,
+  signal?: AbortSignal,
 ) {
-  const init = await client.request("initialize", {
+  const request = (method: string, params: RecordValue) =>
+    client.request(method, params, undefined, signal);
+  const init = await request("initialize", {
     protocolVersion: 1,
     clientInfo: { name: "letta-code", version: "1.0.0" },
     clientCapabilities: {},
   });
   try {
-    await client.request("authenticate", {
+    await request("authenticate", {
       methodId: apiKey ? "gemini-api-key" : "oauth-personal",
     });
   } catch (error) {
@@ -239,13 +256,13 @@ export async function openAntigravitySession(
     ? init.agentCapabilities.sessionCapabilities
     : undefined;
   const setup = sessionId
-    ? await client.request(
+    ? await request(
         isRecord(capabilities) && isRecord(capabilities.resume)
           ? "session/resume"
           : "session/load",
         { ...params, sessionId },
       )
-    : await client.request("session/new", params);
+    : await request("session/new", params);
   const version =
     isRecord(init.agentInfo) && typeof init.agentInfo.version === "string"
       ? /^(\d+)\.(\d+)\./.exec(init.agentInfo.version)
@@ -262,13 +279,18 @@ export async function openAntigravitySession(
 }
 
 export function antigravityConfig(setup: RecordValue, category: string) {
-  return Array.isArray(setup.configOptions)
-    ? setup.configOptions
-        .filter(isRecord)
-        .find(
-          (option) => option.category === category && option.type === "select",
-        )
-    : undefined;
+  if (!Array.isArray(setup.configOptions)) return undefined;
+  const selects = setup.configOptions.filter(
+    (option): option is RecordValue & { id: string } =>
+      isRecord(option) &&
+      option.type === "select" &&
+      typeof option.id === "string" &&
+      !!option.id,
+  );
+  return (
+    selects.find((option) => option.category === category) ??
+    selects.find((option) => option.id === category && !option.category)
+  );
 }
 
 export function flattenAntigravityOptions(options: unknown) {
@@ -283,6 +305,36 @@ export function flattenAntigravityOptions(options: unknown) {
     : [];
 }
 
+export function antigravityModelOptions(setup: RecordValue) {
+  const config = antigravityConfig(setup, "model");
+  const models = isRecord(setup.models) ? setup.models : undefined;
+  const legacy = Array.isArray(models?.availableModels)
+    ? models.availableModels.filter(isRecord).map((entry) => ({
+        ...entry,
+        value: entry.modelId,
+      }))
+    : [];
+  function selectable(entries: RecordValue[]) {
+    return entries.flatMap(({ value, name, description }) =>
+      typeof value === "string" && value
+        ? [
+            {
+              id: value,
+              displayName: typeof name === "string" && name ? name : value,
+              description,
+            },
+          ]
+        : [],
+    );
+  }
+  return {
+    config,
+    current: config?.currentValue ?? models?.currentModelId,
+    offered: selectable(flattenAntigravityOptions(config?.options)),
+    legacy: selectable(legacy),
+  };
+}
+
 export async function listAntigravityModels(
   cwd: string,
   env: NodeJS.ProcessEnv,
@@ -295,18 +347,15 @@ export async function listAntigravityModels(
         !!env.GEMINI_API_KEY,
       );
       try {
-        const model = antigravityConfig(setup, "model");
-        return flattenAntigravityOptions(model?.options)
-          .filter(
-            (option) =>
-              typeof option.value === "string" &&
-              typeof option.name === "string",
-          )
-          .map((option) => ({
-            id: option.value,
-            displayName: option.name,
-            description: option.description,
-          }));
+        const { current, offered, legacy } = antigravityModelOptions(setup);
+        const thinking = antigravityConfig(setup, "thought_level");
+        const levels = flattenAntigravityOptions(thinking?.options).map(
+          (option) => option.value,
+        );
+        return (offered.length ? offered : legacy).map((model) => ({
+          ...model,
+          ...(model.id === current && { supportedEffortLevels: levels }),
+        }));
       } finally {
         if (canClose && typeof setup.sessionId === "string")
           await client

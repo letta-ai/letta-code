@@ -1,6 +1,8 @@
 import { createRequire } from "node:module";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { filePolicyRules, isPathBlocked } from "@/permissions/org-file-policy";
+import { searchPolicyFlags } from "@/tools/impl/search-file-policy";
 import type { GrepInFilesMatch } from "@/types/protocol_v2";
 import { runBoundedChild } from "@/utils/bounded-child";
 import { WIRE_LIMITS } from "./outbound-scheduler";
@@ -91,6 +93,7 @@ export async function runGrepInFiles(
     contextLines,
   } = args;
 
+  const policyFlags = searchPolicyFlags(searchRoot, process.cwd());
   if (!query) {
     return {
       matches: [],
@@ -110,7 +113,7 @@ export async function runGrepInFiles(
   if (glob?.trim()) {
     rgArgs.push("--glob", glob.trim());
   }
-  rgArgs.push("-e", query, "--", searchRoot);
+  rgArgs.push(...policyFlags, "-e", query, "--", searchRoot);
 
   const stdout = await runRipgrep(rgArgs);
 
@@ -195,7 +198,9 @@ function parseRipgrepJson(
     return true;
   }
 
+  const rules = filePolicyRules();
   let currentFile: string | null = null;
+  let blocked = false;
   const ringBefore: LineBuf[] = [];
   const pendingAfters: Array<{
     match: GrepInFilesMatch;
@@ -215,15 +220,21 @@ function parseRipgrepJson(
       continue;
     }
 
-    if (evt.type === "match") {
-      const m = evt as RipgrepMatchEvent;
-      const filePath = m.data.path.text;
+    if (evt.type === "match" || evt.type === "context") {
+      const filePath = (evt as RipgrepMatchEvent | RipgrepContextEvent).data
+        .path.text;
       if (currentFile !== filePath) {
         flushPending();
         ringBefore.length = 0;
         currentFile = filePath;
+        blocked = !filePath || isPathBlocked(filePath, rules);
       }
-      const relPath = toRelative(filePath, searchRoot);
+      if (blocked) continue;
+    }
+
+    if (evt.type === "match") {
+      const m = evt as RipgrepMatchEvent;
+      const relPath = toRelative(m.data.path.text, searchRoot);
       filesHit.add(relPath);
       totalMatches += 1;
 
@@ -265,12 +276,6 @@ function parseRipgrepJson(
 
     if (evt.type === "context") {
       const c = evt as RipgrepContextEvent;
-      const filePath = c.data.path.text;
-      if (currentFile !== filePath) {
-        flushPending();
-        ringBefore.length = 0;
-        currentFile = filePath;
-      }
       const text = stripTrailingNewline(c.data.lines.text);
 
       if (pendingAfters.length > 0) {

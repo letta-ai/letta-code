@@ -6,7 +6,10 @@ import {
   runWithRuntimeContext,
 } from "@/runtime-context";
 import { validateAgentFiles } from "@/tools/impl/agent-files";
-import { hasActiveAntigravityTurn } from "@/tools/impl/antigravity-session";
+import {
+  hasActiveAntigravityTurn,
+  stopAntigravitySession,
+} from "@/tools/impl/antigravity-session";
 import { REMOTE_SUBAGENT_MESSAGE_DEDUPE_PENDING_TTL_MS } from "@/tools/impl/claude-steer-timeouts";
 import {
   hasActiveClaudeTurn,
@@ -310,29 +313,40 @@ export async function handleSubagentMessageCommand(
         command.agent_id,
       ]);
       const pending = resumeStarts.get(resumeKey);
-      if (pending || !active) {
+      const reserveStart = () => {
+        const started = Promise.withResolvers<void>();
+        resumeStarts.set(resumeKey, started.promise);
+        void started.promise.then(() => {
+          if (resumeStarts.get(resumeKey) === started.promise)
+            resumeStarts.delete(resumeKey);
+        });
+        return started;
+      };
+      if (!pending && !active) {
         const controller = new AbortController();
         let interruptTurn: (() => Promise<void>) | undefined;
         const interrupt = async () => {
           controller.abort(new Error("Stopped by parent"));
           await interruptTurn?.();
         };
-        const started = Promise.withResolvers<void>();
+        const started = reserveStart();
         const completion = Promise.resolve().then(async () => {
           try {
-            await pending;
             const receipt = await send(controller.signal);
-            if (receipt.mode === "steered") {
+            if (receipt.mode === "steered" && !receipt.completion) {
               controller.signal.throwIfAborted();
               return { agentId: command.agent_id, report: "", success: true };
             }
-            if (!receipt.completion || !receipt.interrupt)
+            if (
+              !receipt.completion ||
+              (!receipt.interrupt && receipt.mode !== "steered")
+            )
               throw new Error(
                 "External coding agent returned an incomplete receipt",
               );
             interruptTurn = receipt.interrupt;
             if (controller.signal.aborted)
-              await interruptTurn().catch(() => undefined);
+              await interruptTurn?.().catch(() => undefined);
             started.resolve();
             return await receipt.completion;
           } catch (error) {
@@ -354,11 +368,6 @@ export async function handleSubagentMessageCommand(
           throw error;
         }
         resumeStarted = started.promise;
-        resumeStarts.set(resumeKey, resumeStarted);
-        void resumeStarted.then(() => {
-          if (resumeStarts.get(resumeKey) === started.promise)
-            resumeStarts.delete(resumeKey);
-        });
         return {
           ...base,
           success: true,
@@ -367,35 +376,43 @@ export async function handleSubagentMessageCommand(
         };
       }
 
-      const receipt = await send();
-      if (receipt.mode === "steered" || receipt.mode === "continued")
+      const waiting = pending && reserveStart();
+      try {
+        if (pending) await pending;
+        const receipt = await send();
+        if (receipt.mode === "steered" || receipt.mode === "continued")
+          return {
+            ...base,
+            success: true,
+            delivery:
+              "queued" in receipt && receipt.queued ? "queued" : "steered",
+          };
+        if (!receipt.completion || !receipt.interrupt)
+          throw new Error(
+            "External coding agent returned an incomplete receipt",
+          );
+        const completion = receipt.completion;
+        try {
+          track(completion, receipt.interrupt);
+        } catch (error) {
+          await receipt.interrupt().catch(() => undefined);
+          void finishExternalTurnCapture(
+            completion,
+            captureReservation,
+            source,
+            sessionId,
+          );
+          throw error;
+        }
         return {
           ...base,
           success: true,
-          delivery:
-            "queued" in receipt && receipt.queued ? "queued" : "steered",
+          delivery: "resumed",
+          ...(workerOwnsStatus && { worker_persists_status: true as const }),
         };
-      if (!receipt.completion || !receipt.interrupt)
-        throw new Error("External coding agent returned an incomplete receipt");
-      const completion = receipt.completion;
-      try {
-        track(completion, receipt.interrupt);
-      } catch (error) {
-        await receipt.interrupt().catch(() => undefined);
-        void finishExternalTurnCapture(
-          completion,
-          captureReservation,
-          source,
-          sessionId,
-        );
-        throw error;
+      } finally {
+        waiting?.resolve();
       }
-      return {
-        ...base,
-        success: true,
-        delivery: "resumed",
-        ...(workerOwnsStatus && { worker_persists_status: true as const }),
-      };
     } catch (error) {
       return {
         ...base,
@@ -453,13 +470,18 @@ export async function handleSubagentStopCommand(
     return { ...base, success: true, stopped: true };
   const owned = findOwnedTask(parent, command.agent_id);
   let nativeStopped = false;
-  if (!owned && ownsNativeSession(parent, command.agent_id)) {
+  if (
+    (!owned || owned[1].status !== "running") &&
+    ownsNativeSession(parent, command.agent_id)
+  ) {
     const target = parseExternalCodingAgentId(command.agent_id);
     try {
       if (target && !target.computer) {
-        if (target.type === "claude-code")
+        if (target.type === "antigravity")
+          nativeStopped = await stopAntigravitySession(target.sessionId);
+        if (!owned && target.type === "claude-code")
           nativeStopped = await stopClaudeSession(target.sessionId);
-        if (target.type === "codex")
+        if (!owned && target.type === "codex")
           nativeStopped = await stopCodexSession(target.sessionId);
       }
     } catch (error) {

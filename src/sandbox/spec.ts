@@ -37,6 +37,7 @@ export interface SandboxSpec {
   blockedPaths?: string[];
   fileBlocker?: string;
   blockedPathGlobs?: string[];
+  readonlyPathGlobs?: string[];
   deniedExecutables?: string[];
   deniedExecutablePaths?: { path: string; target: string; blocker: string }[];
   enforcement: SandboxEnforcement;
@@ -104,18 +105,16 @@ export function pathExpression(
 }
 
 export function normalizeSandboxPath(path: string): string {
-  const trimmed = path.trim();
   const absolute =
-    posix.isAbsolute(trimmed) || win32.isAbsolute(trimmed)
-      ? trimmed
-      : posix.resolve("/", trimmed);
+    posix.isAbsolute(path) || win32.isAbsolute(path)
+      ? path
+      : posix.resolve("/", path);
   const forward = posix.normalize(absolute.replace(/\\/g, "/"));
   return forward.replace(/\/+$/, "") || "/";
 }
 
 export function canonicalizeRoot(input: string): string {
-  const trimmed = input.trim();
-  const abs = isAbsolute(trimmed) ? trimmed : resolve(trimmed);
+  const abs = isAbsolute(input) ? input : resolve(input);
 
   let dir = abs;
   const tail: string[] = [];

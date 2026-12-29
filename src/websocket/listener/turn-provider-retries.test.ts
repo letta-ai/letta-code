@@ -2,7 +2,10 @@ import { expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { APIError } from "@letta-ai/letta-client/core/error";
+import {
+  APIConnectionError,
+  APIError,
+} from "@letta-ai/letta-client/core/error";
 import type { Stream } from "@letta-ai/letta-client/core/streaming";
 import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
 import * as memoryPostTurnSync from "@/agent/memory-post-turn-sync";
@@ -176,23 +179,27 @@ test("a Cloudflare DNS failure before streaming retries the listener send", asyn
   });
 });
 
-test("mid-stream idle timeouts cap listener retries at one", async () => {
+test("a disconnect before streaming still retries the listener send", async () => {
+  const error = new APIConnectionError({ cause: new Error("socket hang up") });
+  expect(await runTurn([error, "end_turn"])).toEqual({
+    stopReason: "end_turn",
+    attempts: 2,
+  });
+});
+
+test("first-output and idle timeouts end the turn without replay", async () => {
   for (const errorDetail of [
+    "Provider stream sent no output within 120s",
     "Google Vertex API error: Gemini stream sent no events for 180s",
     "Cortex stream sent no events for 60s",
   ]) {
     expect(
-      await runTurn([
-        { stopReason: "llm_api_error", errorDetail },
-        { stopReason: "llm_api_error", errorDetail },
-        { stopReason: "llm_api_error", errorDetail },
-        { stopReason: "llm_api_error", errorDetail },
-      ]),
-    ).toEqual({ stopReason: "llm_api_error", attempts: 2 });
+      await runTurn([{ stopReason: "llm_api_error", errorDetail }, "end_turn"]),
+    ).toEqual({ stopReason: "llm_api_error", attempts: 1 });
   }
-}, 30_000);
+});
 
-test("sanitized llm_timeout errors cap listener retries at one", async () => {
+test("sanitized provider timeouts end the turn without replay", async () => {
   for (const outcome of [
     {
       stopReason: "llm_api_error" as const,
@@ -204,9 +211,9 @@ test("sanitized llm_timeout errors cap listener retries at one", async () => {
       errorDetail: "The model request timed out. Please retry.",
     },
   ]) {
-    expect(await runTurn([outcome, outcome, outcome, outcome])).toEqual({
+    expect(await runTurn([outcome, "end_turn"])).toEqual({
       stopReason: "llm_api_error",
-      attempts: 2,
+      attempts: 1,
     });
   }
-}, 30_000);
+});

@@ -1,4 +1,8 @@
-import { getRuntimeContext } from "@/runtime-context";
+import { evaluateFilePolicyGuard } from "@/permissions/file-policy-guard";
+import {
+  getCurrentWorkingDirectory,
+  getRuntimeContext,
+} from "@/runtime-context";
 import { telemetry } from "@/telemetry";
 import { messageChannelTelemetry } from "@/telemetry/channel";
 import { normalizeExternalToolResultContent } from "@/tools/external-tool-content";
@@ -31,6 +35,12 @@ export async function executeExternalToolRequest(
   const startedAt = Date.now();
   let success = false;
   try {
+    const denial = evaluateFilePolicyGuard(
+      toolName,
+      input,
+      getCurrentWorkingDirectory(),
+    );
+    if (denial) return { status: "error", toolReturn: denial.reason };
     const tool = toolDefinition;
     const result = await executor(
       toolCallId,

@@ -1,6 +1,9 @@
 import { open, stat } from "node:fs/promises";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { getBlockedCommands } from "@/permissions/org-command-policy";
+import { getBlockedPaths, isPathBlocked } from "@/permissions/org-file-policy";
+import { applyOrgPolicySandbox } from "@/tools/impl/shell-sandbox";
 import { runBoundedChild } from "@/utils/bounded-child";
 import {
   getCommandProcessFactory,
@@ -112,10 +115,11 @@ async function prepareServer(
     env.NPM_CONFIG_PREFIX,
   ]);
   return joinOperation(preparations, key, signal, async (sharedSignal) => {
+    const probe = await applyOrgPolicySandbox([command, "--version"], cwd, env);
     try {
-      await runBoundedChild(command, ["--version"], {
+      await runBoundedChild(probe.executable, probe.args, {
         cwd,
-        env,
+        env: probe.env,
         signal: sharedSignal,
         timeoutMs: 2000,
         windowsShim: true,
@@ -130,9 +134,14 @@ async function prepareServer(
       );
     }
     console.log(`[LSP] Installing ${packages.join(" and ")}...`);
-    await runBoundedChild("npm", ["install", "-g", ...packages], {
+    const install = await applyOrgPolicySandbox(
+      ["npm", "install", "-g", ...packages],
       cwd,
       env,
+    );
+    await runBoundedChild(install.executable, install.args, {
+      cwd,
+      env: install.env,
       signal: sharedSignal,
       timeoutMs: 120_000,
       maxBuffer: 1024 * 1024,
@@ -209,18 +218,19 @@ export class LSPManager {
         try {
           await retiring;
           await prepareServer(definition, command, root, search, sharedSignal);
-          sharedSignal.throwIfAborted();
-          const proc = getCommandProcessFactory()(
-            command,
-            definition.command.slice(1),
-            {
-              cwd: root,
-              env: search.spawnEnv,
-              detached: process.platform !== "win32",
-              windowsHide: true,
-              stdio: ["pipe", "pipe", "ignore"],
-            },
+          const { executable, args, env } = await applyOrgPolicySandbox(
+            definition.command,
+            root,
+            search.spawnEnv,
           );
+          sharedSignal.throwIfAborted();
+          const proc = getCommandProcessFactory()(executable, args, {
+            cwd: root,
+            env,
+            detached: process.platform !== "win32",
+            windowsHide: true,
+            stdio: ["pipe", "pipe", "ignore"],
+          });
           const client = new LSPClient({
             serverID: definition.id,
             server: {
@@ -283,8 +293,14 @@ export class LSPManager {
       server.extensions.includes(ext),
     );
     if (!definition) return false;
-    const key = JSON.stringify([root, definition.id]);
     const absolutePath = path.resolve(root, filePath);
+    if (isPathBlocked(absolutePath)) return false;
+    const key = JSON.stringify([
+      root,
+      definition.id,
+      getBlockedPaths(),
+      getBlockedCommands(),
+    ]);
     const info = await stat(absolutePath);
     signal?.throwIfAborted();
     if (!info.isFile() || info.size >= MAX_MESSAGE_BYTES) {

@@ -20,8 +20,10 @@ import {
   registerModPermission,
 } from "@/mods/permission-registry";
 import { updateCommandPolicy } from "@/permissions/org-command-policy";
+import { updateFilePolicy } from "@/permissions/org-file-policy";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { settingsManager } from "@/settings-manager";
+import { requireOsSandboxBackend } from "@/test-utils/sandbox-fixture";
 import {
   clearCapturedToolExecutionContexts,
   clearExternalTools,
@@ -272,6 +274,48 @@ return [output, direct[0].status, direct[0].reason?.message];
   expect(output).toBe("Exit code: 1\nstdout\nstderr");
   expect(status).toBe("rejected");
   expect(message).toContain("Exit code: 1");
+});
+
+test("CodeMode masks restricted files in the worker and keeps scoped calls and session state", async () => {
+  if (!(await requireOsSandboxBackend())) return;
+  const previous = process.env.LETTA_CONFIG_DIR;
+  process.env.LETTA_CONFIG_DIR = join(home, ".letta");
+  try {
+    const blocked = join(home, "private.txt");
+    writeFileSync(blocked, "restricted");
+    writeFileSync(join(home, "input.txt"), "visible");
+    await updateFilePolicy([{ path: blocked, description: null }]);
+    const result = await run(
+      `
+      const fs = console.log.constructor("return process")().getBuiltinModule("fs")
+      const read = path => { try { return fs.readFileSync(path, "utf8") } catch { return "" } }
+      const path = ${JSON.stringify(blocked)}
+      const [allowed, denied] = await Promise.all([
+        tools.Read({file_path:args.path}), tools.Read({file_path:path}).then(() => false, () => true)
+      ])
+      store("item", { text: await sh("printf shell-ok") })
+      console.log("stored %s", load("item").text)
+      return [read(path),read(args.path),allowed.includes("visible"),denied]
+    `,
+      "unrestricted",
+      undefined,
+      "default",
+      {},
+      ["Bash"],
+    );
+    expect(result.status, String(result.toolReturn)).toBe("success");
+    expect(JSON.parse(String(result.toolReturn))).toEqual({
+      result: ["", "visible", true, true],
+      output: ["stored shell-ok"],
+    });
+    const next = await run('return load("item")');
+    expect(JSON.parse(String(next.toolReturn)).result).toEqual({
+      text: "shell-ok",
+    });
+  } finally {
+    if (previous === undefined) delete process.env.LETTA_CONFIG_DIR;
+    else process.env.LETTA_CONFIG_DIR = previous;
+  }
 });
 
 test("unrestricted sh still checks the organization command policy", async () => {

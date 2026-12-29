@@ -1,10 +1,15 @@
 import type { ModelListItem, ModelParameterValue } from "@cursor/sdk";
 
-const REASONING_PARAMETER_IDS = new Set([
-  "effort",
-  "reasoning",
-  "reasoning_effort",
-]);
+export function cursorReasoningParameter(
+  parameters: ModelListItem["parameters"],
+) {
+  const isReasoning = (name?: string) =>
+    /^(?:effort|reasoning(?:[ _-]?effort)?)$/i.test(name ?? "");
+  return (
+    parameters?.find((entry) => isReasoning(entry.id)) ??
+    parameters?.find((entry) => isReasoning(entry.displayName))
+  );
+}
 
 const VALUE_ALIASES: Record<string, string> = {
   xhigh: "extra-high",
@@ -19,13 +24,11 @@ export function resolveCursorReasoningParamFromModels(
   const model =
     models.find((entry) => entry.id === modelId) ??
     models.find((entry) => entry.aliases?.includes(modelId));
-  const param = model?.parameters?.find((entry) =>
-    REASONING_PARAMETER_IDS.has(entry.id),
-  );
+  const param = cursorReasoningParameter(model?.parameters);
   if (!param) {
     return { id: "effort", value: reasoningEffort };
   }
-  const allowed = new Set(param.values.map((entry) => entry.value));
+  const allowed = new Set(param.values?.map((entry) => entry.value));
   const alias = VALUE_ALIASES[reasoningEffort];
   const value =
     !allowed.has(reasoningEffort) && alias && allowed.has(alias)
