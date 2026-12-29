@@ -1,5 +1,6 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { buildShellLaunchers } from "@/tools/impl/shell-launchers";
+import { applyOrgPolicySandbox } from "@/tools/impl/shell-sandbox";
 import { LIMITS, truncateByChars } from "@/tools/impl/truncation";
 import {
   captureSecretRedactions,
@@ -45,16 +46,10 @@ function getHookIdentifier(hook: HookCommand): string {
   return "unknown";
 }
 
-function trySpawnWithLauncher(
-  launcher: string[],
+function hookEnvironment(
   workingDirectory: string,
   input: HookInput,
-): ChildProcess {
-  const [executable, ...args] = launcher;
-  if (!executable) {
-    throw new Error("Empty launcher");
-  }
-
+): NodeJS.ProcessEnv {
   const agentId = "agent_id" in input ? input.agent_id : undefined;
 
   const {
@@ -69,21 +64,16 @@ function trySpawnWithLauncher(
     ...parentEnv
   } = process.env;
 
-  return spawn(executable, args, {
-    cwd: workingDirectory,
-    env: {
-      ...parentEnv,
-      LETTA_HOOK_EVENT: input.event_type,
-      LETTA_WORKING_DIR: workingDirectory,
-      USER_CWD: workingDirectory,
-      ...(agentId && {
-        LETTA_AGENT_ID: agentId,
-        AGENT_ID: agentId,
-      }),
-    },
-    stdio: ["pipe", "pipe", "pipe"],
-    windowsHide: true,
-  });
+  return {
+    ...parentEnv,
+    LETTA_HOOK_EVENT: input.event_type,
+    LETTA_WORKING_DIR: workingDirectory,
+    USER_CWD: workingDirectory,
+    ...(agentId && {
+      LETTA_AGENT_ID: agentId,
+      AGENT_ID: agentId,
+    }),
+  };
 }
 
 export async function executeHookCommand(
@@ -148,15 +138,9 @@ export async function executeCommandHook(
       );
       return result;
     } catch (error) {
-      if (
-        error instanceof Error &&
-        "code" in error &&
-        (error as NodeJS.ErrnoException).code === "ENOENT"
-      ) {
-        lastError = error;
-        continue;
-      }
-      throw error;
+      if (!(error instanceof Error)) throw error;
+      lastError = error;
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") break;
     }
   }
 
@@ -170,7 +154,7 @@ export async function executeCommandHook(
   };
 }
 
-function executeWithLauncher(
+async function executeWithLauncher(
   launcher: string[],
   inputJson: string,
   workingDirectory: string,
@@ -182,6 +166,11 @@ function executeWithLauncher(
 ): Promise<HookResult> {
   const redactions = captureSecretRedactions(
     "agent_id" in input ? input.agent_id : undefined,
+  );
+  const { executable, args, env } = await applyOrgPolicySandbox(
+    launcher,
+    workingDirectory,
+    hookEnvironment(workingDirectory, input),
   );
   return new Promise<HookResult>((resolve, reject) => {
     let stdout = "";
@@ -241,13 +230,12 @@ function executeWithLauncher(
       }
     };
 
-    let child: ChildProcess;
-    try {
-      child = trySpawnWithLauncher(launcher, workingDirectory, input);
-    } catch (error) {
-      reject(error);
-      return;
-    }
+    const child = spawn(executable, args, {
+      cwd: workingDirectory,
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
 
     const timeoutId = setTimeout(() => {
       timedOut = true;

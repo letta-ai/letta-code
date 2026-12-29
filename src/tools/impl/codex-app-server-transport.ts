@@ -18,10 +18,7 @@ export async function spawnCodexTransport(
       signal: controller.signal,
     },
   );
-  if (onStartError) {
-    child.stdin.on("error", () => {});
-    child.once("error", onStartError);
-  }
+  if (onStartError) child.once("error", onStartError);
   return {
     stdin: child.stdin,
     stdout: child.stdout,

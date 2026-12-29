@@ -39,6 +39,7 @@ import {
   getLettaHomeRoot,
   resolveSandboxScratchDir,
 } from "@/permissions/memory-perimeter";
+import { applySandboxPolicy } from "@/permissions/sandbox-policy";
 import {
   buildSandboxChildEnv,
   buildSandboxProfileSpec,
@@ -125,12 +126,9 @@ function expandDreamArgsForSandboxCheck(args: string[]): string[] {
   ) {
     return ["--help"];
   }
-  return [
-    "-p",
-    "dream",
-    ...DREAM_HEADLESS_FLAGS,
-    ...parseDreamOptions(optionArgs).rest,
-  ];
+  const parsed = parseDreamOptions(optionArgs);
+  if ("error" in parsed) throw new Error(parsed.error);
+  return ["-p", "dream", ...DREAM_HEADLESS_FLAGS, ...parsed.rest];
 }
 
 function resolveReexecBackendMode(options: {
@@ -367,6 +365,7 @@ export async function planHeadlessSandboxReexec(
     platform,
     cwd,
   });
+  await applySandboxPolicy(spec, env, availability.backend, cwd);
   const wrapped = wrapLauncher(
     [baseLauncher.command, ...baseLauncher.args],
     spec,

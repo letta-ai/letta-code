@@ -8,6 +8,7 @@ import {
   isEnvironmentOnline,
   resolveAgentSandboxConnectionId,
   resolveEnvironmentConnectionId,
+  type SandboxWorkerRestore,
 } from "@/backend/api/environments";
 import { ApiRequestError } from "@/backend/api/request";
 import { isCloudEnvironmentSelector } from "@/headless-environment-response";
@@ -138,6 +139,7 @@ export async function resolveQualifiedComputer(
   deviceId: string,
   scope: { agentId: string },
   resumeOnly = false,
+  restoreWorker?: SandboxWorkerRestore,
 ) {
   const prefix = `sandbox-${scope.agentId}-`;
   const suffix = deviceId.startsWith(prefix)
@@ -175,6 +177,7 @@ export async function resolveQualifiedComputer(
     const resolved = await resolveAgentSandboxConnectionId(scope.agentId, {
       conversationId: suffix[1],
       resumeOnly,
+      restoreWorker,
     });
     if (resolved.environment.deviceId !== deviceId)
       throw new Error("Cloud sandbox device changed while waking worker");

@@ -1,6 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { getConversationId } from "@/agent/context";
 import { SANDBOX_SCRATCH_DIR_ENV } from "@/sandbox/spec";
 import { scrubSecretsFromString } from "@/tools/secret-substitution";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
@@ -39,7 +40,13 @@ export function getOverflowDirectory(
 }
 
 export function ensureOverflowDirectory(workingDirectory: string): string {
-  const overflowDir = getOverflowDirectory(workingDirectory);
+  const root = getOverflowDirectory(workingDirectory);
+  const id = getConversationId();
+  const scope =
+    !id || /^[a-zA-Z0-9_-]{1,128}$/.test(id)
+      ? id
+      : `~${createHash("sha256").update(id).digest("hex")}`;
+  const overflowDir = scope ? path.join(root, scope) : root;
 
   if (!fs.existsSync(overflowDir)) {
     fs.mkdirSync(overflowDir, { recursive: true });
@@ -56,87 +63,89 @@ export function writeOverflowFile(
 ): string {
   const overflowDir = ensureOverflowDirectory(workingDirectory);
 
-  const uuid = randomUUID();
-  const filename = toolName
-    ? `${toolName.toLowerCase()}-${uuid}.txt`
-    : `${uuid}.txt`;
-
-  const filePath = path.join(overflowDir, filename);
-
+  const tool =
+    toolName?.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 128) || "output";
+  const filePath = path.join(
+    overflowDir,
+    `${tool.toLowerCase()}-${randomUUID()}.txt`,
+  );
+  content = `[${new Date().toISOString()}] ${tool}\n${content}`;
   fs.writeFileSync(filePath, scrubSecretsFromString(content, secrets), "utf-8");
 
   return filePath;
 }
 
-export function cleanupOldOverflowFiles(
-  workingDirectory: string,
-  maxAgeMs: number = 24 * 60 * 60 * 1000,
-): number {
-  const overflowDir = getOverflowDirectory(workingDirectory);
+async function scanOverflowDirectory(directory: string, cutoff?: number) {
+  let fileCount = 0;
+  let totalSize = 0;
+  let deleted = 0;
 
-  if (!fs.existsSync(overflowDir)) {
-    return 0;
-  }
-
-  let files: string[];
-  try {
-    files = fs.readdirSync(overflowDir);
-  } catch {
-    return 0;
-  }
-
-  const now = Date.now();
-  let deletedCount = 0;
-
-  for (const file of files) {
-    const filePath = path.join(overflowDir, file);
+  async function scan(dir: string, root: boolean): Promise<boolean> {
     try {
-      const stats = fs.statSync(filePath);
-
-      if (stats.isDirectory()) {
-        continue;
+      if (!(await fs.promises.lstat(dir)).isDirectory()) return false;
+      for (const entry of await fs.promises.readdir(dir, {
+        withFileTypes: true,
+      })) {
+        const file = path.join(dir, entry.name);
+        if (root && entry.isDirectory()) {
+          await scan(file, false);
+          continue;
+        }
+        if (!entry.isFile() || !entry.name.endsWith(".txt")) continue;
+        try {
+          const stats = await fs.promises.lstat(file);
+          if (!stats.isFile()) continue;
+          if (cutoff !== undefined && stats.mtimeMs < cutoff) {
+            await fs.promises.unlink(file);
+            deleted++;
+          } else {
+            fileCount++;
+            totalSize += stats.size;
+          }
+        } catch {}
       }
-
-      if (now - stats.mtimeMs > maxAgeMs) {
-        fs.unlinkSync(filePath);
-        deletedCount++;
-      }
-    } catch {}
+      return true;
+    } catch {
+      return false;
+    }
   }
 
-  return deletedCount;
+  const exists = await scan(directory, true);
+  return { directory, exists, fileCount, totalSize, deleted };
 }
 
-export function getOverflowStats(workingDirectory: string): {
-  directory: string;
-  exists: boolean;
-  fileCount: number;
-  totalSize: number;
-} {
-  const overflowDir = getOverflowDirectory(workingDirectory);
+export async function cleanupOldOverflowFiles(
+  workingDirectory: string,
+  maxAgeMs = 24 * 60 * 60 * 1000,
+): Promise<number> {
+  const { deleted } = await scanOverflowDirectory(
+    getOverflowDirectory(workingDirectory),
+    Date.now() - maxAgeMs,
+  );
+  return deleted;
+}
 
-  if (!fs.existsSync(overflowDir)) {
-    return {
-      directory: overflowDir,
-      exists: false,
-      fileCount: 0,
-      totalSize: 0,
-    };
-  }
+export async function getOverflowStats(workingDirectory: string) {
+  const { directory, exists, fileCount, totalSize } =
+    await scanOverflowDirectory(getOverflowDirectory(workingDirectory));
+  return { directory, exists, fileCount, totalSize };
+}
 
-  const files = fs.readdirSync(overflowDir);
-  let totalSize = 0;
-
-  for (const file of files) {
-    const filePath = path.join(overflowDir, file);
-    const stats = fs.statSync(filePath);
-    totalSize += stats.size;
-  }
-
-  return {
-    directory: overflowDir,
-    exists: true,
-    fileCount: files.length,
-    totalSize,
+export function startOverflowCleanup(
+  getWorkingDirectories: () => Iterable<string>,
+) {
+  const sweep = async () => {
+    const seen = new Set<string>();
+    for (const cwd of getWorkingDirectories()) {
+      const directory = getOverflowDirectory(cwd);
+      if (seen.has(directory)) continue;
+      seen.add(directory);
+      await cleanupOldOverflowFiles(cwd);
+    }
   };
+  const run = () => void sweep().catch(() => {});
+  run();
+  const timer = setInterval(run, 4 * 60 * 60 * 1000);
+  timer.unref();
+  return () => clearInterval(timer);
 }

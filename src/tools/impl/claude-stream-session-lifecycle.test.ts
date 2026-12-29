@@ -114,18 +114,54 @@ describe("Claude stream session lifecycle", () => {
       await Bun.sleep(0);
       first.finish({ exitCode: 0, exitSignal: null });
       expect((await one).mode).toBe("resumed");
-      next.emit({ type: "stream_event", event: { type: "message_start" } });
-      await Bun.sleep(0);
-      const control = parseWrite(next, 1);
-      next.emit({
-        type: "control_response",
-        response: { subtype: "success", request_id: control.request_id },
-      });
-      expect((await two).mode).toBe("steered");
+      expect(await two).toMatchObject({ mode: "steered", queued: true });
       expect(creates).toBe(1);
     },
     BACKGROUND_TEST_TIMEOUT_MS,
   );
+
+  test("an idle follow-up cancels the old deadline before the next message_start", async () => {
+    const fixture = trackedFixture();
+    const receipt = await sendClaudeMessage(
+      { ...base, prompt: "first", sessionId: SESSION_ID },
+      {
+        createTransport: () => fixture.transport,
+        backgroundTaskWaitCapMs: 100,
+      },
+    );
+    fixture.echo(0);
+    jest.useFakeTimers();
+    try {
+      fixture.emit({
+        type: "system",
+        subtype: "background_tasks_changed",
+        tasks: [{ task_id: "bg" }],
+      });
+      fixture.emit({ type: "result", result: "waiting" });
+      jest.advanceTimersByTime(99);
+      const followUp = await sendClaudeMessage({
+        ...base,
+        sessionId: SESSION_ID,
+        prompt: "second",
+      });
+      expect(followUp.queued).toBeUndefined();
+      jest.advanceTimersByTime(100);
+      expect(fixture.ended()).toBe(false);
+      fixture.emit({
+        type: "system",
+        subtype: "background_tasks_changed",
+        tasks: [],
+      });
+      fixture.echo(1);
+      fixture.emit({ type: "result", result: "answer" });
+      expect(await receipt.completion).toMatchObject({
+        success: true,
+        report: "waiting\n\nanswer",
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   test(
     "a background-completion result does not settle a newer input",

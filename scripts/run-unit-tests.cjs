@@ -190,11 +190,33 @@ function selectTestFiles() {
   }
 }
 
+const platformTestPatterns = [
+  /^src\/(?:sandbox|hooks|updater)\//u,
+  /[/-](?:windows|macos|darwin|linux|arm64|pty|process|spawn|launcher|package)[./-]/iu,
+  /[/-](?:git|worktree|file-lock|shell|bash|exec-command)[./-]/iu,
+  /\/(?:paths?|settings-manager-path|filesystem-tools|file-autocomplete|workspace-trust|agent-files|apply-patch)\b/u,
+  /^src\/utils\/(?:bounded-child|checkout-readiness|disk-reserve|durable-lock|image-resize|machine-metadata|repository-checkout|secrets-store)/u,
+  /^src\/permissions\/(?:allowed-directories|memory-|org-|permissions-matcher)/u,
+  /^src\/(?:agent|cli|tools|permissions)\/.*\bsandbox\b/u,
+  /^src\/(?:agent|cli)\/memory-(?:sync|post-turn-sync|operation|repository|filesystem\.test)/u,
+  /^src\/cli\/(?:subcommands\/(?:listen-shutdown|listen-single-instance|mcp-serve-browser)|use-input-key-sequences)/u,
+  /^src\/tools\/(?:secret-substitution|variables-substitution|impl\/(?:monitor\.|ripgrep-manager))/u,
+  /^src\/websocket\/listener\/(?:file-commands|write-file-command|manual-instance-lock|state\/state-files|turn-cleanup-(?:memory-update|shared-memory))/u,
+  /^src\/(?:auth\/desktop-credentials|lsp\/manager|mcp-client|mcp-oauth-storage|settings-manager-auth-cache|subcommand-exit)\.test\./u,
+];
+
 let exitCode = 0;
 const shardIndex = process.argv.indexOf("--shard");
 const shard = shardIndex === -1 ? undefined : (process.argv[shardIndex + 1] ?? "");
 shardTestFiles([], shard);
-const selectedTestFiles = shardTestFiles(selectTestFiles(), shard);
+let candidates = selectTestFiles();
+if (process.env.CI_PLATFORM_UNIT === "true") {
+  candidates = candidates.filter((file) =>
+    platformTestPatterns.some((pattern) => pattern.test(file)),
+  );
+  console.log(`unit-test platform selection: ${candidates.length} files`);
+}
+const selectedTestFiles = shardTestFiles(candidates, shard);
 if (shard) {
   console.log(`unit-test shard ${shard}: ${selectedTestFiles.length} files`);
 }

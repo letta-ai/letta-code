@@ -2,6 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { parseWorkflowMeta } from "./meta.ts";
 
 describe("parseWorkflowMeta", () => {
+  test("rejects executable metadata even when it produces a valid description", () => {
+    expect(() =>
+      parseWorkflowMeta(
+        `export const meta = { name: 'demo', description: (() => "computed")() }`,
+      ),
+    ).toThrow(/pure literal/);
+  });
+
   test("rejects non-literal meta (variable reference)", () => {
     const script = `export const meta = { name: 'x', description: DESC }`;
     expect(() => parseWorkflowMeta(script)).toThrow(/pure literal/);

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { assertPathAllowed } from "@/permissions/org-file-policy";
 import { getRuntimeContext } from "@/runtime-context";
 import { releaseWorktreeLock } from "@/utils/worktree-lock";
 import {
@@ -170,6 +171,7 @@ export async function exit_worktree(
       );
     }
 
+    assertPathAllowed(primaryRoot);
     const worktreePath = repoRoot;
     const branchName = await resolveCurrentBranch(worktreePath);
 

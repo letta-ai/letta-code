@@ -1,5 +1,6 @@
 import { rm } from "node:fs/promises";
 import { resolveSandboxScratchDir } from "@/permissions/memory-perimeter";
+import { applySandboxPolicy } from "@/permissions/sandbox-policy";
 import {
   buildSandboxChildEnv,
   buildSandboxProfileSpec,
@@ -160,6 +161,7 @@ export async function wrapSubagentLauncher(
   if (!spec) return null;
 
   const availability = input.availability ?? (await detectSandboxBackend());
+  await applySandboxPolicy(spec, env, availability.backend, input.cwd);
   const wrapped = wrapLauncher(
     [input.launcher.command, ...input.launcher.args],
     spec,

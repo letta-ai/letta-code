@@ -492,8 +492,12 @@ describe("remote external subagent control", () => {
       workerEnv,
       sendClaude: async ({ prompt }) => {
         sent.push(prompt);
-        if (prompt === "second")
-          return { mode: "steered", sessionId: nativeId };
+        if (prompt !== "first")
+          return {
+            mode: "steered",
+            sessionId: nativeId,
+            queued: prompt === "third",
+          };
         await startup.promise;
         return {
           mode: "resumed",
@@ -507,24 +511,78 @@ describe("remote external subagent control", () => {
         return trackedTask;
       },
     };
-    for (const message of ["first", "second"]) {
-      const command: SubagentMessageCommand = {
-        type: "subagent_message",
-        request_id: message,
-        runtime,
-        agent_id: nativeId,
-        message,
-      };
-      expect(
-        await handleSubagentMessageCommand(command, parent, deps),
-      ).toMatchObject({ delivery: "resumed" });
-    }
+    const send = (message: string) =>
+      handleSubagentMessageCommand(
+        {
+          type: "subagent_message",
+          request_id: message,
+          runtime,
+          agent_id: nativeId,
+          message,
+        },
+        parent,
+        deps,
+      );
+    expect(await send("first")).toMatchObject({ delivery: "resumed" });
+    const second = send("second");
+    const retry = send("second");
+    const third = send("third");
     expect(sent).not.toContain("second");
     startup.resolve();
-    expect(await completions[1]).toMatchObject({ success: true });
-    expect(sent).toEqual(["first", "second"]);
+    expect(await second).toMatchObject({ delivery: "steered" });
+    expect(await retry).toEqual(await second);
+    expect(await third).toMatchObject({ delivery: "queued" });
+    expect(sent).toEqual(["first", "second", "third"]);
+    expect(completions).toHaveLength(1);
     firstTurn.resolve({ agentId: nativeId, success: true, report: "Done" });
     await completions[0];
+  });
+
+  test("a continuation during startup shares the original task and result", async () => {
+    const { parent } = fixture();
+    const threadId = "11111111-1111-4111-8111-111111111111";
+    const agent_id = `codex_${threadId}`;
+    updateSubagent("subagent-1", { agentId: agent_id });
+    const startup = Promise.withResolvers<void>();
+    const turn = Promise.withResolvers<SubagentResult>();
+    const completions: Promise<SubagentResult>[] = [];
+    const deps: FollowupDependencies = {
+      workerEnv,
+      sendCodex: async ({ prompt }) => {
+        await startup.promise;
+        return {
+          mode: prompt === "first" ? "new_turn" : "continued",
+          threadId,
+          turnId: "turn",
+          completion: turn.promise,
+          interrupt: async () => {},
+        };
+      },
+      track: ({ completion }) => {
+        completions.push(completion);
+        return trackedTask;
+      },
+    };
+    const send = (message: string) =>
+      handleSubagentMessageCommand(
+        {
+          type: "subagent_message",
+          request_id: message,
+          runtime,
+          agent_id,
+          message,
+        },
+        parent,
+        deps,
+      );
+    expect(await send("first")).toMatchObject({ delivery: "resumed" });
+    const next = send("continue");
+    startup.resolve();
+    expect(await next).toMatchObject({ delivery: "steered" });
+    turn.resolve({ agentId: agent_id, success: true, report: "Done" });
+    expect(await Promise.all(completions)).toEqual([
+      { agentId: agent_id, success: true, report: "Done" },
+    ]);
   });
 
   test("interrupts untracked resumed work and allows the request to retry", async () => {

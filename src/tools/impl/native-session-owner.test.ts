@@ -22,6 +22,13 @@ test("native owner survives listener state loss and cannot be reassigned", async
   const sessionId = "11111111-1111-4111-8111-111111111111";
   try {
     await clearNativeSessionCaptureForTests();
+    for (const invalid of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      for (const field of ["restoredByteOffset", "restoredChunkIndex"]) {
+        const id = `${field}-${invalid}`;
+        persistNativeSessionOwner("codex", id, { ...scope, [field]: invalid });
+        expect(() => readNativeSessionOwner("codex", id)).toThrow();
+      }
+    }
     for (const source of ["codex", "claude_code"] as const) {
       const nativeDir =
         source === "codex"

@@ -18,6 +18,7 @@ package-lock.json
 bin/
 letta.js
 letta.js.map
+script-worker.js
 image-resize-worker.js
 image-resize-worker.js.map
 image-resize.js

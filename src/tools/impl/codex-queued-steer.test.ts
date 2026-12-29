@@ -1,87 +1,160 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, jest, test } from "bun:test";
 import { PassThrough } from "node:stream";
 import {
   __resetCodexSessionsForTests,
   sendCodexMessage,
   startCodexTurn,
+  stopCodexSession,
 } from "./codex-app-server";
+import { FakeCodexTransport } from "./codex-test-transport";
 
-afterEach(__resetCodexSessionsForTests);
+afterEach(() => {
+  __resetCodexSessionsForTests();
+  jest.useRealTimers();
+});
 
-test("queues a slow steer while retaining the lock and applying its late reply", async () => {
-  const stdin = new PassThrough();
-  const stdout = new PassThrough();
-  const steers: number[] = [];
-  let starts = 0;
-  const send = (message: unknown) =>
-    stdout.write(`${JSON.stringify(message)}\n`);
-  const reply = (id: number, result: unknown) => send({ id, result });
-  let buffered = "";
-  stdin.on("data", (chunk) => {
-    buffered += chunk.toString();
-    while (buffered.includes("\n")) {
-      const index = buffered.indexOf("\n");
-      const request = JSON.parse(buffered.slice(0, index));
-      buffered = buffered.slice(index + 1);
-      if (typeof request.id !== "number") continue;
-      switch (request.method) {
-        case "initialize":
-        case "skills/extraRoots/set":
-          reply(request.id, {});
-          break;
-        case "account/read":
-          reply(request.id, { account: { type: "chatgpt" } });
-          break;
-        case "thread/start":
-          reply(request.id, { thread: { id: "thread-queued" } });
-          break;
-        case "turn/start":
-          starts++;
-          reply(request.id, { turn: { id: "turn-queued" } });
-          break;
-        case "turn/steer":
-          steers.push(request.id);
-          if (steers.length > 1) reply(request.id, {});
-          break;
-      }
-    }
-  });
+async function activeSession() {
+  const fake = new FakeCodexTransport();
   const options = { parentAgentId: "parent", cwd: "/repo" };
+  const exited = Promise.withResolvers<{ code: number; signal: null }>();
   const initial = await startCodexTurn(
     { ...options, prompt: "Initial" },
-    { createTransport: () => ({ stdin, stdout }) },
-  );
-  const receipt = await sendCodexMessage({
-    ...options,
-    threadId: initial.threadId,
-    prompt: "First steer",
-  });
-  expect(receipt).toMatchObject({ mode: "steered", queued: true });
-  expect(steers).toHaveLength(1);
-  const next = sendCodexMessage({
-    ...options,
-    threadId: initial.threadId,
-    prompt: "Second steer",
-  });
-  await Bun.sleep(0);
-  expect(steers).toHaveLength(1);
-  reply(steers[0] as number, {});
-  expect(await next).toMatchObject({ mode: "steered" });
-  expect(steers).toHaveLength(2);
-  send({
-    method: "turn/completed",
-    params: {
-      threadId: initial.threadId,
-      turn: {
-        id: initial.turnId,
-        status: "failed",
-        error: { message: "No account capacity is available." },
-      },
+    {
+      createTransport: () => ({
+        ...fake.transport(),
+        exited: exited.promise,
+        kill: () => {
+          fake.killed = true;
+          exited.resolve({ code: 0, signal: null });
+        },
+      }),
     },
+  );
+  jest.useFakeTimers();
+  const send = (prompt: string) =>
+    sendCodexMessage({ ...options, threadId: initial.threadId, prompt });
+  const queue = async (prompt: string) => {
+    const pending = Promise.withResolvers<number>();
+    fake.onSteer = (id) => {
+      pending.resolve(id);
+      return true;
+    };
+    const delivery = send(prompt);
+    const id = await pending.promise;
+    jest.advanceTimersByTime(10_000);
+    expect(await delivery).toMatchObject({ mode: "steered", queued: true });
+    return id;
+  };
+  return { fake, initial, send, queue, exited };
+}
+
+test("a queued steer accepts a late reply without blocking the next steer", async () => {
+  const { fake, initial, send, queue } = await activeSession();
+  const id = await queue("First");
+  jest.advanceTimersByTime(50_000);
+  expect(fake.killed).toBe(false);
+  fake.onSteer = undefined;
+  expect(await send("Second")).toMatchObject({
+    mode: "steered",
+    turnId: initial.turnId,
   });
+  fake.stdout.write(
+    `${JSON.stringify({ id, result: { turnId: initial.turnId } })}\n`,
+  );
+  fake.complete();
+  expect(await initial.completion).toMatchObject({ success: true });
+  expect(fake.requests.filter((r) => r.method === "turn/start")).toHaveLength(
+    1,
+  );
+});
+
+test.each(["missing", "rejected", "accepted"])(
+  "replays only unacknowledged inputs in order when the first reply is %s",
+  async (reply) => {
+    const { fake, initial, queue } = await activeSession();
+    const id = await queue("First");
+    await queue("Second");
+    if (reply !== "missing") {
+      const response =
+        reply === "accepted"
+          ? { id, result: { turnId: initial.turnId } }
+          : { id, error: { message: "no active turn to steer" } };
+      fake.stdout.write(`${JSON.stringify(response)}\n`);
+    }
+    const started = Promise.withResolvers<void>();
+    fake.onTurnStarted = started.resolve;
+    fake.complete("Original result");
+    await started.promise;
+    const starts = fake.requests.filter((r) => r.method === "turn/start");
+    expect(starts).toHaveLength(2);
+    const expected = reply === "accepted" ? ["Second"] : ["First", "Second"];
+    expect(starts[1]?.params).toMatchObject({
+      input: expected.map((text) => ({ type: "text", text })),
+    });
+    fake.stdout.write(`${JSON.stringify({ id, result: {} })}\n`);
+    fake.complete("Follow-up result");
+    expect(await initial.completion).toMatchObject({
+      success: true,
+      report: "Original result\n\nFollow-up result",
+    });
+  },
+);
+
+test("completion before the queue receipt releases an unanswered steer", async () => {
+  const { fake, initial, send } = await activeSession();
+  const sent = Promise.withResolvers<void>();
+  fake.onSteer = () => {
+    sent.resolve();
+    return true;
+  };
+  const next = send("Follow-up");
+  await sent.promise;
+  fake.complete();
+  expect(await initial.completion).toMatchObject({ success: true });
+  const receipt = await next;
+  expect(receipt.mode).toBe("new_turn");
+  fake.complete();
+  expect(await receipt.completion).toMatchObject({ success: true });
+});
+
+test("Stop terminates a session with an unanswered steer", async () => {
+  const { initial, queue } = await activeSession();
+  await queue("Pending");
+  expect(await stopCodexSession(initial.threadId)).toBe(true);
   expect((await initial.completion).success).toBe(false);
-  expect(starts).toBe(1);
-}, 20_000);
+});
+
+test("session failure reports undelivered queued input", async () => {
+  const { initial, queue, exited } = await activeSession();
+  await queue("Pending");
+  exited.resolve({ code: 1, signal: null });
+  expect(await initial.completion).toMatchObject({
+    success: false,
+    error: expect.stringContaining("Queued message delivery failed"),
+  });
+});
+
+test.each([false, true])(
+  "an unanswered interrupt cannot kill the next turn (timeout first: %s)",
+  async (timeoutFirst) => {
+    const { fake, initial, send } = await activeSession();
+    fake.ignoreInterrupt = true;
+    const interrupted = initial.interrupt();
+    if (timeoutFirst) {
+      jest.advanceTimersByTime(30_000);
+      await expect(interrupted).rejects.toThrow("turn/interrupt timed out");
+      expect(fake.killed).toBe(false);
+    }
+    fake.complete();
+    await initial.completion;
+    if (!timeoutFirst) await interrupted;
+    const next = await send("Next");
+    jest.advanceTimersByTime(60_000);
+    expect(fake.killed).toBe(false);
+    fake.complete();
+    expect(await next.completion).toMatchObject({ success: true });
+  },
+);
 
 test.each([
   ["no active turn to steer", true],

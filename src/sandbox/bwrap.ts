@@ -14,14 +14,17 @@ interface BuildBwrapArgsOptions {
   chdir?: string;
 }
 
-export async function canMountBlockedPath(path: string): Promise<boolean> {
+export function* blockedPathChecks(
+  path: string,
+): Generator<{ path: string; mode?: number }, boolean, boolean> {
   let current = path;
   while (true) {
     try {
-      await access(
-        current,
-        current === path ? constants.F_OK : constants.W_OK | constants.X_OK,
-      );
+      yield {
+        path: current,
+        mode:
+          current === path ? constants.F_OK : constants.W_OK | constants.X_OK,
+      };
       return true;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
@@ -29,7 +32,7 @@ export async function canMountBlockedPath(path: string): Promise<boolean> {
         return false;
       if (code !== "ENOENT" || current === posix.dirname(current)) throw error;
       try {
-        if ((await lstat(current)).isSymbolicLink()) return false;
+        if (yield { path: current }) return false;
       } catch (statError) {
         if ((statError as NodeJS.ErrnoException).code !== "ENOENT")
           throw statError;
@@ -37,6 +40,23 @@ export async function canMountBlockedPath(path: string): Promise<boolean> {
       current = posix.dirname(current);
     }
   }
+}
+
+export async function canMountBlockedPath(path: string): Promise<boolean> {
+  const checks = blockedPathChecks(path);
+  let step = checks.next();
+  while (!step.done) {
+    const { path, mode } = step.value;
+    try {
+      if (mode !== undefined) await access(path, mode);
+      step = checks.next(
+        mode === undefined && (await lstat(path)).isSymbolicLink(),
+      );
+    } catch (error) {
+      step = checks.throw(error);
+    }
+  }
+  return step.value;
 }
 
 function planBlockedMounts(spec: SandboxSpec) {

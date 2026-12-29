@@ -104,6 +104,13 @@ test("stopping an expired sandbox never requests a replacement", async () => {
 });
 
 const wakeResponses = [
+  {
+    status: 201,
+    body: { ...sandbox, resumed: false, restored: true },
+    lookupStatus: 404,
+    expires: false,
+    harness: "codex" as const,
+  },
   { status: 410, body: {}, lookupStatus: 200, expires: true },
   {
     status: 409,
@@ -206,9 +213,10 @@ test.each(wakeResponses)("cloud worker follow-up wake (%j)", async (wake) => {
   );
   const connect = mock(async (_connectionId: string) => client);
 
+  const harness = wake.harness ?? "claude-code";
   const result = sendRemoteExternalCodingAgentMessage(
     {
-      agentId: formatExternalCodingAgentId("claude-code", sessionId, deviceId),
+      agentId: formatExternalCodingAgentId(harness, sessionId, deviceId),
       parentScope: { agentId: "agent-parent", conversationId: "conv-parent" },
       message: "Continue the task",
     },
@@ -240,7 +248,16 @@ test.each(wakeResponses)("cloud worker follow-up wake (%j)", async (wake) => {
     });
     expect(send).toHaveBeenCalledTimes(1);
   }
-  expect(wakeRequests).toEqual([{ conversationId, resumeOnly: true }]);
+  expect(wakeRequests).toEqual([
+    {
+      conversationId,
+      resumeOnly: true,
+      restoreWorker: {
+        source: harness === "codex" ? "codex" : "claude_code",
+        sessionId,
+      },
+    },
+  ]);
   expect(trackError).not.toHaveBeenCalled();
 });
 

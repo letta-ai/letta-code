@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
 import { getMcpScopeAgentId } from "@/mcp-scope";
 import { ensureSecretsLoaded, loadSecrets } from "@/utils/secrets-store";
@@ -25,7 +26,9 @@ export async function buildVariablesInfoReminder(context: {
     const entries = Object.entries(values)
       .filter(([key]) => !(key in secrets))
       .sort(([a], [b]) => a.localeCompare(b));
-    const key = JSON.stringify(entries);
+    const key = entries.length
+      ? createHash("sha256").update(JSON.stringify(entries)).digest("hex")
+      : "[]";
     const previous = context.state.lastSentVariablesKey;
     if (context.state.hasSentVariablesInfo && previous === key) return null;
     context.state.lastSentVariablesKey = key;
