@@ -1,5 +1,7 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { applyCommandShims } from "@/permissions/command-shims";
+import { isWithinRoot } from "@/permissions/memory-perimeter";
 import {
   getBlockedCommands,
   getCommandPolicyConfigDir,
@@ -8,6 +10,13 @@ import {
   isCommandPolicyProtectionActive,
 } from "@/permissions/org-command-policy";
 import {
+  hasOrgPolicyRules,
+  PROJECT_CONFIG_PATTERNS,
+  protectedConfigDirectories,
+} from "@/permissions/org-config-policy";
+import {
+  FILE_POLICY_DENIAL,
+  filePolicyRules,
   fileSandboxRules,
   isFilePolicyProtectionActive,
 } from "@/permissions/org-file-policy";
@@ -27,6 +36,7 @@ import {
   type SandboxSpec,
 } from "@/sandbox/spec";
 import { wrapLauncher } from "@/sandbox/wrap";
+import { resolveGlobalSettingsPath } from "@/utils/settings-path";
 
 interface ApplyShellSandboxOptions {
   availability?: SandboxAvailability;
@@ -40,8 +50,66 @@ export interface ShellSandboxResult {
   backend: SandboxBackend | null;
 }
 
-async function applyCommandPolicyReadonlyRoots(
+async function configReadonlyRoots(
   spec: SandboxSpec,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  backend: SandboxBackend | null,
+): Promise<string[]> {
+  const { defaultWrite, writableRoots } = spec.filesystem;
+  const writable = (path: string) =>
+    defaultWrite === "allow" ||
+    writableRoots.some((root) => isWithinRoot(path, root));
+  const settings = canonicalizeRoot(resolveGlobalSettingsPath());
+  const dirs = new Set(
+    protectedConfigDirectories({
+      ...process.env,
+      ...env,
+      LETTA_CONFIG_DIR: getCommandPolicyConfigDir(),
+    })
+      .map(canonicalizeRoot)
+      .filter(writable),
+  );
+  const files = new Set<string>();
+  if (writable(settings)) files.add(settings);
+  if (backend === "seatbelt") spec.readonlyPathGlobs = PROJECT_CONFIG_PATTERNS;
+  if (backend === "bwrap") {
+    const context = getRuntimeContext();
+    const global = canonicalizeRoot(getCommandPolicyConfigDir());
+    for (const root of [
+      cwd,
+      env.USER_CWD,
+      context?.workingDirectory,
+      context?.workspaceSandbox?.root,
+    ]) {
+      if (!root) continue;
+      const project = canonicalizeRoot(join(root, ".letta"));
+      if (!writable(project)) continue;
+      if (project === global) files.add(join(global, "settings.local.json"));
+      else dirs.add(project);
+    }
+    await Promise.all(
+      [
+        ...Array.from(dirs, (dir) => mkdir(dir, { mode: 0o700 })),
+        ...Array.from(files, (file) =>
+          writeFile(file, "{}\n", { flag: "wx", mode: 0o600 }),
+        ),
+      ].map((operation) =>
+        operation.catch((error: NodeJS.ErrnoException) => {
+          if (
+            !["EEXIST", "ENOENT", "EROFS", "EACCES"].includes(error.code ?? "")
+          )
+            throw error;
+        }),
+      ),
+    );
+  }
+  return [...files, ...dirs];
+}
+
+async function applyPolicyReadonlyRoots(
+  spec: SandboxSpec,
+  cwd: string,
   env: NodeJS.ProcessEnv,
   backend: SandboxBackend | null,
 ): Promise<void> {
@@ -49,6 +117,10 @@ async function applyCommandPolicyReadonlyRoots(
     canonicalizeRoot(root),
   );
   const configDir = canonicalizeRoot(getCommandPolicyConfigDir(env));
+  if (hasOrgPolicyRules()) {
+    const roots = await configReadonlyRoots(spec, cwd, env, backend);
+    readonlyRoots.push(...roots);
+  }
   spec.filesystem.readonlyRoots = [
     ...new Set([...spec.filesystem.readonlyRoots, ...readonlyRoots]),
   ];
@@ -56,15 +128,36 @@ async function applyCommandPolicyReadonlyRoots(
     ...new Set([...(spec.filesystem.noUnlinkLiterals ?? []), configDir]),
   ];
   if (backend === "bwrap") {
-    const directoryRoots = getCommandPolicyDirectoryRoots(env).map((root) =>
-      canonicalizeRoot(root),
-    );
     await Promise.all(
-      directoryRoots.map((root) =>
-        mkdir(root, { recursive: true, mode: 0o700 }).catch(() => {}),
+      getCommandPolicyDirectoryRoots(env).map((root) =>
+        mkdir(canonicalizeRoot(root), { recursive: true, mode: 0o700 }).catch(
+          () => {},
+        ),
       ),
     );
   }
+}
+
+export async function applyOrgPolicySandbox(
+  launcher: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+) {
+  if (hasOrgPolicyRules()) {
+    const result = await applyShellSandbox(launcher, cwd, env, {
+      skipProcessIsolation: true,
+    });
+    if (
+      result.backend !== "seatbelt" &&
+      filePolicyRules().some((rule) => !result.backend || !rule.concrete)
+    )
+      throw new Error(FILE_POLICY_DENIAL);
+    launcher = result.launcher;
+    env = result.env;
+  }
+  const [executable, ...args] = launcher;
+  if (!executable) throw new Error("Empty launcher");
+  return { executable, args, env };
 }
 
 export async function applyShellSandbox(
@@ -123,7 +216,7 @@ export async function applyShellSandbox(
     });
     if (options.scriptWorker) spec.process.isolatePid = true;
     if (protectPolicy)
-      await applyCommandPolicyReadonlyRoots(spec, env, available.backend);
+      await applyPolicyReadonlyRoots(spec, cwd, env, available.backend);
     const wrapped = wrapLauncher(
       launcher,
       { ...spec, ...deny, ...filePolicy },
@@ -150,7 +243,7 @@ export async function applyShellSandbox(
   spec.process.isolatePid = isolatePid;
   if (options.scriptWorker) spec.process.dieWithParent = true;
   if (protectPolicy)
-    await applyCommandPolicyReadonlyRoots(spec, env, available.backend);
+    await applyPolicyReadonlyRoots(spec, cwd, env, available.backend);
   const wrapped = wrapLauncher(
     launcher,
     { ...spec, ...deny, ...filePolicy },

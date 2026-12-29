@@ -1,6 +1,7 @@
 import { appendFile, mkdir, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { assertConfigWriteAllowed } from "@/permissions/org-config-policy";
 import { assertPathAllowed } from "@/permissions/org-file-policy";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
 import { expandFilePath } from "@/utils/file-path";
@@ -29,11 +30,15 @@ export async function writeBase64File(params: {
   }
   const target = resolveBinaryWritePath(params.path);
   assertPathAllowed(target);
+  assertConfigWriteAllowed(target);
   const destination =
     params.move_to === undefined
       ? undefined
       : resolveBinaryWritePath(params.move_to);
-  if (destination !== undefined) assertPathAllowed(destination);
+  if (destination !== undefined) {
+    assertPathAllowed(destination);
+    assertConfigWriteAllowed(destination);
+  }
   const bytes = Buffer.from(params.content, "base64");
   await mkdir(path.dirname(target), { recursive: true });
   if (params.append) {

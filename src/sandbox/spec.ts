@@ -37,6 +37,7 @@ export interface SandboxSpec {
   blockedPaths?: string[];
   fileBlocker?: string;
   blockedPathGlobs?: string[];
+  readonlyPathGlobs?: string[];
   deniedExecutables?: string[];
   deniedExecutablePaths?: { path: string; target: string; blocker: string }[];
   enforcement: SandboxEnforcement;

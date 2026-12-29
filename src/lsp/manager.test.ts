@@ -3,12 +3,15 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { updateFilePolicy } from "@/permissions/org-file-policy";
+import { requireOsSandboxBackend } from "@/test-utils/sandbox-fixture";
 import { MAX_MESSAGE_BYTES } from "./client";
 import { lspManager } from "./manager";
 
 let root: string;
 const keys = [
   "PATH",
+  "LETTA_CONFIG_DIR",
   "LETTA_ENABLE_LSP",
   "LETTA_DISABLE_LSP_DOWNLOAD",
   "LSP_TEST_DIR",
@@ -32,6 +35,7 @@ beforeEach(async () => {
   saved = keys.map((key) => process.env[key]);
   root = await mkdtemp(join(tmpdir(), "lsp-child-"));
   process.env.PATH = root + delimiter + (process.env.PATH ?? "");
+  process.env.LETTA_CONFIG_DIR = join(root, "config");
   process.env.LSP_TEST_DIR = root;
   process.env.LETTA_ENABLE_LSP = "1";
   delete process.env.LETTA_DISABLE_LSP_DOWNLOAD;
@@ -62,6 +66,41 @@ async function pidIn(file: string) {
     await delay(10);
   }
 }
+
+test.skipIf(process.platform === "win32")(
+  "LSP version checks, installation and server startup cannot read blocked files",
+  async () => {
+    if (!(await requireOsSandboxBackend())) return;
+    const file = join(root, "private");
+    await writeFile(file, "restricted");
+    await updateFilePolicy([{ path: file, description: null }]);
+    const probe = `
+      let text = "";
+      try { text = fs.readFileSync(root+"/private","utf8"); } catch {}
+      fs.appendFileSync(root+"/results", text || "blocked");
+    `;
+    await executable(
+      "npm",
+      `const fs = require("node:fs"), root = process.env.LSP_TEST_DIR; ${probe}`,
+    );
+    await protocolServer(
+      "",
+      "",
+      `${probe}
+      if (process.argv.includes("--version")) process.exit(1);
+    `,
+    );
+    expect(await lspManager.touchFile("main.py", false, root)).toBe(true);
+    expect(await readFile(join(root, "results"), "utf8")).toBe(
+      "blockedblockedblocked",
+    );
+    await updateFilePolicy([]);
+    expect(await lspManager.touchFile("main.py", false, root)).toBe(true);
+    expect(await readFile(join(root, "results"), "utf8")).toEndWith(
+      "restrictedrestrictedrestricted",
+    );
+  },
+);
 
 test("100 reads share a startup, one cancellation preserves other readers, the last cancellation reaps the uninitialized server", async () => {
   await executable(
@@ -139,12 +178,17 @@ test("rejecting an oversized LSP frame reaps the server and permits a fresh star
   for (const pid of pids) expect(() => process.kill(Number(pid), 0)).toThrow();
 });
 
-async function protocolServer(onMessage: string, beforeReply = "") {
+async function protocolServer(
+  onMessage: string,
+  beforeReply = "",
+  startup = "",
+) {
   await executable(
     "pyright-langserver",
     `
-    if (process.argv.includes("--version")) process.exit(0);
     const fs = require("node:fs"), root = process.env.LSP_TEST_DIR;
+    ${startup}
+    if (process.argv.includes("--version")) process.exit(0);
     let buffer = Buffer.alloc(0);
     function send(message) {
       const body = Buffer.from(JSON.stringify({jsonrpc:"2.0", ...message}));
