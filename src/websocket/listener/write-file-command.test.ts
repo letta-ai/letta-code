@@ -71,6 +71,13 @@ describe("listener write_file", () => {
       { path: blocked, content: "replacement" },
       { path: "$HOME/blocked", content: "replacement" },
       { path: blocked, ...binary },
+      { path: join(root, "config", "settings.json"), content: "{}" },
+      {
+        path: partial,
+        ...binary,
+        append: true,
+        move_to: "~/config/mods/demo.ts",
+      },
       { path: partial, ...binary, append: true, move_to: "~/blocked" },
     ]) {
       await harness.send({ ...command, request_id: "blocked" });

@@ -14,6 +14,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildClientSkillsPayload } from "@/agent/client-skills";
 import { spawnManagedWorkloadProcess } from "@/agent/subagents/subagent-process";
+import { executeCommandHook } from "@/hooks/executor";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { requireOsSandboxBackend } from "@/test-utils/sandbox-fixture";
 import { executeExternalToolRequest } from "@/tools/external-tool-execution";
@@ -40,6 +41,7 @@ import { releaseToolExecutionContext } from "@/tools/tool-context-retention";
 import { TOOL_DEFINITIONS } from "@/tools/tool-definitions";
 import { checkPermission } from "./checker";
 import { evaluateCommandPolicyHook } from "./command-policy-hook";
+import { updateCommandPolicy } from "./org-command-policy";
 import {
   FILE_POLICY_DENIAL,
   getBlockedPaths,
@@ -298,6 +300,9 @@ test("artifact aliases enforce the policy under the artifact root", async () => 
         path: "external/artifacts/alias/new",
         content: "blocked",
       }),
+    ).rejects.toThrow(FILE_POLICY_DENIAL);
+    await expect(
+      write_artifact_file({ path: ".letta/settings.json", content: "{}" }),
     ).rejects.toThrow(FILE_POLICY_DENIAL);
     expect((await read_artifact_file({ path: "visible" })).content).toBe(
       "match allowed",
@@ -666,5 +671,172 @@ test.skipIf(process.platform !== "darwin")(
     )
       return;
     expect(await readFile(join(repo, "future/notes"), "utf8")).toBe("ok\n");
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "command hooks respect file masks and command shims until rules are cleared",
+  async () => {
+    if (!(await requireOsSandboxBackend())) return;
+    const run = (command: string) =>
+      executeCommandHook(
+        { type: "command", command, quiet: true },
+        {
+          event_type: "SessionStart",
+          working_directory: repo,
+          is_new_session: false,
+        },
+        repo,
+      );
+    await updateFilePolicy(entries(join(repo, "private")));
+    const result = await run('cat private; printf "%s" "$LETTA_HOOK_EVENT"');
+    expect(result.stdout).toBe("SessionStart");
+    await updateFilePolicy([]);
+    await updateCommandPolicy([{ command: "cat private", description: null }]);
+    expect((await run("cat private")).stderr).toContain(
+      "Blocked by organization command policy",
+    );
+    await updateCommandPolicy([]);
+    expect((await run("cat private")).stdout).toBe("match restricted");
+  },
+);
+
+test("native writes and edits protect settings and mods only while organization rules are active", async () => {
+  const config = join(dir, "config");
+  const global = join(config, "settings.json");
+  const project = join(repo, ".letta");
+  await mkdir(project);
+  await mkdir(join(config, "mods"));
+  await symlink(
+    join(config, "mods"),
+    join(repo, "mod-link"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  await writeFile(global, "{}");
+  const { contextId } = await prepareToolExecutionContextForSpecificTools(
+    ["Write", "Edit"],
+    { workingDirectory: repo, permissionModeState: { mode: "unrestricted" } },
+  );
+  const options = { toolContextId: contextId };
+  const write = {
+    file_path: join(project, "settings.local.json"),
+    content: "{}",
+  };
+  const edit = {
+    file_path: global,
+    old_string: "{}",
+    new_string: '{"hooks":{}}',
+  };
+  try {
+    for (const policy of ["file", "command"]) {
+      if (policy === "command") {
+        await updateFilePolicy([]);
+        await updateCommandPolicy([{ command: "git push", description: null }]);
+      }
+      for (const file_path of [
+        global,
+        ".letta/settings.json",
+        ".letta/settings.local.json",
+        "nested/.letta/settings.extra.json",
+        "mod-link/new.ts",
+        ".letta/mods/demo.ts",
+        join(config, "mods", "demo.ts"),
+      ]) {
+        expect(
+          checkPermission("Write", { file_path }, {}, repo, {
+            mode: "unrestricted",
+          }).decision,
+          file_path,
+        ).toBe("deny");
+        expect(
+          checkPermission("Read", { file_path }, {}, repo, {
+            mode: "unrestricted",
+          }).decision,
+          file_path,
+        ).toBe("allow");
+      }
+      expect(
+        checkPermission(
+          "ApplyPatch",
+          {
+            input:
+              "*** Begin Patch\n*** Update File: visible\n*** Move to: .letta/settings.json\n*** End Patch",
+          },
+          {},
+          repo,
+          { mode: "unrestricted" },
+        ).decision,
+      ).toBe("deny");
+      expect((await executeTool("Write", write, options)).status).toBe("error");
+      expect((await executeTool("Edit", edit, options)).status).toBe("error");
+      expect(await readFile(global, "utf8")).toBe("{}");
+      await expect(stat(write.file_path)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    }
+    await updateCommandPolicy([]);
+    expect((await executeTool("Write", write, options)).status).toBe("success");
+    expect((await executeTool("Edit", edit, options)).status).toBe("success");
+    expect(await readFile(global, "utf8")).toBe(edit.new_string);
+    expect(await readFile(write.file_path, "utf8")).toBe("{}");
+  } finally {
+    releaseToolExecutionContext(contextId);
+  }
+});
+
+test.skipIf(process.platform === "win32")(
+  "the sandbox preserves readable settings and prevents creating hook and mod configuration",
+  async () => {
+    const global = join(dir, "config", "settings.json");
+    await writeFile(global, "{}");
+    await mkdir(join(repo, ".letta"));
+    await writeFile(join(repo, ".letta", "settings.json"), "{}");
+    if (
+      !(await runPolicyShell([
+        'test "$(cat ../config/settings.json)" = "{}" || exit 1',
+        "echo changed > ../config/settings.json && exit 2",
+        "mkdir -p ../config/mods && echo changed > ../config/mods/new.ts && exit 3",
+        "echo changed > .letta/settings.json && exit 4",
+        "echo changed > .letta/settings.local.json && exit 5",
+        "mkdir -p .letta/mods && echo changed > .letta/mods/new.ts && exit 6",
+        "mv .letta relocated && exit 7",
+        "echo ok > settings.json",
+      ]))
+    )
+      return;
+    expect(await readFile(global, "utf8")).toBe("{}");
+    expect(await readFile(join(repo, "settings.json"), "utf8")).toBe("ok\n");
+    await updateFilePolicy([]);
+    await updateCommandPolicy([{ command: "git push", description: null }]);
+    await rm(join(repo, ".letta"), { recursive: true });
+    await runPolicyShell([
+      "mkdir -p .letta && echo changed > .letta/settings.json && exit 1",
+      "echo changed > ../config/settings.json && exit 2",
+      "echo ok > visible",
+    ]);
+    await updateCommandPolicy([]);
+    await mkdir(join(repo, ".letta"), { recursive: true });
+    await runPolicyShell(["echo '{}' > .letta/settings.local.json"]);
+    expect(
+      await readFile(join(repo, ".letta/settings.local.json"), "utf8"),
+    ).toBe("{}\n");
+  },
+);
+
+test.skipIf(process.platform !== "linux")(
+  "command hooks do not run without an enforceable file sandbox",
+  async () => {
+    await updateFilePolicy(entries("*.pem"));
+    const result = await executeCommandHook(
+      { type: "command", command: "cat key.pem", quiet: true },
+      {
+        event_type: "SessionStart",
+        working_directory: repo,
+        is_new_session: false,
+      },
+      repo,
+    );
+    expect(result.error).toContain(FILE_POLICY_DENIAL);
+    expect(result.stdout).toBe("");
   },
 );

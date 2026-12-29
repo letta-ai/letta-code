@@ -5,6 +5,7 @@ import { evaluateCommandPolicyWriteGuard } from "./command-policy-write-guard";
 import { extractApplyPatchPaths } from "./cross-agent-guard";
 import { expandPathArgs } from "./file-path-args";
 import { isWindowsContext } from "./matcher";
+import { hasOrgPolicyRules, isProtectedConfigPath } from "./org-config-policy";
 import {
   FILE_POLICY_DENIAL,
   filePolicyRules,
@@ -84,8 +85,10 @@ export function evaluateFilePolicyGuard(
   args: ToolArgs,
   cwd: string,
 ) {
-  if (!getBlockedPaths().length) return null;
-  const paths = targets(canonicalToolName(toolName), args, cwd);
+  const tool = canonicalToolName(toolName);
+  const write = tool === "Write" || tool === "Edit" || tool === "ApplyPatch";
+  if (!getBlockedPaths().length && !(write && hasOrgPolicyRules())) return null;
+  const paths = targets(tool, args, cwd);
   if (!paths.length) return null;
   const windows = isWindowsContext(cwd);
   const rules = filePolicyRules(windows);
@@ -94,6 +97,9 @@ export function evaluateFilePolicyGuard(
     const resolved = windows ? win32.resolve(cwd, path) : resolve(cwd, path);
     const expanded = expandFilePath(path, cwd);
     if (
+      (write &&
+        (isProtectedConfigPath(resolved) ||
+          (expanded !== resolved && isProtectedConfigPath(expanded)))) ||
       isPathBlocked(resolved, rules) ||
       (expanded !== resolved && isPathBlocked(expanded, rules))
     ) {

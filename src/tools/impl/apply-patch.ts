@@ -1,5 +1,6 @@
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
+import { assertConfigWriteAllowed } from "@/permissions/org-config-policy";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
 import { readUtf8TextStrict, writeUtf8Text } from "@/utils/text-files";
 import { validateRequiredParams } from "./validation.js";
@@ -77,7 +78,7 @@ export async function apply_patch(
   }
 
   const cwd = getCurrentWorkingDirectory();
-  verifyNoDuplicatePaths(cwd, operations);
+  validatePatchPaths(cwd, operations);
   const affected: AffectedPaths = { added: [], modified: [], deleted: [] };
 
   for (const op of operations) {
@@ -425,14 +426,14 @@ function resolvePatchPath(cwd: string, patchPath: string): string {
   return path.isAbsolute(patchPath) ? patchPath : path.resolve(cwd, patchPath);
 }
 
-function verifyNoDuplicatePaths(
-  cwd: string,
-  operations: FileOperation[],
-): void {
+function validatePatchPaths(cwd: string, operations: FileOperation[]): void {
   const seen = new Set<string>();
   for (const op of operations) {
     const patchPath = op.kind === "update" ? op.fromPath : op.path;
     const resolved = resolvePatchPath(cwd, patchPath);
+    assertConfigWriteAllowed(resolved);
+    if (op.kind === "update" && op.toPath)
+      assertConfigWriteAllowed(resolvePatchPath(cwd, op.toPath));
     if (seen.has(resolved)) {
       throw new Error(`multiple operations target ${patchPath}`);
     }

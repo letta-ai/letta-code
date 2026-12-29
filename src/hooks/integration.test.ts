@@ -9,7 +9,9 @@ import {
   runPreToolUseHooks,
   runUserPromptSubmitHooks,
 } from "@/hooks";
+import { saveHooksToLocation } from "@/hooks/writer";
 import { permissionMode } from "@/permissions/mode";
+import { updateCommandPolicy } from "@/permissions/org-command-policy";
 import { settingsManager } from "@/settings-manager";
 import { workspaceKey } from "@/utils/workspace-trust";
 
@@ -19,6 +21,7 @@ describe.skipIf(isWindows)("Hooks Integration Tests", () => {
   let tempDir: string;
   let fakeHome: string;
   let originalHome: string | undefined;
+  let originalConfig: string | undefined;
 
   beforeEach(async () => {
     permissionMode.setMode("standard");
@@ -34,6 +37,8 @@ describe.skipIf(isWindows)("Hooks Integration Tests", () => {
     mkdirSync(tempDir, { recursive: true });
     originalHome = process.env.HOME;
     process.env.HOME = fakeHome;
+    originalConfig = process.env.LETTA_CONFIG_DIR;
+    process.env.LETTA_CONFIG_DIR = join(fakeHome, ".letta");
 
     await settingsManager.initialize();
     settingsManager.updateSettings({
@@ -45,6 +50,8 @@ describe.skipIf(isWindows)("Hooks Integration Tests", () => {
     await settingsManager.reset();
 
     process.env.HOME = originalHome;
+    if (originalConfig === undefined) delete process.env.LETTA_CONFIG_DIR;
+    else process.env.LETTA_CONFIG_DIR = originalConfig;
     try {
       const baseDir = join(tempDir, "..");
       rmSync(baseDir, { recursive: true, force: true });
@@ -59,6 +66,24 @@ describe.skipIf(isWindows)("Hooks Integration Tests", () => {
       JSON.stringify({ hooks }),
     );
   }
+
+  test("host settings saves still persist hooks under organization policy", async () => {
+    await updateCommandPolicy([{ command: "git push", description: null }]);
+    const hooks = {
+      SessionStart: [
+        { hooks: [{ type: "command" as const, command: "echo ready" }] },
+      ],
+    };
+    await saveHooksToLocation(hooks, "user", tempDir);
+    await saveHooksToLocation(hooks, "project", tempDir);
+    await settingsManager.flush();
+    for (const root of [fakeHome, tempDir]) {
+      const settings = await Bun.file(
+        join(root, ".letta", "settings.json"),
+      ).json();
+      expect(settings.hooks).toEqual(hooks);
+    }
+  });
 
   describe("PreToolUse hooks", () => {
     test("blocks tool execution (exit 2)", async () => {

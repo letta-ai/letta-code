@@ -1,6 +1,7 @@
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { experimentManager } from "@/experiments/manager";
+import { assertConfigWriteAllowed } from "@/permissions/org-config-policy";
 import { assertPathAllowed } from "@/permissions/org-file-policy";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { validateRequiredParams } from "./validation";
@@ -119,6 +120,7 @@ export async function write_artifact_file(
   validateRequiredParams(args, ["path", "content"], "write_artifact_file");
   const { absolutePath, relativePath } = resolveArtifactPath(args.path);
   const encoding = getEncoding(args.encoding);
+  assertConfigWriteAllowed(absolutePath);
   const buffer = Buffer.from(args.content, encoding);
   await mkdir(dirname(absolutePath), { recursive: true });
   await writeFile(absolutePath, buffer);
