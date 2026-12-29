@@ -567,6 +567,12 @@ async function launchSession(
     toolNames: new Map(),
   };
   sessions.set(sessionId, session);
+  const failInput = (error: unknown) => {
+    if (session.settled || abortController.signal.aborted) return;
+    lifecycle.handle({ type: "error", error: errorMessage(error) });
+    abortController.abort(error);
+  };
+  transport.process.stdin.on("error", failInput);
   lifecycle.onTerminal((outcome) => settleOutcome(session, outcome));
   transport.process.stderr.setEncoding("utf8");
   transport.process.stderr.on("data", (chunk: string) => {
@@ -680,8 +686,7 @@ async function launchSession(
   try {
     await writeInput(session, options.prompt, options.images);
   } catch (error) {
-    lifecycle.handle({ type: "error", error: errorMessage(error) });
-    abortController.abort(error);
+    failInput(error);
     await transport.completion.catch(() => undefined);
     throw error;
   }
@@ -797,6 +802,7 @@ async function steerSession(
     const response = new Promise<void>((resolve, reject) => {
       session.pendingControls.set(requestId, { resolve, reject });
     });
+    response.catch(() => undefined);
     session.pendingSteers++;
     session.interruptible = false;
     const resultCount = session.resultCount;
