@@ -342,7 +342,7 @@ export async function launchRemoteExternalCodingAgent(
   params: RemoteExternalCodingAgentLaunch,
   deps: RemoteExternalCodingAgentDeps,
 ): Promise<SubagentLaunchResult> {
-  const { type, computer, parentScope } = params;
+  const { type, computer, parentScope, forwardedSkills } = params;
   if (type === "opencode" && isCloudEnvironmentSelector(computer)) {
     return {
       success: false,
@@ -490,9 +490,7 @@ export async function launchRemoteExternalCodingAgent(
             ? { reasoning_effort: params.reasoningEffort }
             : {}),
           ...(params.mcp ? { mcp: params.mcp } : {}),
-          ...(params.forwardedSkills && {
-            forwarded_skills: params.forwardedSkills,
-          }),
+          ...(forwardedSkills && { forwarded_skills: forwardedSkills }),
           ...(githubRepositories?.length && {
             cloud_skill_repositories: githubRepositories.map(
               ({ repo }) => repo,
