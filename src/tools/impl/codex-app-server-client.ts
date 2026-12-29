@@ -25,6 +25,8 @@ export interface CodexAppServerTransport {
   exited?: Promise<CodexExit>;
 }
 interface PendingRequest {
+  turnId?: string;
+  interrupt: boolean;
   resolve: (value: Record<string, unknown>) => void;
   reject: (error: Error) => void;
 }
@@ -96,8 +98,21 @@ export class CodexAppServerClient {
     this.notify("initialized", {});
   }
 
-  request(method: string, params: Record<string, unknown>) {
-    return this.sendRequest(method, params, "required");
+  request(
+    method: string,
+    params: Record<string, unknown>,
+    onAccepted?: () => void,
+  ) {
+    return this.sendRequest(method, params, "required", onAccepted);
+  }
+
+  finishTurn(turnId: string): void {
+    for (const [id, request] of this.pending) {
+      if (request.turnId !== turnId) continue;
+      this.pending.delete(id);
+      if (request.interrupt) request.resolve({});
+      else request.reject(new Error("Turn ended before steer acknowledgment"));
+    }
   }
 
   requestOptional(method: string, params: Record<string, unknown>) {
@@ -108,20 +123,39 @@ export class CodexAppServerClient {
     method: string,
     params: Record<string, unknown>,
     mode: "required" | "optional",
+    onAccepted?: () => void,
   ): Promise<Record<string, unknown>> {
     if (this.closeError) return Promise.reject(this.closeError);
     const id = this.nextRequestId++;
-    let timeout: ReturnType<typeof setTimeout>;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     return new Promise<Record<string, unknown>>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      timeout = setTimeout(
-        () => {
-          this.pending.delete(id);
-          reject(new Error(`Codex app-server request ${method} timed out`));
-          if (mode === "required") this.dispose();
+      const interrupt = method === "turn/interrupt";
+      const turnId = interrupt
+        ? params.turnId
+        : method === "turn/steer"
+          ? params.expectedTurnId
+          : undefined;
+      this.pending.set(id, {
+        turnId: typeof turnId === "string" ? turnId : undefined,
+        interrupt,
+        resolve(value) {
+          onAccepted?.();
+          resolve(value);
         },
-        mode === "optional" ? 10_000 : APP_SERVER_RPC_TIMEOUT_MS,
-      );
+        reject,
+      });
+      if (method !== "turn/steer") {
+        timeout = setTimeout(
+          () => {
+            const error = new Error(
+              `Codex app-server request ${method} timed out`,
+            );
+            if (mode === "required" && !interrupt) this.close(undefined, error);
+            else reject(error);
+          },
+          mode === "optional" ? 10_000 : APP_SERVER_RPC_TIMEOUT_MS,
+        );
+      }
       this.transport.stdin.write(
         `${JSON.stringify({ id, method, params })}\n`,
         (error) => {
@@ -166,7 +200,7 @@ export class CodexAppServerClient {
     );
   }
 
-  private close(exit?: CodexExit): void {
+  private close(exit?: CodexExit, reason?: Error): void {
     if (this.closeError) return;
     clearTimeout(this.stdoutCloseTimer);
     this.stdoutCloseTimer = undefined;
@@ -176,9 +210,11 @@ export class CodexAppServerClient {
       : exit?.code != null
         ? ` (exit code ${exit.code}${exit.code === 143 ? "; possibly out of memory" : ""})`
         : "";
-    const error = new Error(
-      `Codex app-server closed${exitDetail}${detail ? `: ${detail}` : ""}`,
-    );
+    const error =
+      reason ??
+      new Error(
+        `Codex app-server closed${exitDetail}${detail ? `: ${detail}` : ""}`,
+      );
     this.closeError = error;
     this.transport.kill?.();
     for (const pending of this.pending.values()) pending.reject(error);

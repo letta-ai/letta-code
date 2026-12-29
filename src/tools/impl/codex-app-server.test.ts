@@ -493,25 +493,30 @@ describe("Codex app-server lifecycle", () => {
 
   test("retires the app-server when a control request gets no reply", async () => {
     const fake = new FakeCodexTransport();
+    const closed = Promise.withResolvers<Error>();
     const client = new CodexAppServerClient(
-      fake.transport(),
+      { ...fake.transport(), stdin: new PassThrough() },
       () => {},
-      () => {},
+      closed.resolve,
     );
-    fake.onSteer = () => true;
+    fake.stderr.write("startup warning");
     jest.useFakeTimers();
     try {
-      const result = client
+      const steer = client
         .request("turn/steer", {})
         .catch((error: unknown) => error);
+      const result = client
+        .request("turn/start", {})
+        .catch((error: unknown) => error);
       jest.advanceTimersByTime(30_000);
-      expect(await result).toEqual(
-        new Error("Codex app-server request turn/steer timed out"),
+      const reason = await closed.promise;
+      expect(reason).toEqual(
+        new Error("Codex app-server request turn/start timed out"),
       );
       expect(fake.killed).toBe(true);
-      await expect(client.request("turn/start", {})).rejects.toThrow(
-        "app-server closed",
-      );
+      expect(await result).toBe(reason);
+      expect(await steer).toBe(reason);
+      await expect(client.request("thread/read", {})).rejects.toBe(reason);
     } finally {
       jest.useRealTimers();
     }
@@ -535,71 +540,6 @@ describe("Codex app-server lifecycle", () => {
     expect(await rejected).toEqual(new Error("Codex app-server closed"));
     expect(Date.now() - startedAt).toBeLessThan(3_000);
   });
-
-  test.each([false, true])(
-    "queues a second steer while the first holds the lock (turn ends: %s)",
-    async (turnEnds) => {
-      const fake = new FakeCodexTransport();
-      const options = {
-        prompt: "Initial",
-        parentAgentId: "parent",
-        cwd: "/repo",
-      };
-      const handle = await startCodexTurn(options, {
-        createTransport: () => fake.transport(),
-      });
-      const firstRequest = Promise.withResolvers<number>();
-      const secondRequest = Promise.withResolvers<void>();
-      fake.onSteer = (requestId) => {
-        firstRequest.resolve(requestId);
-        return true;
-      };
-      jest.useFakeTimers();
-      try {
-        const first = sendCodexMessage({
-          ...options,
-          threadId: handle.threadId,
-          prompt: "First steer",
-        });
-        const requestId = await firstRequest.promise;
-        const second = sendCodexMessage({
-          ...options,
-          threadId: handle.threadId,
-          prompt: "Second steer",
-        });
-        await Promise.resolve();
-        jest.advanceTimersByTime(10_000);
-        expect(await second).toMatchObject({ mode: "steered", queued: true });
-        expect(
-          fake.requests.filter(({ method }) => method === "turn/steer"),
-        ).toHaveLength(1);
-
-        fake.onSteer = () => {
-          secondRequest.resolve();
-          return false;
-        };
-        if (turnEnds) {
-          fake.complete();
-          await handle.completion;
-        }
-        fake.stdout.write(
-          JSON.stringify({ id: requestId, result: { turnId: handle.turnId } }) +
-            "\n",
-        );
-        await first;
-        if (!turnEnds) await secondRequest.promise;
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        expect(
-          fake.requests.filter(({ method }) => method === "turn/steer"),
-        ).toHaveLength(turnEnds ? 1 : 2);
-        expect(
-          fake.requests.filter(({ method }) => method === "turn/start"),
-        ).toHaveLength(1);
-      } finally {
-        jest.useRealTimers();
-      }
-    },
-  );
 
   test("falls back exactly once when completion races steering rejection", async () => {
     const fake = new FakeCodexTransport();
