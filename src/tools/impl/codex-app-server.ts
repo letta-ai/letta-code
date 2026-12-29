@@ -35,8 +35,8 @@ import {
 } from "./codex-model-catalog";
 import { SessionCreations } from "./codex-session-creation";
 import {
-  waitForRejectedCodexSteer,
-  withCodexSteerReceipt,
+  steerTurn,
+  type TurnInput,
   withSessionLock,
 } from "./codex-steer-receipt";
 import {
@@ -58,12 +58,14 @@ import {
 import { withExternalWorkerSessionId } from "./external-worker-session-prompt";
 
 interface TurnOutcome {
+  queued?: Set<TurnInput>;
   result: SubagentResult;
   capacityFailure: boolean;
   ranTool: boolean;
   steered: boolean;
 }
 interface TurnWaiter {
+  queued: Set<TurnInput>;
   turnId: string;
   execution: CodexTurnLifecycle;
   resolve: (value: TurnOutcome) => void;
@@ -175,7 +177,9 @@ function failSession(session: CodexSession, error: Error): void {
       model: waiter.model,
       report: waiter.latestAgentMessage ?? "",
       success: false,
-      error: error.message,
+      error: waiter.queued.size
+        ? `Queued message delivery failed: ${error.message}`
+        : error.message,
       durationMs: Date.now() - waiter.startedAt,
     },
     capacityFailure: false,
@@ -266,11 +270,13 @@ function settleTurn(
   const status = readString(turn, "status");
   const completed = status === "completed";
   session.finishedTurns.add(turnId);
+  session.client.finishTurn(turnId);
   const report = turnReport(params) || waiter.latestAgentMessage || "";
   if (report.trim()) waiter.execution.modelOutput();
   const turnError = asRecord(turn?.error);
   const failure = turnFailureMessage(turnError, waiter.errors);
   waiter.resolve({
+    queued: waiter.queued,
     result: {
       agentId: `codex_${session.threadId}`,
       runtimeSessionId: session.threadId,
@@ -614,7 +620,7 @@ type TurnListeners = TurnListenerOptions & {
 
 async function startTurnAttempt(
   session: CodexSession,
-  prompt: string,
+  input: TurnInput,
   startedAt: number,
   listeners: TurnListeners,
   execution: CodexTurnLifecycle,
@@ -625,7 +631,7 @@ async function startTurnAttempt(
   clearIdleSessionCleanup(session);
   const response = await session.client.request("turn/start", {
     threadId: session.threadId,
-    input: textInput(prompt, listeners.imagePaths),
+    input,
     effort: listeners.reasoningEffort,
     cwd: session.cwd,
     approvalPolicy: "never",
@@ -637,6 +643,7 @@ async function startTurnAttempt(
   const outcome = new Promise<TurnOutcome>((resolve) => {
     session.activeTurnId = turnId;
     session.activeWaiter = {
+      queued: new Set(),
       turnId,
       execution,
       resolve,
@@ -672,9 +679,10 @@ async function startTurnUnlocked(
   };
   const abortStartup = () => session.client.dispose();
   signal?.addEventListener("abort", abortStartup, { once: true });
+  let input = textInput(prompt, listeners.imagePaths);
   const first = await startTurnAttempt(
     session,
-    prompt,
+    input,
     startedAt,
     listeners,
     execution,
@@ -705,39 +713,56 @@ async function startTurnUnlocked(
   };
   void (async () => {
     let attempt = first;
-    for (let retry = 0; ; retry++) {
+    let retry = 0;
+    const running = () =>
+      !interrupted &&
+      !signal?.aborted &&
+      !execution.lifecycle.outcome &&
+      !session.stopRequested;
+    for (;;) {
       const outcome = await attempt.outcome;
-      if (!outcome.capacityFailure)
-        return finish(outcome.result, attempt.turnId);
-      const delay = CAPACITY_RETRY_DELAYS_MS[retry];
-      const canRetry = () =>
-        !interrupted &&
-        !execution.lifecycle.outcome &&
-        !signal?.aborted &&
-        !outcome.ranTool &&
-        !outcome.steered;
-      if (delay === undefined || !canRetry()) {
-        return finish(capacityResult(outcome.result), attempt.turnId);
+      const queued = outcome.queued;
+      if (queued?.size && running()) {
+        input = [...queued].flat();
+        retry = 0;
+      } else {
+        if (!outcome.capacityFailure)
+          return finish(outcome.result, attempt.turnId);
+        const delay = CAPACITY_RETRY_DELAYS_MS[retry++];
+        if (
+          delay === undefined ||
+          !running() ||
+          outcome.ranTool ||
+          outcome.steered
+        )
+          return finish(capacityResult(outcome.result), attempt.turnId);
+        await session.sleep(delay);
       }
       execution.recordRetryReport(outcome.result.report);
-      await session.sleep(delay);
-      if (!canRetry())
-        return finish(capacityResult(outcome.result), attempt.turnId);
       try {
-        attempt = await withSessionLock(session, async () => {
-          if (!canRetry()) return attempt;
-          const next = await startTurnAttempt(
+        const next = await withSessionLock(session, async () => {
+          if (!running()) return;
+          const started = await startTurnAttempt(
             session,
-            prompt,
+            input,
             startedAt,
             listeners,
             execution,
           );
-          lastTurnId = next.turnId;
+          lastTurnId = started.turnId;
           replayPendingNotifications(session);
-          return next;
+          return started;
         });
-      } catch {
+        if (!next)
+          return finish(
+            outcome.capacityFailure
+              ? capacityResult(outcome.result)
+              : outcome.result,
+            attempt.turnId,
+          );
+        attempt = next;
+      } catch (error) {
+        if (queued?.size || session.client.closeError) throw error;
         return finish(capacityResult(outcome.result), attempt.turnId);
       }
       if (interrupted || signal?.aborted) abort();
@@ -886,56 +911,37 @@ async function sendMessage(
   const { threadId } = session;
   const { signal } = options;
   try {
-    const receipt = await withCodexSteerReceipt<
-      CodexMessageReceipt | undefined
-    >((delivery) => {
-      const initialTurnId = session.activeTurnId;
-      const queuedReceipt = (turnId: string): CodexMessageReceipt => ({
-        mode: "steered",
-        threadId,
-        turnId,
-        queued: true,
-      });
-      if (initialTurnId) delivery.startWaiting(queuedReceipt(initialTurnId));
-      return withSessionLock(session, async () => {
+    for (;;) {
+      const action = await withSessionLock(session, async () => {
         signal?.throwIfAborted();
-        if (canRetry && !delivery.queued && session.client.closeError)
-          return undefined;
-        const activeTurnId = session.activeTurnId;
-        if (delivery.queued && activeTurnId !== initialTurnId)
-          throw new Error("Turn ended before queued message could steer it");
-        if (activeTurnId) {
-          delivery.startWaiting(queuedReceipt(activeTurnId));
-          try {
-            await session.client.request("turn/steer", {
-              threadId,
-              expectedTurnId: activeTurnId,
-              input: textInput(options.prompt, options.imagePaths),
-            });
-            if (session.activeWaiter?.turnId === activeTurnId) {
-              session.activeWaiter.steered = true;
-            }
-            return { mode: "steered", threadId, turnId: activeTurnId };
-          } catch (error) {
-            if (delivery.queued) throw error;
-            delivery.stopWaiting();
-            await waitForRejectedCodexSteer(session, activeTurnId, error);
-          }
+        if (session.client.closeError) {
+          if (canRetry) return undefined;
+          throw session.client.closeError;
         }
-        delivery.stopWaiting();
-        signal?.throwIfAborted();
+        if (session.activeWaiter) {
+          return {
+            steer: steerTurn(
+              session,
+              session.activeWaiter,
+              textInput(options.prompt, options.imagePaths),
+            ),
+          };
+        }
         if (!session.execution?.lifecycle.waiting)
           updateExternalTraceTask(threadId, options.traceContext);
         const turn = await startExecutionTurn(session, options, signal);
         signal?.throwIfAborted();
         return {
-          mode: turn.continued ? "continued" : "new_turn",
+          mode: turn.continued ? ("continued" as const) : ("new_turn" as const),
           lifecycle: turn.execution.lifecycle,
           ...turn.handle,
         };
       });
-    });
-    return receipt ?? sendMessage(options, deps, false);
+      if (!action) return sendMessage(options, deps, false);
+      if (!("steer" in action)) return action;
+      const receipt = await action.steer;
+      if (receipt) return receipt;
+    }
   } catch (error) {
     if (!session.execution && sessions.get(session.threadId) === session) {
       scheduleIdleSessionCleanup(session);
