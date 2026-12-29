@@ -1,11 +1,21 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
-import { writeFile } from "node:fs/promises";
+import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { updateFilePolicy } from "@/permissions/org-file-policy";
+import {
+  getCommandPolicyPath,
+  updateCommandPolicy,
+} from "@/permissions/org-command-policy";
+import {
+  getFilePolicyPath,
+  updateFilePolicy,
+} from "@/permissions/org-file-policy";
+import { runWithRuntimeContext } from "@/runtime-context";
 import {
   createTempDirTracker,
   requireOsSandboxBackend,
 } from "@/test-utils/sandbox-fixture";
+import * as shellSandbox from "@/tools/impl/shell-sandbox";
+import { runScriptWorker } from "./script-sandbox";
 import { executeToolScript, executeWorkflow } from "./workflow-engine";
 
 const dirs = createTempDirTracker();
@@ -110,17 +120,83 @@ test.skipIf(process.platform !== "linux")(
 );
 
 test.skipIf(process.platform !== "linux")(
-  "an unavailable sandbox never runs a protected script",
+  "without a backend, only scripts with no restrictions can run",
   async () => {
     const path = process.env.PATH;
     try {
       process.env.PATH = dirs.makeTempDir();
-      await expect(executeToolScript({ script: "return 42" })).rejects.toThrow(
-        "Script execution denied",
-      );
+      const run = () => executeToolScript({ script: "return 42" });
+      await expect(run()).rejects.toThrow("Script execution denied");
+
+      await updateFilePolicy([]);
+      await updateCommandPolicy([{ command: "git push", description: null }]);
+      await expect(run()).rejects.toThrow("Script execution denied");
+
+      await updateCommandPolicy([]);
+      expect(await run()).toBe(42);
+
+      const isolationRoot = dirs.makeTempDir();
+      const root = join(isolationRoot, "workspace");
+      await mkdir(root);
+      await expect(
+        runWithRuntimeContext(
+          { workspaceSandbox: { root, isolationRoot } },
+          run,
+        ),
+      ).rejects.toThrow("workspace sandbox requires a kernel sandbox backend");
     } finally {
       if (path === undefined) delete process.env.PATH;
       else process.env.PATH = path;
+    }
+  },
+);
+
+test("invalid or unreadable policies fail closed before a script runs", async () => {
+  const config = dirs.makeTempDir();
+  process.env.LETTA_CONFIG_DIR = config;
+  await mkdir(join(config, "policy"));
+  await writeFile(getFilePolicyPath(), "{}");
+  const run = () => executeToolScript({ script: "return 42" });
+  await expect(run()).rejects.toThrow("Invalid organization file policy");
+  await writeFile(getFilePolicyPath(), "[]");
+  await mkdir(getCommandPolicyPath());
+  await expect(run()).rejects.toThrow();
+});
+
+test.skipIf(process.platform === "win32")(
+  "the watchdog tolerates a host pause during sleep but stops a busy worker",
+  async () => {
+    const sandbox = spyOn(shellSandbox, "applyShellSandbox").mockImplementation(
+      async (launcher, _cwd, env) => ({ launcher, env, backend: "bwrap" }),
+    );
+    const run = (script: string, sleep: () => void) =>
+      runScriptWorker(
+        {
+          script,
+          filename: "watchdog.js",
+          workflow: false,
+          builtinToolNames: [],
+        },
+        { sleep, log() {} },
+        new AbortController().signal,
+        { getBudgetError: () => undefined, onBudgetObserved() {} },
+      );
+    jest.useFakeTimers();
+    try {
+      const result = await run("await sleep(60_000); return 42", () => {
+        jest.setSystemTime(Date.now() + 60_000);
+        jest.advanceTimersToNextTimer();
+      });
+      expect(result).toBe(42);
+
+      await expect(
+        run("sleep(60_000); while (true) {}", () => {
+          jest.advanceTimersByTime(30_000);
+        }),
+      ).rejects.toThrow("Script worker timed out.");
+    } finally {
+      jest.useRealTimers();
+      sandbox.mockRestore();
     }
   },
 );

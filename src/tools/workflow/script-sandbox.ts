@@ -123,10 +123,10 @@ export async function runScriptWorker(
     completion.reject(error);
   };
   const abort = () => fail(signal.reason);
-  const timeout = setTimeout(
-    () => fail(new Error("Script worker timed out.")),
-    30_000,
-  );
+  let missedHeartbeats = 0;
+  const watchdog = setInterval(() => {
+    if (++missedHeartbeats >= 6) fail(new Error("Script worker timed out."));
+  }, 5_000);
   signal.addEventListener("abort", abort, { once: true });
   child.once("error", fail);
   child.stdin.on("error", fail);
@@ -149,7 +149,8 @@ export async function runScriptWorker(
     if (stopped) return;
     if (!isRecord(message)) throw new Error("Invalid script worker request.");
     if (message.heartbeat === true) {
-      timeout.refresh();
+      missedHeartbeats = 0;
+      watchdog.refresh();
       return;
     }
     if (message.done === true) {
@@ -225,7 +226,7 @@ export async function runScriptWorker(
     return await completion.promise;
   } finally {
     stopped = true;
-    clearTimeout(timeout);
+    clearInterval(watchdog);
     signal.removeEventListener("abort", abort);
     if (child.pid && child.exitCode === null) {
       try {
