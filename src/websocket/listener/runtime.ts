@@ -174,6 +174,32 @@ function cancelWorktreeWatcherIdleStop(
   }
 }
 
+const recoveryPins = new WeakMap<
+  ConversationRuntime,
+  { count: number; evictionRequested: boolean }
+>();
+
+export async function withRecoveryPin<T>(
+  runtime: ConversationRuntime,
+  recover: () => Promise<T>,
+): Promise<T> {
+  const pin = recoveryPins.get(runtime) ?? {
+    count: 0,
+    evictionRequested: false,
+  };
+  recoveryPins.set(runtime, pin);
+  pin.count++;
+  try {
+    return await recover();
+  } finally {
+    pin.count--;
+    if (pin.count === 0) {
+      recoveryPins.delete(runtime);
+      if (pin.evictionRequested) evictConversationRuntimeIfIdle(runtime);
+    }
+  }
+}
+
 export function evictConversationRuntimeIfIdle(
   runtime: ConversationRuntime,
 ): boolean {
@@ -203,6 +229,12 @@ export function evictConversationRuntimeIfIdle(
   }
 
   if (runtime.listener.conversationRuntimes.get(runtime.key) !== runtime) {
+    return false;
+  }
+
+  const pin = recoveryPins.get(runtime);
+  if (pin) {
+    pin.evictionRequested = true;
     return false;
   }
 

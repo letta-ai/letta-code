@@ -24,10 +24,14 @@ import {
   recoveryRefusalCount,
   recoveryRetryDelay,
 } from "./recovery-ownership";
-import { getActiveRuntime, getConversationRuntimeKey } from "./runtime";
+import {
+  getActiveRuntime,
+  getConversationRuntimeKey,
+  withRecoveryPin,
+} from "./runtime";
 import { runScopedRecovery, visitRecoveryScopes } from "./scoped-recovery";
 import { createTurnFinishedStore } from "./turn-finished-replay";
-import type { ListenerRuntime } from "./types";
+import type { ConversationRuntime, ListenerRuntime } from "./types";
 export function scheduleRecordedTurnRecovery(
   listener: ListenerRuntime,
   recover = recoverRecordedTurns,
@@ -138,7 +142,6 @@ export async function recoverRecordedTurns(
     async function recoverRecord(
       record: NonNullable<ReturnType<typeof store.read>>,
     ): Promise<boolean> {
-      let deferred = false;
       if (record.revision) {
         const scope = {
           agentId: record.agentId,
@@ -171,16 +174,11 @@ export async function recoverRecordedTurns(
                   terminal.owner.interruptedRevision === record.revision,
               ))
         ) {
-          if (
-            !store.remove(
-              record.agentId,
-              record.conversationId,
-              record.revision,
-            )
-          ) {
-            deferred = true;
-          }
-          return deferred;
+          return !store.remove(
+            record.agentId,
+            record.conversationId,
+            record.revision,
+          );
         }
       }
       const runtime = getOrCreateScopedRuntime(
@@ -188,6 +186,12 @@ export async function recoverRecordedTurns(
         record.agentId,
         record.conversationId,
       );
+      return withRecoveryPin(runtime, () => recoverOnRuntime(runtime, record));
+    }
+    async function recoverOnRuntime(
+      runtime: ConversationRuntime,
+      record: NonNullable<ReturnType<typeof store.read>>,
+    ): Promise<boolean> {
       const runningCompletion = record.recoveryClaimCompletion;
       const recoverySnapshot = runningCompletion?.independentSuccessor
         ? store.readRecoverySnapshot(
@@ -294,14 +298,13 @@ export async function recoverRecordedTurns(
         if (attempt.claim && !attempt.detached) {
           await attempt.claim.release();
         }
-        deferred = true;
         debugWarn(
           "recovery",
           "Recorded turn recovery failed; retaining local work",
           error,
         );
+        return true;
       }
-      return deferred;
     }
   };
   if (scope) return visit(scope);
