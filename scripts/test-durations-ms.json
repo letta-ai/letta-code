@@ -363,7 +363,6 @@
   "src/websocket/app-server-openai-turn.test.ts": 576,
   "src/websocket/app-server.test.ts": 4360,
   "src/websocket/ask-user-question-async.test.ts": 5480,
-  "src/websocket/launch-subagent.test.ts": 3135,
   "src/websocket/listen-client-concurrency.test.ts": 710,
   "src/websocket/listen-log.test.ts": 10,
   "src/websocket/listen-recovery.test.ts": 4,
