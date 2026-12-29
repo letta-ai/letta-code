@@ -43,6 +43,7 @@ export class CodexAppServerClient {
     private readonly onNotification: (message: JsonRpcMessage) => void,
     private readonly onClose: (error: Error) => void,
   ) {
+    transport.stdin.on("error", () => this.close());
     const stdout = createInterface({ input: transport.stdout });
     const stdoutClosed = () => this.onStdoutClosed();
     stdout.once("close", stdoutClosed);
