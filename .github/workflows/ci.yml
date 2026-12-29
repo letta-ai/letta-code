@@ -97,8 +97,8 @@ jobs:
     with:
       platform: macos-15
       runner: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'depot-macos-15' || 'macos-15' }}
-      shards: '[1, 2, 3, 4]'
-      total: 4
+      shards: '[1]'
+      total: 1
       full: ${{ github.event_name != 'pull_request' || needs.classify.outputs.broad == 'true' }}
     secrets: inherit
 
@@ -118,8 +118,8 @@ jobs:
     with:
       platform: ubuntu-24.04-arm
       runner: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'depot-ubuntu-24.04-arm' || 'ubuntu-24.04-arm' }}
-      shards: '[1, 2, 3, 4]'
-      total: 4
+      shards: '[1]'
+      total: 1
       full: ${{ github.event_name != 'pull_request' || needs.classify.outputs.broad == 'true' }}
     secrets: inherit
 
@@ -139,8 +139,8 @@ jobs:
     with:
       platform: windows-latest
       runner: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'depot-windows-2025' || 'windows-latest' }}
-      shards: '[1, 2, 3, 4, 5, 6, 7, 8]'
-      total: 8
+      shards: '[1, 2]'
+      total: 2
       full: ${{ github.event_name != 'pull_request' || needs.classify.outputs.broad == 'true' }}
     secrets: inherit
 
