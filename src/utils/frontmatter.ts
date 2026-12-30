@@ -93,13 +93,11 @@ export function parseFrontmatter(content: string): {
     const trimmedLine = line.trim();
     const indentation = line.length - line.trimStart().length;
 
-    if (indentation > 0) {
-      if (indentation <= 2 && trimmedLine.startsWith("-") && currentKey) {
-        const value = trimmedLine.slice(1).trim();
-        currentArray.push(value);
-      }
+    if (currentKey && indentation <= 2 && /^-(?:[ \t]|$)/.test(trimmedLine)) {
+      currentArray.push(trimmedLine.slice(1).trim());
       continue;
     }
+    if (indentation > 0) continue;
 
     savePendingKey();
 
