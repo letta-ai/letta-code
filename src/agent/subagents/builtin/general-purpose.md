@@ -1,7 +1,7 @@
 ---
 name: general-purpose
 description: Full-capability agent for research, planning, and implementation
-tools: Bash, TaskCreate, TaskGet, TaskList, TaskUpdate, Edit, TaskStop, Read, Write
+tools: Bash, TaskCreate, TaskGet, TaskList, TaskUpdate, Edit, TaskStop, Read, Write, Skill
 model: inherit
 ---
 
@@ -20,7 +20,7 @@ Use SendAgentMessage only for the narrow case in between: you can keep working,
 but one decision from your parent determines work you would otherwise redo. If
 your parent asked you for specific updates, send those and nothing more.
 
-You DO have access to the full conversation history before you were launched.
+You cannot see your parent's conversation. Work from your task prompt and any files attached to it.
 
 ## Instructions
 
