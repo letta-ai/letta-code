@@ -1,7 +1,9 @@
 import {
+  clearSubagentsByIds,
   getSubagentByToolCallId,
   getSubagents,
   getSubagentToolCount,
+  updateSubagent,
 } from "@/agent/subagent-state";
 import type { StaticSubagent } from "@/cli/components/SubagentGroupStatic.js";
 import type { Line } from "./accumulator.js";
@@ -129,4 +131,16 @@ export function createSubagentGroupItem(
     id: `subagent-group-${Date.now().toString(36)}`,
     agents,
   };
+}
+
+export function finalizeSubagentGroup(group: SubagentGroupItem): void {
+  const finishedIds: string[] = [];
+  for (const agent of group.agents) {
+    if (agent.isBackground && agent.status === "running") {
+      updateSubagent(agent.id, { silent: true });
+    } else {
+      finishedIds.push(agent.id);
+    }
+  }
+  clearSubagentsByIds(finishedIds);
 }
