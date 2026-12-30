@@ -15,6 +15,7 @@ import {
   applySecretBatch,
   clearSecretsCache,
   deleteSecretOnServer,
+  ensureSecretsLoaded,
   initSecretsFromServer,
   loadSecrets,
   setSecretOnServer,
@@ -232,6 +233,35 @@ describe("/secret command", () => {
       __testOverrideSecretsBackend(
         new APIBackend({ getClient: async () => client }),
       );
+    });
+
+    test("a managed vault reads back the replacement capability after mutation", async () => {
+      const entry = {
+        key: "ANTHROPIC_API_KEY",
+        value: "letta_proxy_first",
+        base_url_env: "ANTHROPIC_BASE_URL",
+        base_url: "https://api.example.com/v1/credentials/anthropic",
+        expires_at: new Date(Date.now() + 300_000).toISOString(),
+      };
+      __testSeedSecretsCache(AGENT_ID, {});
+      listAgentSecretsMock.mockResolvedValueOnce([entry]);
+      await setSecretOnServer(entry.key, "first-write", AGENT_ID);
+      expect(loadSecrets(AGENT_ID)).toEqual({ ANTHROPIC_API_KEY: entry.value });
+
+      listAgentSecretsMock.mockRejectedValueOnce(new Error("offline"));
+      await setSecretOnServer(entry.key, "second-write", AGENT_ID);
+      expect(loadSecrets(AGENT_ID)).toEqual({});
+      const updated = { ...entry, value: "letta_proxy_second" };
+      listAgentSecretsMock.mockResolvedValueOnce([updated]);
+      await ensureSecretsLoaded(AGENT_ID);
+      expect(loadSecrets(AGENT_ID)).toEqual({
+        ANTHROPIC_API_KEY: updated.value,
+      });
+      listAgentSecretsMock.mockResolvedValueOnce([]);
+      expect(await applySecretBatch({ unset: [entry.key] }, AGENT_ID)).toEqual(
+        [],
+      );
+      expect(loadSecrets(AGENT_ID)).toEqual({});
     });
 
     test("batch retains successful cache updates when a later write fails", async () => {
