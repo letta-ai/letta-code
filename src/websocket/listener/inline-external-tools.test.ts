@@ -206,8 +206,7 @@ test("concurrent inputs with the same hash route only their own tools without ru
   expect(sentTools(a).at(-1)).toEqual([]);
 });
 
-test("a warm runtime reuses equal hashes, replaces or clears changed ones, and falls back to registered tools on omission", async () => {
-  const runtime = await conversation();
+async function registerLookup(runtime: RuntimeScope) {
   expect(
     (
       await client.runtimeStart({
@@ -222,6 +221,11 @@ test("a warm runtime reuses equal hashes, replaces or clears changed ones, and f
       })
     ).success,
   ).toBe(true);
+}
+
+test("a warm runtime reuses equal hashes, replaces or clears changed ones, and falls back to registered tools on omission", async () => {
+  const runtime = await conversation();
+  await registerLookup(runtime);
   await submit(runtime, tools("lookup_inline"));
   await submit(runtime, { hash: "v1", tools: [] });
   await submit(runtime, tools("lookup_changed", "v2"), []);
@@ -385,3 +389,74 @@ test.each(["hash", "allowlist"])(
     ]);
   },
 );
+
+test.each(["registered", "inline"])(
+  "%s tools stay active when a second client steers with the opposite tool configuration",
+  async (start) => {
+    const runtime = await conversation();
+    const inline = tools("lookup_inline");
+    const activeTool =
+      start === "registered" ? "lookup_registered" : "lookup_inline";
+    if (start === "registered") await registerLookup(runtime);
+    const other = await new AppServerClient({
+      url: server.controlUrl,
+      WebSocket: WebSocket as unknown as AppServerSocketConstructor,
+    }).connect();
+    try {
+      issue.set(runtime.conversation_id, activeTool);
+      beforeToolResult = async () => {
+        const ack = await other.submitInput({
+          runtime,
+          payload: {
+            kind: "create_message",
+            external_tools: start === "registered" ? inline : undefined,
+            messages: [{ role: "user", content: "STOP" }],
+          },
+        });
+        expect(ack.accepted).toBe(true);
+      };
+      await submit(runtime, start === "inline" ? inline : undefined);
+      const body = requests[1]?.body;
+      expect(body && "messages" in body && body.messages).toMatchObject([
+        {
+          type: "approval",
+          approvals: [{ tool_return: `result-${activeTool}` }],
+        },
+        { role: "user", content: "STOP" },
+      ]);
+      expect(sentTools(runtime)).toEqual([[activeTool], [activeTool]]);
+    } finally {
+      other.close();
+    }
+  },
+);
+
+test("queued inputs with and without inline tools start separate turns when the listener returns to idle", async () => {
+  const runtime = await conversation();
+  await registerLookup(runtime);
+  issue.set(runtime.conversation_id, "lookup_registered");
+  beforeToolResult = async () => {
+    for (const external_tools of [undefined, tools("lookup_inline")]) {
+      const ack = await client.submitInput({
+        runtime,
+        payload: {
+          kind: "create_message",
+          external_tools,
+          messages: [
+            { role: "user", content: external_tools ? "Inline" : "Registered" },
+          ],
+        },
+      });
+      expect(ack.accepted).toBe(true);
+    }
+  };
+  const done = finished(runtime, 3);
+  await submit(runtime, undefined, ["lookup_registered"]);
+  await done;
+  expect(sentTools(runtime)).toEqual([
+    ["lookup_registered"],
+    ["lookup_registered"],
+    ["lookup_registered"],
+    ["lookup_inline"],
+  ]);
+});

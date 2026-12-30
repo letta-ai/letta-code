@@ -315,6 +315,7 @@ function selectQueuedItems(
 
   const lease = runtime.turnLifecycle.currentLease;
   let firstMessage: IncomingMessage | undefined;
+  let firstInline: IncomingMessage | undefined;
   let queueLen = 0;
   let hasMessage = false;
   let hasTaskNotification = false;
@@ -352,16 +353,22 @@ function selectQueuedItems(
 
     if (item.kind === "message") {
       if (!hasMessage) firstMessage = incoming;
-      const inline = lease
-        ? lease.inlineExternalTools
-        : firstMessage?.externalTools;
-      const owner = lease ? lease.inlineExternalTools : firstMessage;
+      if (!lease && !!incoming?.externalTools !== !!firstMessage?.externalTools)
+        break;
+      if (incoming?.externalTools) {
+        firstInline ??= incoming;
+        const owner = lease?.inlineExternalTools ?? firstInline;
+        const hash =
+          lease?.inlineExternalTools?.hash ?? firstInline.externalTools?.hash;
+        if (
+          incoming.externalTools.hash !== hash ||
+          incoming.connectionId !== owner.connectionId ||
+          incoming.inlineToolOwner !== owner.inlineToolOwner
+        )
+          break;
+      }
       const selection = lease ? lease.toolSelection : firstMessage;
       if (
-        incoming?.externalTools?.hash !== inline?.hash ||
-        (inline &&
-          (incoming?.connectionId !== owner?.connectionId ||
-            incoming?.inlineToolOwner !== owner?.inlineToolOwner)) ||
         incoming?.excludeInteractiveTools !==
           selection?.excludeInteractiveTools ||
         !isDeepStrictEqual(

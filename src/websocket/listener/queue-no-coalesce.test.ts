@@ -151,13 +151,13 @@ function queuedInput(
   };
 }
 
-test("batches split on omitted, changed and explicitly cleared tool groups", () => {
+test("idle batches split on omitted, changed and explicitly cleared tool groups", () => {
   const runtime = getOrCreateScopedRuntime(
     createRuntime(),
     "agent-1",
     "conv-1",
   );
-  const groups = [undefined, v1, v1, v2, v1, cleared, undefined];
+  const groups = [undefined, v1, v1, undefined, v2, v1, cleared, undefined];
   for (const [index, group] of groups.entries())
     expect(
       enqueueInboundUserMessage(runtime, queuedInput(String(index), group)),
@@ -165,6 +165,7 @@ test("batches split on omitted, changed and explicitly cleared tool groups", () 
   for (const [index, group] of [
     undefined,
     v1,
+    undefined,
     v2,
     v1,
     cleared,
@@ -177,7 +178,7 @@ test("batches split on omitted, changed and explicitly cleared tool groups", () 
   expect(consumeQueuedTurn(runtime)).toBeNull();
 });
 
-test("steering and approval continuations only drain inputs matching the active tool owner and hash", () => {
+test("steering and approval continuations split conflicting inline hashes and owners", () => {
   const runtime = getOrCreateScopedRuntime(
     createRuntime(),
     "agent-1",
@@ -186,15 +187,19 @@ test("steering and approval continuations only drain inputs matching the active 
   const turn = { origin: "message", workingDirectory: process.cwd() } as const;
   const plain = runtime.turnLifecycle.begin(turn);
   enqueueInboundUserMessage(runtime, queuedInput("first", v1));
-  expect(consumeQueuedTurn(runtime, { continuation: true })).toBeNull();
+  enqueueInboundUserMessage(runtime, queuedInput("second", v2));
+  expect(
+    consumeQueuedTurn(runtime, { continuation: true })?.queuedTurn.messages,
+  ).toMatchObject([{ otid: "first" }]);
   runtime.turnLifecycle.finish(plain, "end_turn");
+  expect(consumeQueuedTurn(runtime)?.queuedTurn.externalTools).toEqual(v2);
   let active = beginInlineTurn(runtime);
+  enqueueInboundUserMessage(runtime, queuedInput("matching", v1));
   expect(
     consumeQueuedTurn(runtime, { continuation: true })?.queuedTurn
       .externalTools,
   ).toEqual(v1);
   for (const input of [
-    queuedInput("omitted"),
     queuedInput("changed", v2),
     queuedInput("clear", cleared),
     { ...queuedInput("replacement", v1), inlineToolOwner: "session:2" },
@@ -272,6 +277,12 @@ test.each(selections)(
       ...selection,
     });
     expect(consumeQueuedTurn(runtime)?.queuedTurn.messages).toHaveLength(1);
+    const withoutInline = runtime.turnLifecycle.begin({
+      origin: "message",
+      workingDirectory: process.cwd(),
+    });
+    expect(consumeQueuedTurn(runtime, { continuation: true })).toBeNull();
+    runtime.turnLifecycle.finish(withoutInline, "end_turn");
     const plain = beginInlineTurn(runtime);
     expect(consumeQueuedTurn(runtime, { continuation: true })).toBeNull();
     runtime.turnLifecycle.finish(plain, "end_turn");
@@ -280,7 +291,7 @@ test.each(selections)(
       ...queuedInput("matching", v1),
       ...structuredClone(selection),
     });
-    enqueueInboundUserMessage(runtime, queuedInput("next", v1));
+    enqueueInboundUserMessage(runtime, queuedInput("next"));
     const batch = consumeQueuedTurn(runtime, { continuation: true });
     expect(batch?.queuedTurn).toMatchObject({
       ...selection,
