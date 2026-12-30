@@ -1,6 +1,7 @@
 import { isToolsetPreference } from "@/tools/toolset-catalog";
 import type {
   ExternalToolCallResponseCommand,
+  InlineExternalTools,
   RuntimeExternalToolsUpdateCommand,
   RuntimeToolPolicy,
 } from "@/types/protocol_v2";
@@ -60,6 +61,17 @@ export function isRuntimeStartExternalToolsGroup(value: unknown): boolean {
       (isRecord(value.capabilities) &&
         (value.capabilities.external_tool_call_cancel === undefined ||
           typeof value.capabilities.external_tool_call_cancel === "boolean")))
+  );
+}
+
+export function isInlineExternalTools(
+  value: unknown,
+): value is InlineExternalTools {
+  return (
+    isRecord(value) &&
+    typeof value.hash === "string" &&
+    value.hash.trim().length > 0 &&
+    isRuntimeStartExternalToolsGroup(value)
   );
 }
 

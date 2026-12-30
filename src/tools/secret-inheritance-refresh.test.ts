@@ -4,7 +4,13 @@ import { listAvailableSecretNames } from "@/reminders/engine";
 import { createSharedReminderState } from "@/reminders/state";
 import { buildVariablesInfoReminder } from "@/reminders/variables";
 import { runWithRuntimeContext } from "@/runtime-context";
-import { resolveSecretEnvFromCommand } from "@/tools/secret-substitution";
+import { buildExternalWorkerLaunchEnv } from "@/tools/impl/external-coding-agent";
+import { createScriptToolScope } from "@/tools/script-tool-scope";
+import {
+  resolveSecretEnvFromCommand,
+  resolveShellEnvironment,
+  scrubSecretsFromString,
+} from "@/tools/secret-substitution";
 import {
   __testOverrideSecretsBackend,
   __testSeedSecretsCache,
@@ -38,6 +44,7 @@ describe("inherited secrets refresh", () => {
       updateAgent: async () => ({}),
     });
     __testSetBackend({
+      capabilities: { serverSideToolManagement: false },
       retrieveAgent: async (agentId: string) =>
         agentId === CHILD
           ? { tags: ["role:subagent", `parent:${PARENT}`] }
@@ -69,6 +76,65 @@ describe("inherited secrets refresh", () => {
       fn,
     );
   }
+
+  test("shells, workers and scripts inject a provider URL without redacting it", async () => {
+    const key = "OPENAI_API_KEY";
+    const value = "letta_proxy_example";
+    const base_url = "https://api.example.com/v1/credentials/openai/v1";
+    const base_url_env = "OPENAI_BASE_URL";
+    const plain = { key: "SERVICE_TOKEN", value: "plain-value" };
+    __testOverrideSecretsBackend({
+      capabilities: { serverSecrets: true },
+      listAgentSecrets: async (id) =>
+        id === PARENT
+          ? [
+              {
+                key,
+                value,
+                base_url,
+                base_url_env,
+                expires_at: new Date(Date.now() + 300_000).toISOString(),
+              },
+              plain,
+            ]
+          : [],
+      updateAgent: async () => ({}),
+    });
+    __testOverrideVariablesBackend({
+      retrieveAgent: async () => ({
+        variables: [{ key: base_url_env, value: "https://stale.example.com" }],
+      }),
+    });
+    const shell = await asSubagent(() =>
+      resolveShellEnvironment("run $OPENAI_API_KEY $OPENAI_BASE_URL", CHILD),
+    );
+    expect(shell.secretEnv).toEqual({ [key]: value });
+    expect(shell.variableEnv[base_url_env]).toBe(base_url);
+    const worker = await buildExternalWorkerLaunchEnv(
+      { parentAgentId: PARENT },
+      { env: { OPENAI_BASE_URL: "https://stale.example.com" } },
+    );
+    expect(worker.env[key]).toBe(value);
+    expect(worker.env[base_url_env]).toBe(base_url);
+    expect(worker.env.SERVICE_TOKEN).toBe(plain.value);
+    const script = await createScriptToolScope(PARENT);
+    try {
+      expect(script.env[key]).toBe(value);
+      expect(script.env[base_url_env]).toBe(base_url);
+      expect(script.env.SERVICE_TOKEN).toBe(plain.value);
+    } finally {
+      await script.cleanup();
+    }
+    for (const secrets of [
+      shell.secretEnv,
+      worker.secretEnv,
+      loadSecrets(PARENT),
+    ]) {
+      const output = scrubSecretsFromString(`${value} ${base_url}`, secrets);
+      expect(output).not.toContain(value);
+      expect(output).toContain(base_url);
+    }
+  });
 
   test("a secret added to the parent later resolves after the entry goes stale", async () => {
     const command = 'echo "$OLD_SECRET" "$NEW_SECRET"';

@@ -56,6 +56,20 @@ import { type ThemeColor, theme } from "@/tui/theme";
 import { Transcript, type ViewPrefs } from "@/tui/transcript";
 import { getVersion } from "@/version";
 
+type FooterSession = ConstructorParameters<typeof FooterComponent>[0];
+type FooterAdapter = {
+  sessionManager: Pick<
+    FooterSession["sessionManager"],
+    "getEntryCount" | "getEntries" | "getLeafId" | "getCwd" | "getSessionName"
+  > & { getSessionId(): string | undefined };
+  state: {
+    model?: { id: string; reasoning: boolean };
+    thinkingLevel?: string | null;
+  };
+  modelRuntime: Pick<FooterSession["modelRuntime"], "isUsingSubscription">;
+  getContextUsage: FooterSession["getContextUsage"];
+};
+
 const LOGO = [
   "  DFFFFF  ",
   "DF      DF",
@@ -299,7 +313,7 @@ export class TuiApp {
       id: sanitizeLine(this.session.modelDisplayName ?? "…"),
       reasoning: !!effort,
     };
-    const adapter = {
+    const adapter: FooterAdapter = {
       sessionManager: {
         getEntryCount: () => 0,
         getEntries: () => [],
@@ -330,10 +344,7 @@ export class TuiApp {
       getAvailableProviderCount: () => 1,
       getExtensionStatuses: () => new Map([["letta", notes.join(" · ")]]),
     };
-    const footer = new FooterComponent(
-      adapter as unknown as ConstructorParameters<typeof FooterComponent>[0],
-      provider,
-    );
+    const footer = new FooterComponent(adapter as FooterSession, provider);
     footer.setAutoCompactEnabled(false);
     const rendered = footer.render(width);
     const panels =

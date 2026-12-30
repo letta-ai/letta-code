@@ -11,6 +11,8 @@ import type { ModelReasoningSelection } from "@/agent/model";
 import type { AskUserQuestionReceipt } from "@/ask-user-question";
 import type { SessionModelConfiguration } from "@/cli/app/session-model-selection";
 import type { sessionSubagents } from "@/cli/app/session-subagents";
+import type { ExecutionPhase } from "@/cli/helpers/phase-visuals";
+import type { SubagentGroupItem } from "@/cli/helpers/subagent-aggregation";
 import type {
   CommandSearchResult,
   ConnectProviderEntry,
@@ -70,7 +72,7 @@ export type Snapshot = {
   notices: readonly {
     id: string;
     index: number;
-    group?: import("@/cli/helpers/subagent-aggregation").SubagentGroupItem;
+    group?: SubagentGroupItem;
     toolCallIds?: string[];
     input?: string;
     level?: "warning";
@@ -78,7 +80,7 @@ export type Snapshot = {
   }[];
   turnBytes: number;
   turnActive: boolean;
-  executionPhase?: import("@/cli/helpers/phase-visuals").ExecutionPhase;
+  executionPhase?: ExecutionPhase;
   epoch: number;
   queue: readonly SDKQueueItem[];
   pausedQueueIds?: readonly string[];

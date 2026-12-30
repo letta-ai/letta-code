@@ -170,7 +170,9 @@ export async function prepareListenerTurn(params: {
     msg.suppressActingUserFallback,
   );
 
-  const messagesToSend: Array<MessageCreate | ApprovalCreate> = [];
+  const messagesToSend: Array<
+    MessageCreate | (ApprovalCreate & { role?: never })
+  > = [];
   let queuedInterruptedToolCallIds: string[] = [];
   const wasInterrupted = hasInterruptedCacheForScope(runtime.listener, {
     agent_id: agentId,
@@ -282,8 +284,7 @@ export async function prepareListenerTurn(params: {
         listenAgentMetadata?.name ?? cachedAgent?.name ?? null,
       );
       const firstUser = messagesToSend.find(
-        (message): message is MessageCreate =>
-          "role" in message && message.role === "user",
+        (message): message is MessageCreate => message.role === "user",
       );
       if (
         firstUser &&
@@ -328,20 +329,11 @@ export async function prepareListenerTurn(params: {
         return { kind: "interrupted" };
       }
 
-      if (reminderParts.length > 0) {
-        for (const message of messagesToSend) {
-          if (
-            "role" in message &&
-            message.role === "user" &&
-            "content" in message
-          ) {
-            message.content = prependReminderPartsToContent(
-              message.content,
-              reminderParts,
-            );
-            break;
-          }
-        }
+      if (firstUser && reminderParts.length > 0) {
+        firstUser.content = prependReminderPartsToContent(
+          firstUser.content,
+          reminderParts,
+        );
       }
     } catch (error) {
       trackBoundaryError({
@@ -359,7 +351,7 @@ export async function prepareListenerTurn(params: {
   }
 
   const hasUserMessage = messagesToSend.some(
-    (message) => "role" in message && message.role === "user",
+    (message) => message.role === "user",
   );
   const turnStartEmission =
     hasUserMessage && agentId
@@ -409,12 +401,13 @@ export async function prepareListenerTurn(params: {
   const modAdapters = agentId
     ? await ensureListenerModAdaptersForAgent(runtime.listener, agentId)
     : [ensureListenerModAdapter(runtime.listener)];
-  runtime.transientChannelRuntimeTools = agentId
-    ? await publishChannelRuntimeToolsForTurn(runtime.listener, {
-        agent_id: agentId,
-        conversation_id: conversationId,
-      })
-    : false;
+  runtime.transientChannelRuntimeTools =
+    agentId && !turnLease.inlineExternalTools
+      ? await publishChannelRuntimeToolsForTurn(runtime.listener, {
+          agent_id: agentId,
+          conversation_id: conversationId,
+        })
+      : false;
   if (isInterrupted()) {
     return { kind: "interrupted" };
   }
@@ -458,9 +451,9 @@ export async function prepareListenerTurn(params: {
   const toolRuntimeScope = resolveRuntimeToolScope(
     runtime.listener,
     runtimeScope,
-    parentAgentId,
+    turnLease.inlineExternalTools ? undefined : parentAgentId,
   );
-  if (connectionId) {
+  if (connectionId && !turnLease.inlineExternalTools) {
     recordRuntimeSubmittingConnection(
       runtime.listener,
       toolRuntimeScope,
@@ -496,8 +489,8 @@ export async function prepareListenerTurn(params: {
     ...resolveRuntimeToolContextOptions(
       runtime.listener,
       toolRuntimeScope,
+      turnLease,
       connectionId,
-      msg,
     ),
     workingDirectory,
     permissionModeState,

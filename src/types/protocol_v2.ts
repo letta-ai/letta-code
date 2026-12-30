@@ -25,6 +25,7 @@ import type { ExperimentId } from "@/experiments/types";
 import type { ListMemoryCommand } from "@/types/list-memory-command";
 import type { ConnectProviderOAuthConfig } from "@/types/provider-oauth-config";
 import type { TurnFinishedAckCommand } from "@/types/turn-finished-protocol";
+import type * as AgentPicker from "./agent-picker";
 import type {
   AppServerInfoCommand,
   AppServerInfoResponseMessage,
@@ -47,6 +48,7 @@ import type * as CwdProtocol from "./cwd-protocol";
 import type {
   ExternalToolCallMessage,
   ExternalToolCallResponseCommand,
+  InlineExternalTools,
   RuntimeExternalToolsUpdateCommand,
   RuntimeExternalToolsUpdateResponseMessage,
 } from "./external-tool-protocol";
@@ -538,10 +540,7 @@ export type {
   InputCommand,
   InputPayload,
 } from "./input-command";
-export type {
-  ClientToolsetConfig,
-  InputCreateMessagePayload,
-} from "./input-create-message";
+export type * from "./input-create-message";
 export interface InputAcceptedResponseMessage {
   type: "input_accepted";
   request_id: string;
@@ -578,6 +577,7 @@ export interface SyncCommand {
   request_id?: string;
   recover_approvals?: boolean;
   resume_interrupted_turn?: boolean;
+  external_tools?: InlineExternalTools;
   force_device_status?: boolean;
 }
 
@@ -1945,8 +1945,8 @@ export type WsProtocolCommand =
   | SkillDisableCommand
   | CreateAgentCommand
   | AppServerInfoCommand
-  | import("./agent-picker").PickerRequest
-  | import("./agent-picker").AgentListCommand
+  | AgentPicker.PickerRequest
+  | AgentPicker.AgentListCommand
   | AgentRetrieveCommand
   | AgentCreateCommand
   | AgentUpdateCommand
@@ -2052,8 +2052,8 @@ export type WsProtocolMessage =
   | SkillsUpdatedMessage
   | CreateAgentResponseMessage
   | AppServerInfoResponseMessage
-  | import("./agent-picker").PickerResponse
-  | import("./agent-picker").AgentListResponseMessage
+  | AgentPicker.PickerResponse
+  | AgentPicker.AgentListResponseMessage
   | AgentRetrieveResponseMessage
   | AgentCreateResponseMessage
   | AgentUpdateResponseMessage
@@ -2109,7 +2109,6 @@ export type WsProtocolMessage =
 export type WsProtocolMessageType = WsProtocolMessage["type"];
 
 export type { StopReasonType };
-
 export type {
   AgentListCommand,
   AgentListResponseMessage,

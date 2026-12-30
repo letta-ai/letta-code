@@ -1,6 +1,11 @@
 {
   "tests": [
     {
+      "path": "src/websocket/listener/inline-external-tools.test.ts",
+      "timeoutMs": 15000,
+      "reason": "Starts a local App Server and replaces process-wide backend, listener journal, settings, and tool executor state."
+    },
+    {
       "path": "src/websocket/ask-user-question-async.test.ts",
       "timeoutMs": 30000,
       "reason": "Runs a real local App Server with isolated HOME, settings, backend, and WebSocket clients to verify nonblocking questions and later responses."

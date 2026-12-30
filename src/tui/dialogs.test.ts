@@ -2,8 +2,6 @@ import { expect, test } from "bun:test";
 import type {
   CanUseToolCallback,
   CanUseToolResponse,
-  LettaCodeSession,
-  SDKMessage,
 } from "@letta-ai/letta-agent-sdk";
 import { TerminalSession } from "@/cli/app/terminal-session";
 import { connection } from "@/test-utils/terminal-session-connection";
@@ -12,22 +10,8 @@ import { approvalDialog, DENIED_BY_USER } from "@/tui/dialogs";
 import { TuiApp } from "@/tui/tui-app";
 
 async function connected() {
-  let controller!: ReadableStreamDefaultController<SDKMessage>;
-  const messages = new ReadableStream<SDKMessage>({
-    start(stream) {
-      controller = stream;
-    },
-  });
-  const session = {
-    onDeviceStatus: () => () => {},
-    getDeviceStatus: async () => ({}),
-    ready: async () => ({}),
-    recoverPendingApprovals: async () => ({}),
-    listMessages: async () => ({ messages: [] }),
-    listModels: async () => ({ entries: [] }),
-    stream: () => messages.values(),
-    close: () => controller.close(),
-  } as unknown as LettaCodeSession;
+  const { session } = connection();
+  session.listModels = async () => ({ entries: [] });
   let approve!: CanUseToolCallback;
   const store = new TerminalSession((callback) => {
     approve = callback;

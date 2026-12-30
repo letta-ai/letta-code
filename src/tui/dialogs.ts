@@ -241,12 +241,15 @@ function modelDialog(
         }) as Model,
     );
   };
-  const runtime = {
+  const runtime: Pick<
+    Params[2],
+    "getAvailableSnapshot" | "getError" | "refresh"
+  > = {
     getAvailableSnapshot: snapshot,
     getError: () => undefined,
-    refresh: async ({ signal }: { signal: AbortSignal }) => {
+    refresh: async ({ signal } = {}) => {
       await session.refreshModelPicker();
-      return { errors: new Map(), aborted: signal.aborted };
+      return { errors: new Map(), aborted: signal?.aborted ?? false };
     },
   };
   const current = snapshot().find((model) => model.id === state.modelEntry?.id);
@@ -254,7 +257,7 @@ function modelDialog(
   const selector = new ModelSelectorComponent(
     tui,
     current,
-    runtime as unknown as Params[2],
+    runtime as Params[2],
     [],
     (model) => {
       const entries = catalog();

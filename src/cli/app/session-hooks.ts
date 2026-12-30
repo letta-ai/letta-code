@@ -15,7 +15,7 @@ export async function manageSessionHooks(
   const view = prev?.kind === "hooks" ? prev.settings : undefined;
   const busy = {
     kind: "hooks" as const,
-    event: change && "event" in change ? change.event : undefined,
+    event: change?.action === "set-disabled" ? undefined : change?.event,
     settings: view,
     busy: true,
   };

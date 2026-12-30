@@ -9,7 +9,7 @@ const script = join(
   "..",
   "..",
   "scripts",
-  "check-layer-boundaries.js",
+  "check-tui-boundaries.js",
 );
 
 function check(files: Record<string, string>) {

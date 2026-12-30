@@ -1,4 +1,8 @@
-import type { AgentListCommand, PickerPageRequest } from "@/types/agent-picker";
+import type {
+  AgentListCommand,
+  PickerPageRequest,
+  PickerUnpinRequest,
+} from "@/types/agent-picker";
 import type { AppServerInfoCommand } from "@/types/app-server-info";
 import type { ConversationForkBody } from "@/types/conversation-fork-protocol";
 import type { ConversationForkCommand } from "@/types/protocol_v2";
@@ -72,7 +76,7 @@ export function isAgentListCommand(value: unknown): value is AgentListCommand {
 
 export function isPickerUnpinRequest(
   value: unknown,
-): value is import("@/types/agent-picker").PickerUnpinRequest {
+): value is PickerUnpinRequest {
   return (
     isObjectRecord(value) &&
     value.type === "agent_picker_unpin" &&

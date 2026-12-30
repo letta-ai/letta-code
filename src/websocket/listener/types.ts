@@ -22,15 +22,16 @@ import type { SharedReminderState } from "@/reminders/state";
 import type { RuntimeWorkspaceSandbox } from "@/runtime-context";
 import type { RuntimeExecutionSettings } from "@/runtime-execution-settings";
 import type { TelemetrySurface } from "@/telemetry";
+import type { TurnToolSelection } from "@/tools/tool-policy";
 import type { ToolsetName, ToolsetPreference } from "@/tools/toolset";
 import type { AppServerProtocolCommand } from "@/types/app-server-protocol";
 import type { UsageStatistics } from "@/types/protocol";
 import type {
   ApprovalResponseBody,
   AvailableSkillSummary,
-  ClientToolsetConfig,
   ControlRequest,
   ExternalToolCallResult,
+  InlineExternalTools,
   LoopStatus,
   RuntimeScope,
   StopReasonType,
@@ -41,6 +42,7 @@ import type {
   ServiceCommandResponse,
 } from "@/types/service-protocol";
 import type { GroupedMap } from "@/utils/grouped-map";
+import type { StatuslineModelContext } from "./commands/statusline";
 import type { ListenerMemorySyncNotices } from "./memory-sync-notices";
 import type { ListenerTransport } from "./transport";
 import type { TurnLease, TurnLifecycle } from "./turn-lifecycle";
@@ -93,12 +95,13 @@ export interface StartListenerOptions {
 export type SyncReplayOptions = {
   recoverApprovals?: boolean;
   resumeInterruptedTurn?: boolean;
+  externalTools?: InlineExternalTools;
   forceDeviceStatus?: boolean;
   onStatusChange?: StartListenerOptions["onStatusChange"];
   connectionId?: string;
 };
 
-export interface IncomingMessage {
+export interface IncomingMessage extends TurnToolSelection {
   cronOccurrenceIds?: string[];
   receivedAt?: number;
   type: "message";
@@ -108,10 +111,9 @@ export interface IncomingMessage {
   noCoalesce?: boolean;
   processOwnedTurn?: boolean;
   imageFailureMode?: "strict" | "drop";
-  clientToolAllowlist?: string[];
-  clientToolset?: ClientToolsetConfig;
+  externalTools?: InlineExternalTools;
+  inlineToolOwner?: string;
   clientPreferences?: import("@/types/client-preferences").ClientPreferences;
-  excludeInteractiveTools?: boolean;
   responseFormat?: Record<string, unknown>;
   messages: Array<
     (AttributedMessageCreate & { client_message_id?: string }) | ApprovalCreate
@@ -385,6 +387,7 @@ export type ConversationRuntime = {
   currentToolset: ToolsetName | null;
   currentToolsetPreference: ToolsetPreference;
   currentLoadedTools: string[];
+  inlineToolCache?: TurnLease["inlineExternalTools"];
   currentAvailableSkills: AvailableSkillSummary[];
   transientChannelRuntimeTools: boolean;
   pendingApprovalBatchByToolCallId: Map<string, string>;
@@ -401,7 +404,7 @@ export type ConversationRuntime = {
   pendingTerminalDeliveryCount: number;
   reminderState: SharedReminderState;
   contextTracker: ContextTracker;
-  statuslineModelContext?: import("./commands/statusline").StatuslineModelContext;
+  statuslineModelContext?: StatuslineModelContext;
 };
 
 export type ListenerConnectionId = string;
