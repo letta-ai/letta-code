@@ -330,6 +330,7 @@ export class ComputerResolutionError extends Error {
       | "cloud_sandbox_online_timeout",
     message: string,
     cause?: unknown,
+    readonly offlineDeviceId?: string,
   ) {
     super(message, { cause });
     this.name = "ComputerResolutionError";
@@ -372,18 +373,16 @@ export async function resolveEnvironmentConnectionId(
   }
 
   let onlineMatches = matches.filter(isEnvironmentOnline);
-  if (onlineMatches.length === 0) {
-    const matchedDeviceIds = new Set(
-      matches.map((environment) => environment.deviceId.trim()),
+  const matchedDeviceIds = new Set(
+    matches.map((environment) => environment.deviceId.trim()),
+  );
+  const [deviceId] = matchedDeviceIds;
+  if (!onlineMatches.length && matchedDeviceIds.size === 1 && deviceId) {
+    onlineMatches = response.connections.filter(
+      (environment) =>
+        environment.deviceId.trim() === deviceId &&
+        isEnvironmentOnline(environment),
     );
-    const [deviceId] = matchedDeviceIds;
-    if (matchedDeviceIds.size === 1 && deviceId) {
-      onlineMatches = response.connections.filter(
-        (environment) =>
-          environment.deviceId.trim() === deviceId &&
-          isEnvironmentOnline(environment),
-      );
-    }
   }
   if (onlineMatches.length === 0) {
     if (matches.some((environment) => environment.status === "paused")) {
@@ -395,6 +394,8 @@ export async function resolveEnvironmentConnectionId(
     throw new ComputerResolutionError(
       "computer_offline",
       `Computer "${trimmed}" is offline. Matched: ${matches.map(describeEnvironment).join(", ")}`,
+      undefined,
+      matchedDeviceIds.size === 1 && deviceId ? deviceId : undefined,
     );
   }
 

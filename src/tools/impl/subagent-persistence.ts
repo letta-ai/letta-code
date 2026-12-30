@@ -3,6 +3,7 @@ import type { OpenSubagentStatusWriter } from "@/agent/subagents/lifecycle";
 import type { AgentSandboxOptions } from "@/backend/api/environments";
 import {
   createSubagentWriter,
+  recordOfflineHandoff,
   resumeSubagentWriter,
   type SubagentLinks,
   type SubagentSpawn,
@@ -23,7 +24,7 @@ export function createLaunchSubagentPersistence(
   cloud?: AgentSandboxOptions,
   launchTool?: "dispatch",
   worker?: { workerDevice?: string },
-): ((subagentId: string) => OpenSubagentStatusWriter) | undefined {
+) {
   if (!scope || scope.conversationId === "default" || !usesCloudSubagents())
     return;
   const actingUserId = getRuntimeActingUserAttribution();
@@ -49,44 +50,53 @@ export function createLaunchSubagentPersistence(
     mcp_config: args.mcp ?? null,
     worker_session_id: null,
   };
-  return (subagentId) => (status) => {
-    const write = createSubagentWriter(
-      { ...input, status },
-      actingUserId,
-      worker !== undefined,
-    );
-    let resolvedLinks: SubagentLinks = {};
-    observeSubagentState(subagentId, (state) => {
-      const links: SubagentLinks =
-        harness === "letta"
-          ? {
-              ...(state.agentId ? { agent_id: state.agentId } : {}),
-              ...(state.conversationId && state.conversationId !== "default"
-                ? { conversation_id: state.conversationId }
-                : {}),
-            }
-          : state.agentId
+  const open =
+    (
+      subagentId: string,
+      deviceId = worker?.workerDevice,
+    ): OpenSubagentStatusWriter =>
+    (status) => {
+      const write = createSubagentWriter(
+        { ...input, status, device_id: deviceId },
+        actingUserId,
+        worker !== undefined,
+      );
+      let resolvedLinks: SubagentLinks = {};
+      observeSubagentState(subagentId, (state) => {
+        const links: SubagentLinks =
+          harness === "letta"
             ? {
-                worker_session_id: worker?.workerDevice
-                  ? `${state.agentId}@${worker.workerDevice}`
-                  : state.agentId,
+                ...(state.agentId ? { agent_id: state.agentId } : {}),
+                ...(state.conversationId && state.conversationId !== "default"
+                  ? { conversation_id: state.conversationId }
+                  : {}),
               }
-            : {};
-      const next = { ...resolvedLinks, ...links };
-      if (JSON.stringify(next) === JSON.stringify(resolvedLinks)) return;
-      resolvedLinks = next;
-      write(next);
-    });
-    return (status, report, outcome) => {
-      const writing = write({
-        status,
-        report,
-        error_code: outcome?.errorCode,
-        error_message: outcome?.error,
+            : state.agentId
+              ? {
+                  worker_session_id: worker?.workerDevice
+                    ? `${state.agentId}@${worker.workerDevice}`
+                    : state.agentId,
+                }
+              : {};
+        const next = { ...resolvedLinks, ...links };
+        if (JSON.stringify(next) === JSON.stringify(resolvedLinks)) return;
+        resolvedLinks = next;
+        write(next);
       });
-      return worker && writing;
+      return (status, report, outcome) => {
+        const writing = write({
+          status,
+          report,
+          error_code: outcome?.errorCode,
+          error_message: outcome?.error,
+        });
+        return worker && writing;
+      };
     };
-  };
+  return Object.assign(open, {
+    offline: (deviceId: string) =>
+      recordOfflineHandoff(input, deviceId, actingUserId),
+  });
 }
 
 export function openExternalResumePersistence(
