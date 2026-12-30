@@ -58,6 +58,7 @@ function setSizeFixture(lines: number, baseline?: number): void {
 }
 
 function setOwnershipFixture(adapterSource: string): void {
+  writeFixtureFile("scripts/listener-eviction-baseline.json", "{}");
   writeFixtureFile("src/channels/slack/adapter.ts", adapterSource);
   writeFixtureFile(
     "src/channels/slack/plugin.ts",
@@ -106,6 +107,27 @@ test("source size checker freezes and ratchets legacy baselines", async () => {
   const shrink = await runChecker("check-source-file-size.js");
   expect(shrink.exitCode).toBe(1);
   expect(shrink.output).toContain("ratchet the baseline down");
+});
+
+test("module ownership checker ratchets idle eviction at each owner", async () => {
+  createFixtureRoot("module-ownership-evictions-");
+  writeFixtureFile("src/channels/example/plugin.ts", "export {};");
+  writeFixtureFile(
+    "scripts/listener-eviction-baseline.json",
+    JSON.stringify({ "queue.ts:drain": 1 }),
+  );
+  const file = "src/websocket/listener/queue.ts";
+  const drain = "function drain() { evictConversationRuntimeIfIdle(runtime); }";
+  writeFixtureFile(file, drain);
+  expect((await runChecker("check-module-ownership.js")).exitCode).toBe(0);
+
+  writeFixtureFile(file, drain.replace("drain", "other"));
+  const moved = await runChecker("check-module-ownership.js");
+  expect(moved.exitCode).toBe(1);
+  expect(moved.output).toContain("queue.ts:other: no new idle eviction sites");
+  expect(moved.output).toContain(
+    "Lower the idle eviction allowance for queue.ts:drain by 1",
+  );
 });
 
 test("module ownership checker permits the adapter's real entrypoints", async () => {

@@ -857,7 +857,15 @@ test.each(["requires_approval", "end_turn"] as const)(
           acquireRecoveryClaim(owner, lost, {
             request: async (_, { action }) => {
               actions.push(action);
-              if (action === "acquire") await replayStartup();
+              if (action === "acquire") {
+                expect(runtime.turnLifecycle.snapshot().kind).toBe(
+                  "recovering",
+                );
+                await replayStartup();
+                expect(listener.conversationRuntimes.get(runtime.key)).toBe(
+                  runtime,
+                );
+              }
               return {
                 token: "token",
                 fence: 1,

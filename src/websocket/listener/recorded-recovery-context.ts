@@ -16,6 +16,8 @@ import type {
   ConversationRuntime,
   ListenerRuntime,
 } from "@/websocket/listener/types";
+import { retireAcknowledgedRecoveryClaim } from "./recovery-claim-completion";
+import type { ScheduleRecoveryRetry } from "./scoped-recovery";
 export type RecoveryDependencies = Partial<{
   store: ReturnType<typeof createInterruptedTurnStore>;
   backend: ReturnType<typeof getBackend>;
@@ -27,6 +29,7 @@ export type RecoveryDependencies = Partial<{
   teleportStatus: typeof getTeleportStatus;
   terminalStore: ReturnType<typeof createTurnFinishedStore>;
   retryDelayMs: number;
+  scheduleRetry: ScheduleRecoveryRetry;
 }>;
 
 export type RecordedRecovery = {
@@ -37,6 +40,7 @@ export type RecordedRecovery = {
   terminalStore: ReturnType<typeof createTurnFinishedStore>;
   record: InterruptedTurnRecord;
   recoveryRecord: InterruptedTurnRecord;
+  recoveryOwner: symbol;
   runningCompletion: InterruptedTurnRecord["recoveryClaimCompletion"];
   recoverySnapshot: ReturnType<
     RecordedRecovery["store"]["readRecoverySnapshot"]
@@ -45,6 +49,7 @@ export type RecordedRecovery = {
   unchanged: () => boolean;
   scopeCurrent: () => boolean;
   retry: () => void;
+  terminal: () => void;
   attempt: { claim?: RecoveryClaim | null; detached?: boolean };
 };
 export async function completeRecordedClaim(
@@ -54,4 +59,22 @@ export async function completeRecordedClaim(
   const gate = pendingTurnCommit(context.store.journal?.state, context.runtime);
   if (gate) await gate;
   return claim.owned && claim.complete();
+}
+
+export function retireRecordedClaim(
+  context: RecordedRecovery,
+  lineageId: string,
+  pendingRevision: string,
+) {
+  const result = retireAcknowledgedRecoveryClaim(context.store, {
+    agentId: context.record.agentId,
+    conversationId: context.record.conversationId,
+    lineageId,
+    pendingRevision,
+  });
+  if (result === "removed" || result === "preserved") {
+    context.attempt.claim = undefined;
+    context.terminal();
+  }
+  return result;
 }

@@ -19,6 +19,14 @@ type IdleTurnState = {
   loopStatus: "WAITING_ON_INPUT";
 };
 
+type RecoveringTurnState = {
+  kind: "recovering";
+  loopStatus: "WAITING_ON_INPUT";
+  owner: symbol;
+  pending: Set<symbol>;
+  evictionRequested: boolean;
+};
+
 type CommandTurnState = {
   kind: "command";
   loopStatus: "EXECUTING_COMMAND";
@@ -50,12 +58,14 @@ type CancellingTurnState = {
 };
 
 type TurnState =
+  | RecoveringTurnState
   | IdleTurnState
   | CommandTurnState
   | ActiveTurnState
   | CancellingTurnState;
 
 export type TurnLifecycleSnapshot =
+  | Pick<RecoveringTurnState, "kind" | "loopStatus">
   | IdleTurnState
   | CommandTurnState
   | Omit<ActiveTurnState, "abortController">
@@ -94,15 +104,10 @@ export class TurnLifecycle {
   readonly #toolContextIds = new Set<string>();
   readonly #createId: () => string;
   #state: TurnState = IDLE_STATE;
-  #activityRevision = 0;
   #lastStopReason: StopReasonType | null = null;
 
   constructor(createId: () => string = () => crypto.randomUUID()) {
     this.#createId = createId;
-  }
-
-  get activityRevision(): number {
-    return this.#activityRevision;
   }
 
   get kind(): TurnState["kind"] {
@@ -174,17 +179,74 @@ export class TurnLifecycle {
         interruptionCause: state.interruptionCause,
       };
     }
+    if (state.kind === "recovering") {
+      return { kind: state.kind, loopStatus: state.loopStatus };
+    }
     return { ...state };
   }
 
+  beginRecovery(): symbol | null {
+    const state = this.#state;
+    if (state.kind !== "idle" && state.kind !== "recovering") return null;
+    const owner = Symbol();
+    if (state.kind === "recovering") {
+      state.pending.add(owner);
+      state.owner = owner;
+    } else {
+      this.#state = {
+        kind: "recovering",
+        loopStatus: "WAITING_ON_INPUT",
+        owner,
+        pending: new Set([owner]),
+        evictionRequested: false,
+      };
+    }
+    return owner;
+  }
+
+  isRecovering(owner: symbol): boolean {
+    return (
+      this.#state.kind === "recovering" &&
+      this.#state.owner === owner &&
+      this.#state.pending.has(owner)
+    );
+  }
+
+  requestIdleEviction(): boolean {
+    if (this.#state.kind === "recovering") this.#state.evictionRequested = true;
+    return this.#state.kind === "idle";
+  }
+
+  finishRecovery(owner: symbol): "evict" | "idle" | "pending" | "stale" {
+    const state = this.#state;
+    if (state.kind !== "recovering" || !state.pending.delete(owner))
+      return "stale";
+    if (state.pending.size) return "pending";
+    this.#state = IDLE_STATE;
+    return state.evictionRequested ? "evict" : "idle";
+  }
+
   begin(options: {
+    recoveryOwner?: symbol;
     origin: TurnOrigin;
     workingDirectory: string;
     initialStatus?: ActiveTurnLoopStatus;
     abortController?: AbortController;
     executingToolCallIds?: readonly string[];
   }): TurnLease {
-    if (this.#state.kind === "active" || this.#state.kind === "cancelling") {
+    if (
+      options.recoveryOwner !== undefined &&
+      !this.isRecovering(options.recoveryOwner)
+    ) {
+      throw new Error("Stale recovery owner");
+    }
+    if (
+      this.#state.kind === "active" ||
+      this.#state.kind === "cancelling" ||
+      (this.#state.kind === "recovering" &&
+        options.origin !== "message" &&
+        !options.recoveryOwner)
+    ) {
       throw new Error(
         `Cannot begin a turn while lifecycle is ${this.#state.kind}`,
       );
@@ -195,7 +257,6 @@ export class TurnLifecycle {
       id: this.#createId(),
       signal: abortController.signal,
     });
-    this.#activityRevision++;
     this.#state = {
       kind: "active",
       origin: options.origin,
@@ -444,7 +505,6 @@ export class TurnLifecycle {
   }
 
   reset(stopReason: StopReasonType = "cancelled"): TurnFinishTransition {
-    this.#activityRevision++;
     const state = this.#state;
     if (state.kind === "active" || state.kind === "cancelling") {
       if (!state.abortController.signal.aborted) {
