@@ -170,7 +170,7 @@ function parseRipgrepJson(
   const matches: GrepInFilesMatch[] = [];
   const filesHit = new Set<string>();
   let totalMatches = 0;
-  let bytesLeft = WIRE_LIMITS.SCOPE_BYTES - 8192;
+  let bytesLeft = WIRE_LIMITS.FRAME_BYTES - 8192;
   let truncated = false;
   function displayLine(text: string, matchStart = 0): string {
     const width = 64 * 1024;
