@@ -109,8 +109,18 @@ export function buildSeatbeltProfile(spec: SandboxSpec): {
     );
   }
 
+  for (const pattern of spec.readonlyPathGlobs ?? []) {
+    const regex = pathExpression(pattern, {
+      absolute: posix.isAbsolute(pattern),
+      ignoreCase: true,
+    });
+    lines.push(`(deny file-write* (regex #"${regex.replaceAll('"', '\\"')}"))`);
+  }
+
   const denyFiles = "deny file-read* file-write* file-link file-clone";
-  const ancestors = new Set<string>();
+  const ancestors = new Set(
+    (spec.readonlyPathGlobs ?? []).map((pattern) => posix.dirname(pattern)),
+  );
   for (const pattern of [
     ...(spec.blockedPaths ?? []),
     ...(spec.blockedPathGlobs ?? []),

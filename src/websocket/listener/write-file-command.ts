@@ -1,6 +1,10 @@
 import { appendFile, mkdir, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { assertConfigWriteAllowed } from "@/permissions/org-config-policy";
+import { assertPathAllowed } from "@/permissions/org-file-policy";
+import { getCurrentWorkingDirectory } from "@/runtime-context";
+import { expandFilePath } from "@/utils/file-path";
 import { readUtf8TextStrict } from "@/utils/text-files";
 
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
@@ -25,6 +29,16 @@ export async function writeBase64File(params: {
     throw new Error("write_file content is not valid base64");
   }
   const target = resolveBinaryWritePath(params.path);
+  assertPathAllowed(target);
+  assertConfigWriteAllowed(target);
+  const destination =
+    params.move_to === undefined
+      ? undefined
+      : resolveBinaryWritePath(params.move_to);
+  if (destination !== undefined) {
+    assertPathAllowed(destination);
+    assertConfigWriteAllowed(destination);
+  }
   const bytes = Buffer.from(params.content, "base64");
   await mkdir(path.dirname(target), { recursive: true });
   if (params.append) {
@@ -32,19 +46,25 @@ export async function writeBase64File(params: {
   } else {
     await writeFile(target, bytes);
   }
-  if (params.move_to === undefined) {
+  if (destination === undefined) {
     return { path: target, bytesWritten: bytes.length };
   }
-  const destination = resolveBinaryWritePath(params.move_to);
   await mkdir(path.dirname(destination), { recursive: true });
   await rename(target, destination);
   return { path: destination, bytesWritten: bytes.length };
+}
+
+export function assertToolFilePathAllowed(filePath: string): void {
+  assertPathAllowed(filePath);
+  const expanded = expandFilePath(filePath, getCurrentWorkingDirectory());
+  if (expanded !== filePath) assertPathAllowed(expanded);
 }
 
 export async function writeUtf8FileViaTools(
   filePath: string,
   content: string,
 ): Promise<void> {
+  assertToolFilePathAllowed(filePath);
   const { edit } = await import("@/tools/impl/edit");
   const { write } = await import("@/tools/impl/write");
 

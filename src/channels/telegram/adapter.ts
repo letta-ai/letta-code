@@ -21,6 +21,7 @@ import type {
   OutboundChannelRichMessageDraft,
   TelegramChannelAccount,
 } from "@/channels/types";
+import { assertPathAllowed } from "@/permissions/org-file-policy";
 import { normalizeTelegramChatId } from "./chat-id";
 import {
   buildTelegramDebounceKey,
@@ -721,6 +722,7 @@ export function createTelegramAdapter(
         const InputFile = resolveTelegramInputFileConstructor(grammy);
         const mediaPath = msg.mediaPath;
         const fileName = msg.fileName;
+        assertPathAllowed(mediaPath);
         const inputFile = new InputFile(mediaPath, fileName);
         const options = buildTelegramReplyOptions(msg);
         const uploadMethod = detectTelegramUploadMethod(mediaPath, fileName);

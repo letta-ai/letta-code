@@ -10,6 +10,7 @@ import type {
   OutboundChannelMessage,
   WhatsAppChannelAccount,
 } from "@/channels/types";
+import { assertPathAllowed } from "@/permissions/org-file-policy";
 import { debugLog } from "@/utils/debug";
 import {
   asRecord,
@@ -813,6 +814,7 @@ export function createWhatsAppAdapter(
       });
       const hadManagedTyping = typing.isActive(targetJid);
       await typing.clearChat(targetJid);
+      if (msg.mediaPath) assertPathAllowed(msg.mediaPath);
       let resolvedMedia: WhatsAppResolvedOutboundMedia | undefined;
       if (msg.mediaPath && account.attachmentFilter === true) {
         const decision = decideWhatsAppAttachmentPolicy({

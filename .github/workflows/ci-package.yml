@@ -65,6 +65,14 @@ jobs:
           LETTA_TEST_BUILT_ARTIFACT: "1"
         run: LETTA_TEST_CLI_BUNDLE="$PWD/letta.js" bun test src/tui/built-entrypoint.test.ts --timeout 60000
 
+      - name: Launch the bundled child CLI through the App Server
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        env:
+          LETTA_CODE_TELEM: "0"
+          LETTA_TEST_SUBAGENT_BIN: node
+          LETTA_TEST_SUBAGENT_ARGS_JSON: '["${{ github.workspace }}/letta.js"]'
+        run: bun test ./src/websocket/launch-subagent.integration.ts
+
       - name: Verify image worker with a newer Sharp runtime
         if: runner.os == 'Linux' && runner.arch == 'X64'
         run: node scripts/smoke-image-worker.mjs

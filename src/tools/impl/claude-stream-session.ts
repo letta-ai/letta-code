@@ -18,19 +18,13 @@ import {
 import type { Base64ImageContentPart } from "@/utils/message-image-normalization";
 import { withNativeCliPath } from "@/utils/native-cli-env";
 import { stageClaudeRepositorySkills } from "./claude-repository-skills";
-import {
-  CLAUDE_CONTROL_RESPONSE_TIMEOUT_MS,
-  CLAUDE_INTERRUPT_ACK_TIMEOUT_ERROR,
-  CLAUDE_TURN_START_TIMEOUT_ERROR,
-  CLAUDE_TURN_START_TIMEOUT_MS,
-} from "./claude-steer-timeouts";
 import { writeInput, writeRaw } from "./claude-stream-input";
 import type {
   ClaudeMessageReceipt,
-  ClaudeSession,
   ClaudeSessionDependencies,
   ClaudeSessionTransport,
   ClaudeTurnOptions,
+  ClaudeSession as StreamSession,
 } from "./claude-stream-session-types";
 import { discoverMcpServers, nativeMcpServers } from "./cloud-tools-config";
 import {
@@ -53,8 +47,12 @@ export type {
   ClaudeTurnOptions,
 } from "./claude-stream-session-types";
 
+type ClaudeSession = StreamSession & {
+  afterWrite?: Array<() => void>;
+};
+
 const sessions = new Map<string, ClaudeSession>();
-const pendingResumes = new Map<string, Promise<ClaudeSession>>();
+const pendingStarts = new Map<string, Promise<ClaudeSession>>();
 export const BACKGROUND_TASK_WAIT_CAP_MS = SUBAGENT_WAIT_TIMEOUT_MS;
 export const SETTLED_EXIT_GRACE_MS = 10_000;
 
@@ -140,87 +138,24 @@ function failResult(session: ClaudeSession, error: unknown): SubagentResult {
   };
 }
 
-function rejectControls(session: ClaudeSession, error: Error): void {
-  for (const pending of session.pendingControls.values()) pending.reject(error);
-  session.pendingControls.clear();
-}
-
-function rejectTurnWaiters(session: ClaudeSession, error: Error): void {
-  for (const waiter of session.turnWaiters) waiter.reject(error);
-  session.turnWaiters.clear();
-}
-
 function markTurnStarted(session: ClaudeSession): void {
-  session.interruptible = true;
   session.idleOnBackgroundTasks = false;
   session.lifecycle.handle({ type: "woke" });
-  if (session.awaitingReplacementStart) {
-    session.awaitingReplacementStart = false;
-    session.pendingSteers = 0;
-    session.queuedSteer = false;
-    session.suppressedResult = undefined;
-  }
-  resolveTurnWaiters(session);
-}
-
-function resolveTurnWaiters(session: ClaudeSession): void {
-  for (const waiter of session.turnWaiters) waiter.resolve();
-  session.turnWaiters.clear();
-}
-
-function waitForTurnStart(
-  session: ClaudeSession,
-  signal?: AbortSignal,
-): Promise<void> {
-  if (session.interruptible || session.idleOnBackgroundTasks)
-    return Promise.resolve();
-  if (session.settled) {
-    return Promise.reject(new Error("Claude Code session is no longer active"));
-  }
-  return new Promise((resolve, reject) => {
-    const waiter = { resolve: finishResolve, reject: finishReject };
-    const timeout = setTimeout(
-      () => finishReject(new Error(CLAUDE_TURN_START_TIMEOUT_ERROR)),
-      CLAUDE_TURN_START_TIMEOUT_MS,
-    );
-    timeout.unref?.();
-    const abort = () =>
-      finishReject(
-        signal?.reason instanceof Error
-          ? signal.reason
-          : new Error("Claude steering cancelled"),
-      );
-    function cleanup(): void {
-      clearTimeout(timeout);
-      signal?.removeEventListener("abort", abort);
-      session.turnWaiters.delete(waiter);
-    }
-    function finishResolve(): void {
-      cleanup();
-      resolve();
-    }
-    function finishReject(error: Error): void {
-      cleanup();
-      reject(error);
-    }
-    session.turnWaiters.add(waiter);
-    signal?.addEventListener("abort", abort, { once: true });
-    if (signal?.aborted) abort();
-  });
 }
 
 function settle(session: ClaudeSession, result: SubagentResult): void {
   if (session.settled) return;
   session.settled = true;
   session.idleOnBackgroundTasks = false;
-  const completedError = new Error("Claude Code session completed");
-  rejectControls(session, completedError);
-  rejectTurnWaiters(session, completedError);
   session.resolve(result);
 }
 
 function acknowledgeInput(session: ClaudeSession, uuid: unknown): void {
   if (typeof uuid !== "string" || !session.latestInputUuid) return;
+  if (session.afterWrite) {
+    session.afterWrite.push(() => acknowledgeInput(session, uuid));
+    return;
+  }
   session.acknowledgesInputs = true;
   if (uuid === session.latestInputUuid) session.latestInputStarted = true;
 }
@@ -259,27 +194,6 @@ function readRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object"
     ? (value as Record<string, unknown>)
     : undefined;
-}
-
-function handleControlResponse(
-  session: ClaudeSession,
-  value: Record<string, unknown>,
-): void {
-  const response = readRecord(value.response);
-  if (!response) return;
-  const requestId = response.request_id;
-  if (typeof requestId !== "string") return;
-  const pending = session.pendingControls.get(requestId);
-  if (!pending) return;
-  session.pendingControls.delete(requestId);
-  if (response.subtype === "success") pending.resolve();
-  else {
-    const detail =
-      typeof response.error === "string"
-        ? response.error
-        : `Claude interrupt was rejected (${String(response.subtype ?? "unknown")})`;
-    pending.reject(new Error(detail));
-  }
 }
 
 function hasStreamModelOutput(event: Record<string, unknown>): boolean {
@@ -419,41 +333,30 @@ function finishResult(
   });
   if (!session.lifecycle.waiting) return;
   session.idleOnBackgroundTasks = true;
-  resolveTurnWaiters(session);
 }
 
 function handleResult(
   session: ClaudeSession,
   value: Record<string, unknown>,
 ): void {
-  session.interruptible = false;
-  session.resultCount++;
-  if (
-    session.queuedSteer &&
-    session.acknowledgesInputs &&
-    session.latestInputStarted
-  ) {
-    session.pendingSteers = 0;
-    session.queuedSteer = false;
-  } else if (session.pendingSteers > 0) {
-    session.pendingSteers--;
-    if (session.pendingSteers === 0) session.queuedSteer = false;
-    session.suppressedResult = value;
+  if (session.afterWrite) {
+    session.afterWrite.push(() => handleResult(session, value));
     return;
   }
   if (isStaleResult(session)) return;
+  if (!session.acknowledgesInputs && session.pendingSteers > 0) {
+    session.pendingSteers--;
+    return;
+  }
+  session.pendingSteers = 0;
   finishResult(session, value);
 }
 
 async function launchSession(
-  options: ClaudeTurnOptions,
+  options: ClaudeTurnOptions & { sessionId: string },
   deps: ClaudeSessionDependencies,
 ): Promise<ClaudeSession> {
-  const sessionId =
-    options.resumeSessionId ??
-    options.sessionId ??
-    deps.createSessionId?.() ??
-    randomUUID();
+  const { sessionId } = options;
   const lifecycle =
     options.lifecycle ??
     new SubagentLifecycle({
@@ -552,8 +455,7 @@ async function launchSession(
     suppressedResult: undefined,
     resultCount: 0,
     idleOnBackgroundTasks: false,
-    controlResponseTimeoutMs:
-      deps.controlResponseTimeoutMs ?? CLAUDE_CONTROL_RESPONSE_TIMEOUT_MS,
+    controlResponseTimeoutMs: 0,
     turnWaiters: new Set(),
     writeLock: Promise.resolve(),
     completion,
@@ -567,6 +469,12 @@ async function launchSession(
     toolNames: new Map(),
   };
   sessions.set(sessionId, session);
+  const failInput = (error: unknown) => {
+    if (session.settled || abortController.signal.aborted) return;
+    lifecycle.handle({ type: "error", error: errorMessage(error) });
+    abortController.abort(error);
+  };
+  transport.process.stdin.on("error", failInput);
   lifecycle.onTerminal((outcome) => settleOutcome(session, outcome));
   transport.process.stderr.setEncoding("utf8");
   transport.process.stderr.on("data", (chunk: string) => {
@@ -577,9 +485,7 @@ async function launchSession(
     if (!line.trim()) return;
     try {
       const value = JSON.parse(line) as Record<string, unknown>;
-      if (value.type === "control_response") {
-        handleControlResponse(session, value);
-      } else if (value.type === "user" && value.isReplay === true) {
+      if (value.type === "user" && value.isReplay === true) {
         acknowledgeInput(session, value.uuid);
       } else if (value.type === "user") {
         handleToolResults(session, value);
@@ -642,7 +548,6 @@ async function launchSession(
         ? (abortController.signal.reason ?? "Claude Code turn cancelled")
         : `Claude Code ${status}${oomDetail}${detail ? `: ${detail}` : ""}${protocolDetail}`,
     );
-    rejectControls(session, new Error(error));
     lifecycle.handle(
       aborted && (options.signal?.aborted || session.stopRequested)
         ? { type: "stopped", reason: error }
@@ -664,7 +569,6 @@ async function launchSession(
   transport.completion
     .then(({ exitCode, exitSignal }) => finishTransport(exitCode, exitSignal))
     .catch((error) => {
-      rejectControls(session, new Error(errorMessage(error)));
       lifecycle.handle({
         type: "exited",
         clean: false,
@@ -680,12 +584,10 @@ async function launchSession(
   try {
     await writeInput(session, options.prompt, options.images);
   } catch (error) {
-    lifecycle.handle({ type: "error", error: errorMessage(error) });
-    abortController.abort(error);
+    failInput(error);
     await transport.completion.catch(() => undefined);
     throw error;
   }
-  options.onStarted?.(sessionId);
   return session;
 }
 
@@ -729,20 +631,26 @@ async function waitForSettledExit(
   }
 }
 
-async function startSession(
-  options: ClaudeTurnOptions,
+function startSession(
+  options: ClaudeTurnOptions & { sessionId: string },
   deps: ClaudeSessionDependencies,
 ): Promise<ClaudeSession> {
-  const key = options.resumeSessionId ?? options.sessionId;
-  if (key) {
-    for (;;) {
-      const existing = sessions.get(key);
-      if (!existing) break;
-      if (!existing.settled) return existing;
-      await waitForSettledExit(existing, deps, options.signal);
-    }
-  }
-  return launchSession(options, deps);
+  const { sessionId } = options;
+  const pending = pendingStarts.get(sessionId);
+  if (pending) return pending;
+  const starting = Promise.resolve()
+    .then(async () => {
+      const existing = sessions.get(sessionId);
+      if (existing) {
+        if (!existing.settled) return existing;
+        await waitForSettledExit(existing, deps, options.signal);
+      }
+      options.signal?.throwIfAborted();
+      return launchSession(options, deps);
+    })
+    .finally(() => pendingStarts.delete(sessionId));
+  pendingStarts.set(sessionId, starting);
+  return starting;
 }
 
 export async function runClaudeTurn(
@@ -754,12 +662,10 @@ export async function runClaudeTurn(
     options.sessionId ??
     deps.createSessionId?.() ??
     randomUUID();
+  const starting = startSession({ ...options, sessionId }, deps);
   options.onStarted?.(sessionId);
   try {
-    const session = await startSession(
-      { ...options, sessionId, onStarted: undefined },
-      deps,
-    );
+    const session = await starting;
     return await session.completion;
   } catch (error) {
     return {
@@ -778,105 +684,41 @@ async function steerSession(
   prompt: string,
   signal?: AbortSignal,
   images?: Base64ImageContentPart[],
-): Promise<"steered" | "queued"> {
+): Promise<"steered" | "queued" | undefined> {
   return withWriteLock(session, async () => {
     signal?.throwIfAborted();
-    await waitForTurnStart(session, signal);
-    if (session.idleOnBackgroundTasks) {
-      if (session.settled || sessions.get(session.sessionId) !== session) {
-        throw new Error("Claude Code session is no longer active");
-      }
-      session.idleOnBackgroundTasks = false;
-      await writeInput(session, prompt, images);
-      return "steered";
-    }
     if (session.settled || sessions.get(session.sessionId) !== session) {
-      throw new Error("Claude Code session is no longer active");
+      return undefined;
     }
-    const requestId = randomUUID();
-    const response = new Promise<void>((resolve, reject) => {
-      session.pendingControls.set(requestId, { resolve, reject });
-    });
-    session.pendingSteers++;
-    session.interruptible = false;
-    const resultCount = session.resultCount;
-    let interruptAcknowledged = false;
-    let ackTimedOut = false;
-    const rejectOnAbort = () => {
-      session.pendingControls
-        .get(requestId)
-        ?.reject(
-          signal?.reason instanceof Error
-            ? signal.reason
-            : new Error("Claude steering cancelled"),
-        );
+    const queued = !session.idleOnBackgroundTasks;
+    const uuid = randomUUID();
+    const input = {
+      type: "user",
+      uuid,
+      priority: "next",
+      message: {
+        role: "user",
+        content: [{ type: "text", text: prompt }, ...(images ?? [])],
+      },
     };
-    signal?.addEventListener("abort", rejectOnAbort, { once: true });
-    const timeout = setTimeout(() => {
-      const pending = session.pendingControls.get(requestId);
-      ackTimedOut = Boolean(pending);
-      pending?.reject(new Error(CLAUDE_INTERRUPT_ACK_TIMEOUT_ERROR));
-    }, session.controlResponseTimeoutMs);
-    timeout.unref?.();
+    const afterWrite: Array<() => void> = [];
+    session.afterWrite = afterWrite;
     try {
       await writeRaw(
         session.transport.process.stdin,
-        `${JSON.stringify({ type: "control_request", request_id: requestId, request: { subtype: "interrupt" } })}\n`,
+        `${JSON.stringify(input)}\n`,
       );
-      await response;
-      interruptAcknowledged = true;
-      signal?.throwIfAborted();
-      await writeInput(session, prompt, images);
-      session.awaitingReplacementStart = true;
-      session.suppressedResult = undefined;
-      return "steered";
-    } catch (error) {
-      if (
-        ackTimedOut &&
-        !signal?.aborted &&
-        !session.settled &&
-        sessions.get(session.sessionId) === session &&
-        (await queueSteerPrompt(session, prompt, images))
-      )
-        return "queued";
-      session.pendingSteers = Math.max(0, session.pendingSteers - 1);
-      if (interruptAcknowledged) {
-        session.abortController.abort(error);
-        await session.transport.completion.catch(() => undefined);
-      } else if (session.suppressedResult) {
-        const suppressed = session.suppressedResult;
-        session.suppressedResult = undefined;
-        finishResult(session, suppressed);
-      } else if (
-        session.resultCount === resultCount &&
-        !session.settled &&
-        sessions.get(session.sessionId) === session
-      ) {
-        markTurnStarted(session);
-      }
-      throw error;
+      if (session.settled) throw new Error("Claude Code session completed");
+      session.latestInputUuid = uuid;
+      session.latestInputStarted = false;
+      if (queued) session.pendingSteers++;
+      else markTurnStarted(session);
+      return queued ? "queued" : "steered";
     } finally {
-      clearTimeout(timeout);
-      signal?.removeEventListener("abort", rejectOnAbort);
-      session.pendingControls.delete(requestId);
+      session.afterWrite = undefined;
+      for (const handle of afterWrite) handle();
     }
   });
-}
-
-async function queueSteerPrompt(
-  session: ClaudeSession,
-  prompt: string,
-  images?: Base64ImageContentPart[],
-): Promise<boolean> {
-  try {
-    await writeInput(session, prompt, images);
-  } catch {
-    return false;
-  }
-  session.suppressedResult = undefined;
-  session.awaitingReplacementStart = false;
-  session.queuedSteer = session.pendingSteers > 0;
-  return true;
 }
 
 async function deliverClaudeMessage(
@@ -894,7 +736,7 @@ async function deliverClaudeMessage(
 > {
   for (;;) {
     options.signal?.throwIfAborted();
-    const pending = pendingResumes.get(options.sessionId);
+    const pending = pendingStarts.get(options.sessionId);
     if (pending) {
       await pending;
       continue;
@@ -905,29 +747,21 @@ async function deliverClaudeMessage(
       await waitForSettledExit(existing, deps, options.signal);
       continue;
     }
-    try {
-      const delivery = await steerSession(
-        existing,
-        options.prompt,
-        options.signal,
-        options.images,
-      );
-      return {
-        mode: "steered",
-        queued: delivery === "queued",
-        session: existing,
-      };
-    } catch (error) {
-      if (sessions.get(options.sessionId) === existing && !existing.settled)
-        throw error;
-    }
+    const delivery = await steerSession(
+      existing,
+      options.prompt,
+      options.signal,
+      options.images,
+    );
+    if (!delivery) continue;
+    return {
+      mode: "steered",
+      queued: delivery === "queued",
+      session: existing,
+    };
   }
   if (!launch) return undefined;
-  const pending = launch().finally(() =>
-    pendingResumes.delete(options.sessionId),
-  );
-  pendingResumes.set(options.sessionId, pending);
-  const session = await pending;
+  const session = await launch();
   if (session.sessionId !== options.sessionId) {
     throw new Error("Claude Code resumed with an unexpected session ID");
   }
@@ -966,7 +800,7 @@ export async function sendClaudeMessage(
   if (steered) return steeredReceipt(options.sessionId, steered.queued);
   if (options.beforeStart) await options.beforeStart();
   const delivered = await deliverClaudeMessage(options, deps, () =>
-    launchSession({ ...options, resumeSessionId: options.sessionId }, deps),
+    startSession({ ...options, resumeSessionId: options.sessionId }, deps),
   );
   if (!delivered) throw new Error("Claude Code session did not start");
   if (delivered.mode === "steered" && !options.beforeStart)
@@ -983,7 +817,9 @@ export async function stopClaudeSession(sessionId: string): Promise<boolean> {
 }
 
 export function hasActiveClaudeTurn(sessionId: string): boolean {
-  return Boolean(sessions.get(sessionId) && !sessions.get(sessionId)?.settled);
+  return (
+    pendingStarts.has(sessionId) || sessions.get(sessionId)?.settled === false
+  );
 }
 
 export function __resetClaudeSessionsForTests(): void {

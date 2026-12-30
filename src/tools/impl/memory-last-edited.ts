@@ -1,5 +1,6 @@
 import { lstat, opendir } from "node:fs/promises";
 import { join } from "node:path";
+import { filePolicyRules, isPathBlocked } from "@/permissions/org-file-policy";
 import { execBounded } from "@/utils/bounded-process";
 
 export async function latestMemoryMtime(
@@ -7,10 +8,12 @@ export async function latestMemoryMtime(
   signal: AbortSignal,
 ): Promise<number> {
   let latest = 0;
+  const rules = filePolicyRules();
   const pending = [path];
   while (pending.length) {
     signal.throwIfAborted();
     const current = pending.pop() as string;
+    if (isPathBlocked(current, rules)) continue;
     try {
       const info = await lstat(current);
       if (info.isFile()) latest = Math.max(latest, info.mtimeMs);

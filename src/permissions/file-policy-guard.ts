@@ -1,10 +1,11 @@
 import { resolve, win32 } from "node:path";
 import { expandFilePath } from "@/utils/file-path";
-import { canonicalToolName, isFileToolName } from "./canonical";
+import { canonicalToolName } from "./canonical";
 import { evaluateCommandPolicyWriteGuard } from "./command-policy-write-guard";
 import { extractApplyPatchPaths } from "./cross-agent-guard";
 import { expandPathArgs } from "./file-path-args";
 import { isWindowsContext } from "./matcher";
+import { hasOrgPolicyRules, isProtectedConfigPath } from "./org-config-policy";
 import {
   FILE_POLICY_DENIAL,
   filePolicyRules,
@@ -49,23 +50,24 @@ function shellPaths(args: ToolArgs, cwd: string): string[] {
   return [...paths];
 }
 
-function targets(tool: string, args: ToolArgs, cwd: string): unknown[] {
-  if (tool === "ApplyPatch" || tool === "apply_patch")
+function targets(tool: string, args: ToolArgs, cwd: string): string[] {
+  if (tool === "ApplyPatch")
     return typeof args.input === "string"
       ? extractApplyPatchPaths(args.input)
       : [];
   if (tool === "Bash" || tool === "Monitor") return shellPaths(args, cwd);
-  if (tool === "TrustWorkspace") return [cwd];
-  if (tool === "Agent" || tool === "Handoff" || tool === "SendAgentMessage")
-    return Array.isArray(args.file_paths) ? args.file_paths : [];
-  if (
-    !isFileToolName(tool) &&
-    !["SetWorkingDirectory", "ViewImage", "ReadLSP", "EnterWorktree"].includes(
-      tool,
-    )
-  )
-    return [];
-  const paths = [args.file_path, args.path, args.notebook_path, args.dir_path];
+  if (tool === "TrustWorkspace" || tool === "ExitWorktree") return [cwd];
+  const paths = [
+    args.file_path,
+    args.path,
+    args.notebook_path,
+    args.dir_path,
+    typeof args.repo_path === "string" ? args.repo_path.trim() : undefined,
+    args.scriptPath,
+    typeof args.media === "string" ? args.media.trim() : undefined,
+    ...(Array.isArray(args.file_paths) ? args.file_paths : []),
+  ];
+  if (tool === "EnterWorktree" && !args.repo_path) paths.push(cwd);
   if (["Glob", "Grep", "ListDir"].includes(tool)) {
     const base =
       typeof args.path === "string" ? expandFilePath(args.path, cwd) : cwd;
@@ -73,7 +75,9 @@ function targets(tool: string, args: ToolArgs, cwd: string): unknown[] {
     if (tool === "Glob" && typeof args.pattern === "string")
       paths.push(resolve(base, args.pattern));
   }
-  return paths;
+  return paths.filter(
+    (path): path is string => typeof path === "string" && path.length > 0,
+  );
 }
 
 export function evaluateFilePolicyGuard(
@@ -81,17 +85,21 @@ export function evaluateFilePolicyGuard(
   args: ToolArgs,
   cwd: string,
 ) {
-  if (!getBlockedPaths().length) return null;
-  const paths = targets(canonicalToolName(toolName), args, cwd);
+  const tool = canonicalToolName(toolName);
+  const write = tool === "Write" || tool === "Edit" || tool === "ApplyPatch";
+  if (!getBlockedPaths().length && !(write && hasOrgPolicyRules())) return null;
+  const paths = targets(tool, args, cwd);
   if (!paths.length) return null;
   const windows = isWindowsContext(cwd);
   const rules = filePolicyRules(windows);
 
   for (const path of paths) {
-    if (typeof path !== "string") continue;
     const resolved = windows ? win32.resolve(cwd, path) : resolve(cwd, path);
     const expanded = expandFilePath(path, cwd);
     if (
+      (write &&
+        (isProtectedConfigPath(resolved) ||
+          (expanded !== resolved && isProtectedConfigPath(expanded)))) ||
       isPathBlocked(resolved, rules) ||
       (expanded !== resolved && isPathBlocked(expanded, rules))
     ) {

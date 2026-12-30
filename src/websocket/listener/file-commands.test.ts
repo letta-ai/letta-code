@@ -1,10 +1,22 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { constants } from "node:fs";
-import { mkdir, mkdtemp, open, truncate, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  symlink,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type WebSocket from "ws";
+import {
+  FILE_POLICY_DENIAL,
+  updateFilePolicy,
+} from "@/permissions/org-file-policy";
 import { removeTestDir } from "@/test-utils/test-fs";
 import { createFileCommandSession } from "./file-commands";
 import { enqueueOutboundFrame, OUTBOUND_QUEUE_LIMITS } from "./outbound-wire";
@@ -46,12 +58,163 @@ function createHarness(writer?: WebSocket) {
 describe("listener file commands without file index", () => {
   const tempDirs: string[] = [];
   const originalHome = process.env.HOME;
+  const originalConfig = process.env.LETTA_CONFIG_DIR;
 
   afterEach(async () => {
     process.env.HOME = originalHome;
+    if (originalConfig === undefined) delete process.env.LETTA_CONFIG_DIR;
+    else process.env.LETTA_CONFIG_DIR = originalConfig;
     for (const dir of tempDirs.splice(0)) {
       await removeTestDir(dir);
     }
+  });
+
+  async function policyProject() {
+    const root = await mkdtemp(join(tmpdir(), "listener-policy-"));
+    tempDirs.push(root);
+    process.env.LETTA_CONFIG_DIR = join(root, "config");
+    const project = join(root, "project");
+    const hidden = join(project, "hidden");
+    await mkdir(hidden, { recursive: true });
+    await writeFile(join(hidden, "note.txt"), "needle hidden");
+    await writeFile(join(project, "blocked.txt"), "needle blocked");
+    await writeFile(
+      join(project, "visible.txt"),
+      "before\nneedle visible\nafter",
+    );
+    await updateFilePolicy([
+      { path: hidden, description: null },
+      { path: "blocked.*", description: null },
+    ]);
+    return { project, hidden };
+  }
+
+  async function request(command: Record<string, unknown>) {
+    const harness = createHarness();
+    expect(harness.session.handle({ request_id: "policy", ...command })).toBe(
+      true,
+    );
+    await harness.flush();
+    return harness.sent;
+  }
+
+  test("file commands deny blocked roots and reads through linked parents", async () => {
+    const { project, hidden } = await policyProject();
+    const alias = join(project, "alias");
+    await symlink(
+      hidden,
+      alias,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    for (const command of [
+      { type: "read_file", path: join(alias, "note.txt") },
+      {
+        type: "read_file",
+        path: join(project, "blocked.txt"),
+        encoding: "base64",
+      },
+      { type: "list_in_directory", path: hidden },
+      { type: "get_tree", path: hidden, depth: 2 },
+      { type: "search_files", cwd: hidden, query: "note" },
+      { type: "grep_in_files", cwd: hidden, query: "needle" },
+    ]) {
+      expect(await request(command)).toEqual([
+        expect.objectContaining({
+          type: `${command.type}_response`,
+          request_id: "policy",
+          success: false,
+          error: FILE_POLICY_DENIAL,
+        }),
+      ]);
+    }
+  });
+
+  test("list, tree and filename search omit blocked files and subtrees before counting results", async () => {
+    const { project } = await policyProject();
+    const visible = [{ path: "visible.txt", type: "file" }];
+    const [listing] = await request({
+      type: "list_in_directory",
+      path: project,
+      include_files: true,
+      limit: 1,
+    });
+    expect(listing).toMatchObject({
+      success: true,
+      folders: [],
+      files: ["visible.txt"],
+      total: 1,
+      hasMore: false,
+    });
+    const [tree] = await request({ type: "get_tree", path: project, depth: 2 });
+    expect(tree).toMatchObject({
+      success: true,
+      entries: visible,
+      has_more_depth: false,
+    });
+    const [search] = await request({
+      type: "search_files",
+      cwd: project,
+      query: ".txt",
+      max_results: 1,
+    });
+    expect(search).toMatchObject({
+      success: true,
+      files: visible,
+    });
+  });
+
+  test("grep excludes blocked matches and context even with an inclusive glob", async () => {
+    const { project } = await policyProject();
+    const [response] = await request({
+      type: "grep_in_files",
+      cwd: project,
+      query: "needle",
+      glob: "*.txt",
+      context_lines: 1,
+      max_results: 1,
+    });
+    expect(response).toMatchObject({
+      success: true,
+      matches: [
+        {
+          path: "visible.txt",
+          text: "needle visible",
+          before: ["before"],
+          after: ["after"],
+        },
+      ],
+      total_matches: 1,
+      total_files: 1,
+      truncated: false,
+    });
+  });
+
+  test("blocked edits and document updates leave the file unchanged", async () => {
+    const { project } = await policyProject();
+    const path = join(project, "blocked.txt");
+    const edits = await request({
+      type: "edit_file",
+      file_path: path,
+      old_string: "needle",
+      new_string: "replacement",
+    });
+    expect(edits).toEqual([
+      expect.objectContaining({
+        type: "edit_file_response",
+        success: false,
+        error: FILE_POLICY_DENIAL,
+        replacements: 0,
+      }),
+    ]);
+    await request({
+      type: "file_ops",
+      path,
+      cg_entries: [],
+      ops: [],
+      source: "user",
+      document_content: "replacement",
+    });
+    expect(await readFile(path, "utf8")).toBe("needle blocked");
   });
 
   test("search_files is scoped, path-only, and skips protected home dirs", async () => {

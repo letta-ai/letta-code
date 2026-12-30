@@ -3,11 +3,8 @@ import {
   getMemorySyncRepoKey,
   type MemorySyncNoticeTracker,
 } from "@/agent/memory-post-turn-sync";
-import type { ListenerRuntime } from "./types";
 
-const listeners = new WeakMap<ListenerRuntime, ListenerMemorySyncNotices>();
-
-class ListenerMemorySyncNotices {
+export class ListenerMemorySyncNotices {
   private readonly tracker = createMemorySyncNoticeTracker();
   private readonly failedWarmups = new Set<string>();
 
@@ -42,13 +39,9 @@ class ListenerMemorySyncNotices {
   }
 }
 
-export function listenerMemorySyncNotices(
-  listener: ListenerRuntime,
-): ListenerMemorySyncNotices {
-  let notices = listeners.get(listener);
-  if (!notices) {
-    notices = new ListenerMemorySyncNotices();
-    listeners.set(listener, notices);
-  }
-  return notices;
+export function listenerMemorySyncNotices(listener: {
+  memorySyncNotices?: ListenerMemorySyncNotices;
+}): ListenerMemorySyncNotices {
+  listener.memorySyncNotices ??= new ListenerMemorySyncNotices();
+  return listener.memorySyncNotices;
 }

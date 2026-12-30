@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { format } from "node:util";
-import vm from "node:vm";
+import { getBlockedCommands } from "@/permissions/org-command-policy";
+import { getBlockedPaths } from "@/permissions/org-file-policy";
+import { getRuntimeContext } from "@/runtime-context";
 import {
   addWorkflowRunCost,
   runBudgetExceeded,
@@ -11,6 +12,8 @@ import { submitWorkflowDecision } from "./decide.ts";
 import { formatUsd } from "./format-stats.ts";
 import { appendJournalEntry } from "./journal.ts";
 import { parseWorkflowMeta, stripMetaExport } from "./meta.ts";
+import { observeCall, runScript, scriptTools } from "./script-runtime";
+import { runScriptWorker } from "./script-sandbox";
 import type {
   AgentCallOptions,
   RunWorkflowOptions,
@@ -26,7 +29,6 @@ export const DEFAULT_MAX_CONCURRENT = 16;
 const DEFAULT_MAX_TOTAL_AGENTS = 1000;
 const DEFAULT_MAX_TOTAL_DECISIONS = 1000;
 const DEFAULT_MAX_TOTAL_TOOL_CALLS = 1000;
-const MAX_ITEMS_PER_HELPER = 4096;
 
 class Semaphore {
   private available: number;
@@ -225,30 +227,17 @@ async function executeScript(
     },
   });
 
-  class WorkflowCall<T> extends Promise<T> {
-    // biome-ignore lint/suspicious/noThenProperty: Only script rejection handlers count as observing a budget stop.
-    override then<R = T, E = never>(
-      fulfilled?: ((value: T) => R | PromiseLike<R>) | null,
-      rejected?: ((reason: unknown) => E | PromiseLike<E>) | null,
-    ): Promise<R | E> {
-      if (typeof rejected !== "function") return super.then(fulfilled);
-      return super.then(fulfilled, (error) => {
-        if (budgetError && error === budgetError)
-          budgetRejectionDelivered = true;
-        return rejected(error);
-      });
-    }
-  }
-
+  const isolated =
+    getBlockedPaths().length > 0 ||
+    getBlockedCommands().length > 0 ||
+    !!getRuntimeContext()?.workspaceSandbox;
   function trackCall<T>(pending: Promise<T>): Promise<T> {
     inFlight.add(pending);
     void pending.finally(() => inFlight.delete(pending)).catch(() => {});
-    if (!spawner) return pending;
-    const call = new WorkflowCall<T>((resolve, reject) => {
-      void pending.then(resolve, reject);
+    if (!spawner || isolated) return pending;
+    return observeCall(pending, (error) => {
+      if (budgetError && error === budgetError) budgetRejectionDelivered = true;
     });
-    void Promise.prototype.then.call(call, undefined, () => {});
-    return call;
   }
 
   function agent(prompt: unknown, callOptions?: unknown) {
@@ -277,14 +266,9 @@ async function executeScript(
   }
 
   const builtinToolNames = new Set(options.builtinToolNames ?? []);
-  const isCallable = (name: string) =>
-    builtinToolNames.has(name) || name.startsWith("mcp__");
-  const tools = new Proxy(Object.freeze({}), {
-    get: (_target, name) =>
-      typeof name === "string" && isCallable(name)
-        ? (args?: unknown) => trackCall(callTool(name, args))
-        : undefined,
-  });
+  const tools = scriptTools(builtinToolNames, (name, args) =>
+    trackCall(callTool(name, args)),
+  );
 
   const sleepController = new AbortController();
   const sleepSignal = AbortSignal.any([signal, sleepController.signal]);
@@ -567,69 +551,6 @@ async function executeScript(
     }
   }
 
-  async function collectResults(tasks: Promise<unknown>[]): Promise<unknown[]> {
-    const outcomes = await Promise.allSettled(tasks);
-    return outcomes.map((outcome) => {
-      if (outcome.status === "rejected") throw outcome.reason;
-      return outcome.value;
-    });
-  }
-
-  async function parallel(thunks: unknown): Promise<unknown[]> {
-    if (!Array.isArray(thunks)) {
-      throw new Error("parallel() takes an array of zero-arg functions.");
-    }
-    if (thunks.length > MAX_ITEMS_PER_HELPER) {
-      throw new Error(
-        `parallel() accepts at most ${MAX_ITEMS_PER_HELPER} items, got ${thunks.length}.`,
-      );
-    }
-    return collectResults(
-      thunks.map(async (thunk) => {
-        if (typeof thunk !== "function") {
-          throw new Error("parallel() takes an array of zero-arg functions.");
-        }
-        return await thunk();
-      }),
-    );
-  }
-
-  async function pipeline(
-    items: unknown,
-    ...stages: unknown[]
-  ): Promise<unknown[]> {
-    if (!Array.isArray(items)) {
-      throw new Error(
-        "pipeline() takes an array of items followed by stage functions.",
-      );
-    }
-    if (items.length > MAX_ITEMS_PER_HELPER) {
-      throw new Error(
-        `pipeline() accepts at most ${MAX_ITEMS_PER_HELPER} items, got ${items.length}.`,
-      );
-    }
-    const stageFns = stages.map((stage, index) => {
-      if (typeof stage !== "function") {
-        const hint = Array.isArray(stage)
-          ? " Pass stages separately as pipeline(items, stage1, stage2)."
-          : "";
-        throw new TypeError(
-          `pipeline() stage ${index + 1} must be a function.${hint}`,
-        );
-      }
-      return stage;
-    });
-    return collectResults(
-      items.map(async (item, index) => {
-        let value: unknown = item;
-        for (const stage of stageFns) {
-          value = await stage(value, item, index);
-        }
-        return value;
-      }),
-    );
-  }
-
   function phase(title: unknown): void {
     if (typeof title !== "string" || !title) {
       throw new Error("phase() requires a title string.");
@@ -638,11 +559,15 @@ async function executeScript(
     emit({ kind: "phase", title });
   }
 
-  function log(...messages: unknown[]): void {
-    emit({ kind: "log", message: format(...messages) });
-  }
-
-  const context = vm.createContext({
+  const input = {
+    script: spawner ? stripMetaExport(options.script) : options.script,
+    filename: `${meta.name}.workflow.js`,
+    workflow: !!spawner,
+    args: options.args,
+    env: options.env,
+    builtinToolNames: [...builtinToolNames],
+  };
+  const bindings = {
     tools,
     listTools,
     describeTool,
@@ -651,23 +576,10 @@ async function executeScript(
     ...(builtinToolNames.has("Bash") || builtinToolNames.has("exec_command")
       ? { sh }
       : {}),
-    ...(spawner ? { agent, parallel, pipeline, phase, log, budget } : {}),
-    args: options.args,
-    console: { log, warn: log, error: log, info: log },
-    process: Object.freeze({ env: Object.freeze({ ...options.env }) }),
+    ...(spawner ? { agent, phase, budget } : {}),
+    log: (message: string) => emit({ kind: "log", message }),
     ...extraGlobals,
-  });
-  const wrapped = `(async () => { "use strict";\n${spawner ? stripMetaExport(options.script) : options.script}\n})()`;
-  const parseError = (error: unknown) =>
-    new Error(
-      `${spawner ? "Workflow" : "CodeMode"} script failed to parse (scripts are plain JavaScript, not TypeScript): ${String(error)}`,
-    );
-  let script: vm.Script;
-  try {
-    script = new vm.Script(wrapped, { filename: `${meta.name}.workflow.js` });
-  } catch (error) {
-    throw parseError(error);
-  }
+  };
 
   const abortFromCaller = () => {
     const reason: unknown = options.signal?.reason;
@@ -687,22 +599,20 @@ async function executeScript(
   else
     options.signal?.addEventListener("abort", abortFromCaller, { once: true });
 
-  let pending: Promise<unknown>;
-  try {
-    pending = script.runInContext(context) as Promise<unknown>;
-  } catch (error) {
-    options.signal?.removeEventListener("abort", abortFromCaller);
-    if ((error as { name?: string }).name === "SyntaxError") {
-      throw parseError(error);
-    }
-    throw error;
-  }
-
   const drain = async () => {
     while (inFlight.size > 0) await Promise.allSettled([...inFlight]);
   };
   const runCost = () => (costUnavailable ? null : totalCostUsd);
   try {
+    if (workerSignal.aborted) throw abortError();
+    const pending = isolated
+      ? runScriptWorker(input, bindings, sleepController.signal, {
+          getBudgetError: () => budgetError,
+          onBudgetObserved: () => {
+            budgetRejectionDelivered = true;
+          },
+        })
+      : runScript(input, bindings);
     const result = await Promise.race([pending, abortRun.promise]);
     const recovered = budgetRejectionDelivered;
     await drain();
@@ -715,6 +625,7 @@ async function executeScript(
       totalCostUsd: runCost(),
     };
   } catch (error) {
+    sleepController.abort();
     await drain();
     if (
       budgetError &&

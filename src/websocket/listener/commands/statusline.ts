@@ -16,13 +16,10 @@ import { getConversationPermissionModeState } from "@/websocket/listener/permiss
 import type { ConversationRuntime } from "@/websocket/listener/types";
 import { getCurrentModelScopeSnapshot } from "./model-toolset";
 
-const modelContext = new WeakMap<
-  ConversationRuntime,
-  {
-    expires: number;
-    value: ReturnType<typeof getCurrentModelScopeSnapshot>;
-  }
->();
+export type StatuslineModelContext = {
+  expires: number;
+  value: ReturnType<typeof getCurrentModelScopeSnapshot>;
+};
 
 export async function renderStatuslinePanels(
   runtime: ConversationRuntime,
@@ -38,13 +35,13 @@ export async function renderStatuslinePanels(
   const all = Object.values(panels);
   if (!all.length) return undefined;
 
-  let cached = modelContext.get(runtime);
+  let cached = runtime.statuslineModelContext;
   if (!cached || cached.expires <= Date.now()) {
     cached = {
       expires: Date.now() + 15_000,
       value: getCurrentModelScopeSnapshot({ agentId, conversationId }),
     };
-    modelContext.set(runtime, cached);
+    runtime.statuslineModelContext = cached;
   }
   const model = await cached.value.catch(() => undefined);
   const context = createListenerModContext({

@@ -7,6 +7,7 @@ import type {
   OutboundChannelMessage,
   SignalChannelAccount,
 } from "@/channels/types";
+import { assertPathAllowed } from "@/permissions/org-file-policy";
 import type { SignalReactionParams } from "./client";
 import { SignalRestClient } from "./client";
 import {
@@ -136,6 +137,7 @@ export class SignalChannelAdapter implements ChannelAdapter {
       return { messageId: msg.targetMessageId };
     }
 
+    if (msg.mediaPath) assertPathAllowed(msg.mediaPath);
     const attachments = msg.mediaPath ? [msg.mediaPath] : undefined;
     const messageId = await this.client.sendMessage({
       target,

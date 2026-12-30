@@ -41,6 +41,7 @@ import type {
   ServiceCommandResponse,
 } from "@/types/service-protocol";
 import type { GroupedMap } from "@/utils/grouped-map";
+import type { ListenerMemorySyncNotices } from "./memory-sync-notices";
 import type { ListenerTransport } from "./transport";
 import type { TurnLease, TurnLifecycle } from "./turn-lifecycle";
 
@@ -400,6 +401,7 @@ export type ConversationRuntime = {
   pendingTerminalDeliveryCount: number;
   reminderState: SharedReminderState;
   contextTracker: ContextTracker;
+  statuslineModelContext?: import("./commands/statusline").StatuslineModelContext;
 };
 
 export type ListenerConnectionId = string;
@@ -528,6 +530,7 @@ export type ListenerRuntime = {
     string,
     import("@/websocket/listener/worktree-watcher").WorktreeWatcherState
   >;
+  memorySyncNotices?: ListenerMemorySyncNotices;
   memfsSyncedAgents: Map<string, Promise<boolean>>;
   secretsHydrationByAgent: Map<string, Promise<void>>;
   secretsHydrationFreshnessByAgent: Map<string, number>;
