@@ -1,6 +1,6 @@
 {
   "name": "@letta-ai/letta-code",
-  "version": "0.34.133",
+  "version": "0.34.134",
   "lockfileVersion": 3,
   "packages": {
     "node_modules/@alcalzone/ansi-tokenize": {
@@ -114,13 +114,13 @@
       }
     },
     "node_modules/@aws-sdk/credential-provider-http/node_modules/@smithy/node-http-handler": {
-      "version": "4.14.2",
-      "resolved": "https://registry.npmjs.org/@smithy/node-http-handler/-/node-http-handler-4.14.2.tgz",
-      "integrity": "sha512-i1uORV1v3qBqP43ayRKzIdm1q5x14tf8N4Dd06/QUX1Szm6VxHMrTsu20X5E63UFsaNZCRjI4SXG0jDmqYa+3w==",
+      "version": "4.14.3",
+      "resolved": "https://registry.npmjs.org/@smithy/node-http-handler/-/node-http-handler-4.14.3.tgz",
+      "integrity": "sha512-IeuZ1JaLG+l6Cb1z2TR3V/hpWPcNql9zNn17+1me0RqFItC/5sZjBsFM+Z/34jc4KtLfQvNEJPD2Z39pwZ4FzA==",
       "license": "Apache-2.0",
       "dependencies": {
-        "@smithy/core": "^3.39.0",
-        "@smithy/types": "^4.20.0",
+        "@smithy/core": "^3.44.0",
+        "@smithy/types": "^4.22.0",
         "tslib": "^2.6.2"
       },
       "engines": {
@@ -326,13 +326,13 @@
       }
     },
     "node_modules/@aws-sdk/nested-clients/node_modules/@smithy/node-http-handler": {
-      "version": "4.14.2",
-      "resolved": "https://registry.npmjs.org/@smithy/node-http-handler/-/node-http-handler-4.14.2.tgz",
-      "integrity": "sha512-i1uORV1v3qBqP43ayRKzIdm1q5x14tf8N4Dd06/QUX1Szm6VxHMrTsu20X5E63UFsaNZCRjI4SXG0jDmqYa+3w==",
+      "version": "4.14.3",
+      "resolved": "https://registry.npmjs.org/@smithy/node-http-handler/-/node-http-handler-4.14.3.tgz",
+      "integrity": "sha512-IeuZ1JaLG+l6Cb1z2TR3V/hpWPcNql9zNn17+1me0RqFItC/5sZjBsFM+Z/34jc4KtLfQvNEJPD2Z39pwZ4FzA==",
       "license": "Apache-2.0",
       "dependencies": {
-        "@smithy/core": "^3.39.0",
-        "@smithy/types": "^4.20.0",
+        "@smithy/core": "^3.44.0",
+        "@smithy/types": "^4.22.0",
         "tslib": "^2.6.2"
       },
       "engines": {
@@ -1637,13 +1637,13 @@
       }
     },
     "node_modules/@smithy/credential-provider-imds": {
-      "version": "4.6.0",
-      "resolved": "https://registry.npmjs.org/@smithy/credential-provider-imds/-/credential-provider-imds-4.6.0.tgz",
-      "integrity": "sha512-cqIzl6UkKl2O/KvGhO0Ebgq72POAsYp6n65n5Zh2CtCCcCaMsaG0D8f58j0uI/M7YlYn9Lplc6e/jtQzCc/bOA==",
+      "version": "4.6.1",
+      "resolved": "https://registry.npmjs.org/@smithy/credential-provider-imds/-/credential-provider-imds-4.6.1.tgz",
+      "integrity": "sha512-SrTbEieyXlygBjlIWOynQ7Kzk9ES45KWvMhHbHIpVsSlcxpO0tV/ao1O3Qjgg5JjgxGfB+kpoVVY1b/jkNc1Yg==",
       "license": "Apache-2.0",
       "dependencies": {
-        "@smithy/core": "^3.42.0",
-        "@smithy/types": "^4.21.0",
+        "@smithy/core": "^3.44.0",
+        "@smithy/types": "^4.22.0",
         "tslib": "^2.6.2"
       },
       "engines": {
@@ -5115,7 +5115,7 @@
     },
     "": {
       "name": "@letta-ai/letta-code",
-      "version": "0.34.133",
+      "version": "0.34.134",
       "dependencies": {
         "@cursor/sdk": "1.1.0",
         "@earendil-works/pi-ai": "^1.12.0",
