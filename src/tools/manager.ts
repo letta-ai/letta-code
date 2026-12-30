@@ -92,7 +92,7 @@ import {
   selectModelFacingExternalTools,
   serializeClientTools,
 } from "./client-tool-serialization";
-import { toolFilter } from "./filter";
+import { excludedClientTools, toolFilter } from "./filter";
 import {
   appendHookFeedbackToText,
   appendHookFeedbackToToolReturn,
@@ -127,7 +127,11 @@ import {
   injectSubagentsIntoAgentDescription,
   resolveBackendSpecificToolAssets,
 } from "./task-tool-assets";
-import { TOOL_DEFINITIONS, type ToolName } from "./tool-definitions";
+import {
+  buildBashDescriptionForPlatform,
+  TOOL_DEFINITIONS,
+  type ToolName,
+} from "./tool-definitions";
 import { getInternalToolName, getServerToolName } from "./tool-name-mapping";
 
 export { getInternalToolName, getServerToolName };
@@ -223,40 +227,49 @@ function resolveArtifactToolNames(toolNames: ToolName[]): ToolName[] {
   return [...withoutArtifactTools, ...ARTIFACT_TOOL_NAMES];
 }
 
-function filterExternalToolsByClientAllowlist(
-  externalTools: Map<string, ExternalToolDefinition>,
+function filterNamedClientTools<T extends { name: string }>(
+  tools: Map<string, T>,
   clientToolAllowlist?: string[],
-): Map<string, ExternalToolDefinition> {
-  if (clientToolAllowlist === undefined) {
-    return new Map(externalTools);
-  }
-
-  const allowSet = new Set(clientToolAllowlist);
+): Map<string, T> {
+  const excluded = excludedClientTools();
+  const allowed = clientToolAllowlist && new Set(clientToolAllowlist);
   return new Map(
-    Array.from(externalTools.entries()).filter(([internalName, tool]) =>
-      matchesClientToolAllowlistEntry(allowSet, tool.name, internalName),
+    Array.from(tools).filter(
+      ([key, tool]) =>
+        !excluded.has(tool.name) &&
+        matchesClientToolAllowlistEntry(allowed ?? null, tool.name, key),
     ),
   );
 }
 
-function filterToolRegistryByClientAllowlist(
+function selectBuiltInTools(
   registry: ToolRegistry,
   clientToolAllowlist?: string[],
 ): ToolRegistry {
-  if (clientToolAllowlist === undefined) {
-    return new Map(registry);
+  const selected = new Map(registry);
+  if (clientToolAllowlist) {
+    const allowed = new Set(clientToolAllowlist.map(getInternalToolName));
+    for (const name of selected.keys()) {
+      if (!allowed.has(name)) selected.delete(name);
+    }
   }
-
-  const allowSet = new Set(clientToolAllowlist.map(getInternalToolName));
-  return new Map(
-    Array.from(registry.entries()).filter(([internalName]) =>
-      matchesClientToolAllowlistEntry(
-        allowSet,
-        getServerToolName(internalName),
-        internalName,
+  const bash = selected.get("Bash");
+  if (bash && !selected.has("SetWorkingDirectory")) {
+    const description = buildBashDescriptionForPlatform(
+      process.platform,
+      false,
+    );
+    selected.set("Bash", {
+      ...bash,
+      schema: { ...bash.schema, description },
+      modelForm: resolvedModelForm(
+        bash.modelForm,
+        description,
+        bash.schema.input_schema,
       ),
-    ),
-  );
+    });
+  }
+  return selected;
 }
 
 function filterMemoryToolByMemoryFormat(
@@ -288,22 +301,6 @@ function filterExternalToolsByRuntimeContext(
         tool.runtime !== undefined;
       return matchesRuntime && matchesConnection;
     }),
-  );
-}
-
-function filterModToolsByClientAllowlist(
-  modTools: Map<string, ModToolDefinition>,
-  clientToolAllowlist?: string[],
-): Map<string, ModToolDefinition> {
-  if (clientToolAllowlist === undefined) {
-    return new Map(modTools);
-  }
-
-  const allowSet = new Set(clientToolAllowlist);
-  return new Map(
-    Array.from(modTools.entries()).filter(([name, tool]) =>
-      matchesClientToolAllowlistEntry(allowSet, tool.name, name),
-    ),
   );
 }
 
@@ -562,7 +559,9 @@ export function getExternalToolDefinition(
 export function getExternalToolsAsClientTools(): ClientTool[] {
   return Array.from(
     selectModelFacingExternalTools(
-      filterExternalToolsByRuntimeContext(getExternalToolsRegistry(), {}),
+      filterNamedClientTools(
+        filterExternalToolsByRuntimeContext(getExternalToolsRegistry(), {}),
+      ),
     ).values(),
   ).map((tool) => ({
     name: tool.name,
@@ -593,9 +592,11 @@ export function getClientToolsFromRegistry(): ClientTool[] {
   return serializeClientTools(
     filterMemoryToolByMemoryFormat(toolRegistry, undefined),
     selectModelFacingExternalTools(
-      filterExternalToolsByRuntimeContext(getExternalToolsRegistry(), {}),
+      filterNamedClientTools(
+        filterExternalToolsByRuntimeContext(getExternalToolsRegistry(), {}),
+      ),
     ),
-    getAvailableModToolsRegistry(),
+    filterNamedClientTools(getAvailableModToolsRegistry()),
     getServerToolName,
     startupCodeModeOnly,
   );
@@ -620,10 +621,7 @@ function capturePreparedToolExecutionContext(
     options?.clientToolAllowlist ?? toolFilter.getEnabledTools() ?? undefined;
   const toolRegistrySnapshot = filterMemoryToolByMemoryFormat(
     applySubagentToolPolicy(
-      filterToolRegistryByClientAllowlist(
-        snapshot.toolRegistry,
-        clientToolAllowlist,
-      ),
+      selectBuiltInTools(snapshot.toolRegistry, clientToolAllowlist),
       readSubagentDepth(
         getRuntimeExecutionEnv(process.env, runtimeContext.executionSettings),
       ),
@@ -633,7 +631,7 @@ function capturePreparedToolExecutionContext(
   const executionSnapshot: ToolExecutionContextSnapshot = {
     toolRegistry: toolRegistrySnapshot,
     externalTools: selectModelFacingExternalTools(
-      filterExternalToolsByClientAllowlist(
+      filterNamedClientTools(
         filterExternalToolsByRuntimeContext(
           snapshot.externalTools,
           runtimeContext,
@@ -647,10 +645,7 @@ function capturePreparedToolExecutionContext(
     modContext: options?.modContext ?? snapshot.modContext,
     modEvents: options?.modEvents ?? snapshot.modEvents,
     modPermissions: snapshot.modPermissions,
-    modTools: filterModToolsByClientAllowlist(
-      snapshot.modTools,
-      clientToolAllowlist,
-    ),
+    modTools: filterNamedClientTools(snapshot.modTools, clientToolAllowlist),
     workingDirectory:
       runtimeContext.workingDirectory ?? getCurrentWorkingDirectory(),
     runtimeContext,
@@ -959,7 +954,7 @@ export async function analyzeToolApproval(
 
 function replaceRegistry(newTools: ToolRegistry): void {
   toolRegistry.clear();
-  for (const [key, value] of newTools) {
+  for (const [key, value] of selectBuiltInTools(newTools)) {
     toolRegistry.set(key, value);
   }
 }
@@ -990,18 +985,13 @@ async function buildToolRegistry(
   workingDirectory = getCurrentWorkingDirectory(),
 ): Promise<ToolRegistry> {
   const newRegistry: ToolRegistry = new Map();
+  const excluded = excludedClientTools();
+  const enabled = toolFilter.getEnabledTools()?.map(getInternalToolName);
 
   for (const name of toolNames) {
     const internalName = getInternalToolName(name);
-    const enabledTools = toolFilter.getEnabledTools();
-    if (
-      enabledTools !== null &&
-      !enabledTools.some(
-        (allowed) => getInternalToolName(allowed) === internalName,
-      )
-    ) {
-      continue;
-    }
+    if (excluded.has(getServerToolName(internalName))) continue;
+    if (enabled && !enabled.includes(internalName)) continue;
     if (
       !shouldIncludeWorktreeTool() &&
       WORKTREE_TOOL_NAMES.has(internalName as ToolName)
