@@ -97,7 +97,7 @@ export function buildQueueSnapshot(
   );
   const items = conversationRuntime?.queueRuntime.items ?? [];
   const contentBudget =
-    WIRE_LIMITS.SCOPE_BYTES / (2 * Math.max(1, items.length));
+    WIRE_LIMITS.FRAME_BYTES / (2 * Math.max(1, items.length));
   return items.map((item) => ({
     id: item.id,
     client_message_id: item.clientMessageId ?? `cm-${item.id}`,

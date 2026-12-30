@@ -15,7 +15,10 @@ import {
 } from "@/websocket/listener/connection";
 import { getOrCreateScopedRuntime } from "@/websocket/listener/conversation-runtime";
 import { createRuntime as createListenerRuntime } from "@/websocket/listener/lifecycle";
-import { OUTBOUND_QUEUE_LIMITS } from "@/websocket/listener/outbound-wire";
+import {
+  enqueueOutboundFrame,
+  OUTBOUND_QUEUE_LIMITS,
+} from "@/websocket/listener/outbound-wire";
 import {
   emitDeviceStatusUpdateIfChanged,
   emitProtocolV2Message,
@@ -24,6 +27,7 @@ import type {
   ConversationRuntime,
   ListenerRuntime,
 } from "@/websocket/listener/types";
+import { cleanupListenerConnection } from "./connection-lifecycle";
 
 class MockSocket {
   readyState: number = WebSocket.OPEN;
@@ -126,57 +130,113 @@ describe("emitProtocolV2Message backpressure", () => {
     expect(original.sentPayloads).toEqual([]);
   });
 
-  test.each(["future_protocol_message", "stream_delta", "update_queue"])(
-    "preserves admitted %s frames and reports scoped overflow",
-    async (type) => {
-      const { runtime, socket } = createRuntime();
-      socket.bufferedAmount =
-        OUTBOUND_QUEUE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES;
-      const receipts = [];
-      for (let i = 0; i < OUTBOUND_QUEUE_LIMITS.MAX_QUEUED_FRAMES + 16; i++) {
-        const delivery = emitProtocolV2Message(
+  test("a burst exceeding 4 MiB drains in order without interrupting the turn", async () => {
+    const { runtime, socket } = createRuntime();
+    socket.bufferedAmount = OUTBOUND_QUEUE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES;
+    const receipts = Array.from(
+      { length: 6 },
+      (_, i) =>
+        emitProtocolV2Message(
           socket as never,
           runtime,
           {
-            type,
-            i,
-            ...(type === "stream_delta"
-              ? {
-                  delta: {
-                    message_type: "assistant_message",
-                    content: String(i),
-                  },
-                }
-              : {}),
-            ...(type === "update_queue"
-              ? {
-                  queue: [],
-                  removed: [
-                    { client_message_id: String(i), disposition: "dequeued" },
-                  ],
-                }
-              : {}),
+            type: "stream_delta",
+            delta: {
+              message_type: "assistant_message",
+              content: "x".repeat(1024 * 1024),
+              id: String(i),
+            },
           } as never,
           undefined,
           TO_SUBSCRIBERS,
-        );
-        receipts.push(delivery.receipts[0]!.settlement);
-      }
-      socket.bufferedAmount = 0;
-      const settled = await Promise.all(receipts);
-      expect(settled).toContain("dropped");
-      const delivered = socket.sentPayloads
-        .map((x) => JSON.parse(x))
-        .filter((x) => x.i !== undefined);
-      expect(delivered.map((x) => x.i)).toEqual(
-        settled.flatMap((x, i) => (x === "sent" ? [i] : [])),
+        ).receipts[0]!.settlement,
+    );
+    socket.bufferedAmount = 0;
+    expect(await Promise.all(receipts)).toEqual(receipts.map(() => "sent"));
+    expect(socket.sentPayloads.map((x) => JSON.parse(x).delta.id)).toEqual([
+      "0",
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+    ]);
+    expect(socket.terminated).toBe(false);
+  });
+
+  test("a full socket disconnects without cancelling its turns or dropping another subscriber", async () => {
+    const listener = createListenerRuntime();
+    const slow = new MockSocket();
+    const fast = new MockSocket();
+    const scope = { agent_id: "agent-1", conversation_id: "conv-1" };
+    for (const [connectionId, socket] of [
+      ["slow", slow],
+      ["fast", fast],
+    ] as const) {
+      openListenerConnection({
+        runtime: listener,
+        connectionId,
+        writer: socket as never,
+        options: {
+          connectionId,
+          connectionIdCanResume: false,
+          wsUrl: "ws://test",
+          deviceId: "device",
+          connectionName: connectionId,
+          onConnected() {},
+          onDisconnected() {},
+          onError() {},
+        },
+      });
+      markListenerConnectionInitialized(listener, connectionId);
+      subscribeListenerConnection(listener, connectionId, scope);
+    }
+    const leases = ["conv-1", "conv-2"].map((conversationId) => {
+      const owner = getOrCreateScopedRuntime(
+        listener,
+        "agent-1",
+        conversationId,
       );
-      expect(delivered.length).toBeGreaterThanOrEqual(
-        OUTBOUND_QUEUE_LIMITS.MAX_QUEUED_FRAMES,
-      );
-      expect(socket.terminated).toBe(false);
-    },
-  );
+      subscribeListenerConnection(listener, "slow", {
+        ...scope,
+        conversation_id: conversationId,
+      });
+      owner.activeConnectionId = "slow";
+      return owner.turnLifecycle.begin({
+        origin: "message",
+        workingDirectory: process.cwd(),
+      });
+    });
+    slow.bufferedAmount = OUTBOUND_QUEUE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES;
+    const held = enqueueOutboundFrame(slow as never, {
+      typeLabel: "backlog",
+      frameClass: "critical",
+      bytes:
+        OUTBOUND_QUEUE_LIMITS.TOTAL_BYTES -
+        OUTBOUND_QUEUE_LIMITS.CONTROL_RESERVE -
+        OUTBOUND_QUEUE_LIMITS.FAILURE_RESERVE,
+      build: () => null,
+    });
+    expect(held.accepted).toBe(true);
+    emitProtocolV2Message(
+      slow as never,
+      listener,
+      {
+        type: "stream_delta",
+        delta: { message_type: "assistant_message", content: "live" },
+      } as never,
+      scope,
+      TO_SUBSCRIBERS,
+    );
+    expect(slow.terminated).toBe(true);
+    cleanupListenerConnection(listener, "slow");
+    expect(await held.settlement).toBe("dropped");
+    expect(leases.map((lease) => lease.signal.aborted)).toEqual([false, false]);
+    expect(fast.sentPayloads.map((x) => JSON.parse(x).delta.content)).toEqual([
+      "live",
+    ]);
+    expect(fast.terminated).toBe(false);
+  });
 });
 
 describe("emitProtocolV2Message connection routing", () => {

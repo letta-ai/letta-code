@@ -16,6 +16,7 @@ import {
   ordinaryInputIdentity,
   requeueStartedInputDispositions,
 } from "./input-disposition";
+import { getOutboundQueueStats } from "./outbound-wire";
 import { revokeRecoveryClaims } from "./recovery-ownership";
 import { evictConversationRuntimeIfIdle } from "./runtime";
 import { getListenerTransportKind, type ListenerTransport } from "./transport";
@@ -109,7 +110,11 @@ export function cleanupListenerConnection(
         const awaitsRotatingTerminalHandoff =
           closingConnection?.options.connectionIdCanResume === false &&
           conversationRuntime.pendingTerminalDeliveryCount > 0;
-        if (awaitsRotatingTerminalHandoff) {
+        if (
+          awaitsRotatingTerminalHandoff ||
+          (closingConnection &&
+            getOutboundQueueStats(closingConnection.writer).terminated)
+        ) {
           conversationRuntime.activeConnectionId = null;
         } else {
           conversationRuntime.turnLifecycle.requestCancellation({

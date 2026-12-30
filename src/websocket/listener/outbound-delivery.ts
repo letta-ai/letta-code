@@ -161,27 +161,3 @@ export async function awaitOrderedOutboundDeliveries(params: {
     for (const receipt of current?.receipts ?? []) receipt.cancel();
   }
 }
-
-export async function awaitStreamHandoff(
-  delivery: OutboundMessageDelivery,
-  signal: AbortSignal,
-): Promise<void> {
-  const cancel = () => {
-    for (const receipt of delivery.receipts) receipt.cancel();
-  };
-  if (signal.aborted) {
-    cancel();
-    return;
-  }
-  if (delivery.receipts.every((receipt) => receipt.sent)) return;
-  signal.addEventListener("abort", cancel, { once: true });
-  try {
-    const results = await Promise.all(
-      delivery.receipts.map((r) => r.settlement),
-    );
-    if (!signal.aborted && results.includes("dropped"))
-      throw new Error("Stream delivery failed for this conversation");
-  } finally {
-    signal.removeEventListener("abort", cancel);
-  }
-}

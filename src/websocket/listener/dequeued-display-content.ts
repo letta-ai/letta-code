@@ -78,7 +78,7 @@ function replaceCronPromptsForDisplay(
 
 export function boundedDisplayContent(
   content: MessageCreate["content"],
-  budget = WIRE_LIMITS.SCOPE_BYTES / 2,
+  budget = WIRE_LIMITS.FRAME_BYTES / 2,
 ): MessageCreate["content"] {
   if (
     (typeof content === "string" && content.length * 6 + 2 <= budget) ||

@@ -32,7 +32,7 @@ export class WireBudgetExceededError extends Error {
 
 export function encodeWireJson(
   value: unknown,
-  maxBytes: number = WIRE_LIMITS.SCOPE_BYTES,
+  maxBytes: number = WIRE_LIMITS.FRAME_BYTES,
 ): string {
   let budget = maxBytes;
   const body =
