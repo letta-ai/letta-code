@@ -28,6 +28,7 @@ import {
   getActiveRuntime,
 } from "./runtime";
 import { isRuntimeTeleportPending } from "./teleport";
+import { inputRequestId } from "./timing";
 import type { ListenerTransport } from "./transport";
 import type { handleIncomingMessage } from "./turn";
 import type {
@@ -44,6 +45,7 @@ export function createIncomingMessage(
   payload: InputCreateMessagePayload,
   connectionId?: ListenerConnectionId,
   frame?: {
+    request_id?: string;
     terminal_consumer_id?: string | null;
     super_run_id?: unknown;
     mcp_originator_token?: unknown;
@@ -58,6 +60,7 @@ export function createIncomingMessage(
   return {
     type: "message",
     receivedAt: Date.now(),
+    ...(frame?.request_id ? { [inputRequestId]: frame.request_id } : {}),
     connectionId,
     agentId: scope.agent_id,
     conversationId: scope.conversation_id,
