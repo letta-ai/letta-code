@@ -3,7 +3,13 @@ import { getDesktopAccessToken } from "@/auth/desktop-credentials";
 import { peekOrgAccessToken } from "@/auth/org-credentials-session";
 import { getMcpScopeAgentId, lookupParentAgent } from "@/mcp-scope";
 import { settingsManager } from "@/settings-manager";
-import { ensureSecretsLoaded, loadSecrets } from "@/utils/secrets-store";
+import {
+  ensureSecretsLoaded,
+  loadSecretEntries,
+  loadSecrets,
+  type SecretEntries,
+  secretEnvironment,
+} from "@/utils/secrets-store";
 import { ensureVariablesLoaded, loadVariables } from "@/utils/variables-store";
 
 const SECRET_PATTERN = /\$(?:\{[#!]?)?([A-Z_][A-Z0-9_]*)/g;
@@ -12,8 +18,15 @@ export function extractSecretEnvFromCommand(
   command: string | readonly string[],
   agentId?: string,
 ): Record<string, string> {
-  const secrets = loadSecrets(agentId);
-  const env: Record<string, string> = {};
+  return secretEnvironment(commandEntries(command, agentId)).env;
+}
+
+function commandEntries(
+  command: string | readonly string[],
+  agentId?: string,
+): SecretEntries {
+  const secrets = loadSecretEntries(agentId);
+  const env: SecretEntries = {};
 
   const scan = (text: string) => {
     for (const match of text.matchAll(SECRET_PATTERN)) {
@@ -53,12 +66,19 @@ export async function resolveSecretEnvFromCommand(
   command: string | readonly string[],
   agentId?: string,
 ): Promise<Record<string, string>> {
+  return secretEnvironment(await resolveCommandEntries(command, agentId)).env;
+}
+
+async function resolveCommandEntries(
+  command: string | readonly string[],
+  agentId?: string,
+): Promise<SecretEntries> {
   const parts = typeof command === "string" ? [command] : command;
   if (!parts.some((part) => part.search(SECRET_PATTERN) !== -1)) return {};
   try {
     await ensureSecretsLoaded(agentId);
   } catch {}
-  const own = extractSecretEnvFromCommand(command, agentId);
+  const own = commandEntries(command, agentId);
   const missing = parts.some((part) =>
     [...part.matchAll(SECRET_PATTERN)].some(
       (match) => match[1] !== undefined && !(match[1] in own),
@@ -73,7 +93,7 @@ export async function resolveSecretEnvFromCommand(
     );
     if (scopeAgentId === agentId) return own;
     await ensureSecretsLoaded(scopeAgentId);
-    return { ...extractSecretEnvFromCommand(command, scopeAgentId), ...own };
+    return { ...commandEntries(command, scopeAgentId), ...own };
   } catch {
     return own;
   }
@@ -94,10 +114,11 @@ export async function resolveShellEnvironment(
     )
   )
     return { secretEnv: {}, variableEnv: {} };
-  return {
-    secretEnv: await resolveSecretEnvFromCommand(command, agentId),
-    variableEnv: await resolveVariableEnvFromCommand(command, agentId),
-  };
+  const { secretEnv, baseUrls } = secretEnvironment(
+    await resolveCommandEntries(command, agentId),
+  );
+  const variables = await resolveVariableEnvFromCommand(command, agentId);
+  return { secretEnv, variableEnv: { ...variables, ...baseUrls } };
 }
 
 export async function resolveVariableEnvFromCommand(
