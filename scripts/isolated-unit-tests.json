@@ -1,6 +1,11 @@
 {
   "tests": [
     {
+      "path": "src/websocket/listener/inline-external-tools.test.ts",
+      "timeoutMs": 15000,
+      "reason": "Starts a local App Server and replaces process-wide backend, listener journal, settings, and tool executor state."
+    },
+    {
       "path": "src/websocket/ask-user-question-async.test.ts",
       "timeoutMs": 30000,
       "reason": "Runs a real local App Server with isolated HOME, settings, backend, and WebSocket clients to verify nonblocking questions and later responses."
@@ -80,11 +85,6 @@
       "path": "src/websocket/listen-client-concurrency.test.ts",
       "timeoutMs": 30000,
       "reason": "Uses several top-level Bun module mocks and exercises real concurrent listener state."
-    },
-    {
-      "path": "src/websocket/launch-subagent.test.ts",
-      "timeoutMs": 15000,
-      "reason": "Runs a real App Server and child CLI while mutating HOME, settings, backend, environment, background tasks, and subagent state."
     },
     {
       "path": "src/websocket/listener/auth-lifecycle.test.ts",

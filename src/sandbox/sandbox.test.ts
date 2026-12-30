@@ -62,6 +62,10 @@ describe("spec and path canonicalization", () => {
     symlinkSync(target, link);
 
     expect(canonicalizeRoot(link)).toBe(canonicalizeRoot(target));
+    expect(canonicalizeRoot(join(link, "leaf "))).toBe(
+      `${canonicalizeRoot(target)}/leaf `,
+    );
+    expect(canonicalizeRoot(" leaf")).toBe(`${canonicalizeRoot(".")}/ leaf`);
     expect(canonicalizeRoot(join(link, "missing", "leaf.md"))).toBe(
       canonicalizeRoot(join(target, "missing", "leaf.md")),
     );

@@ -40,6 +40,7 @@ export function buildAppServerInfoResponse(
       subagent_message_persist_status: true,
       runtime_workspace_sandbox: true,
       runtime_external_tools_update: true,
+      input_external_tools: true,
       runtime_tool_policy: true,
       runtime_tool_policy_foreground_yield: true,
       external_tool_foreground_yield: true,

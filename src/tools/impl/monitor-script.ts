@@ -251,7 +251,7 @@ export async function startScriptMonitor(
     maxTotalToolCalls: Number.POSITIVE_INFINITY,
     script: args.script,
     args: args.args,
-    signal: new AbortController().signal,
+    signal: controller.signal,
     globals: {
       emit,
       sleep: (ms: unknown) => abortableSleep(ms, controller.signal),

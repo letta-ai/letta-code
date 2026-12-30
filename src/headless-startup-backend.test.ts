@@ -16,6 +16,52 @@ import { openHeadlessConversation } from "./headless-startup-backend";
 
 setupRuntimeModelCatalogFixture();
 
+test("new headless conversations inherit the agent model unless overridden, and resumes only retrieve", async () => {
+  const requests: Request[] = [];
+  const client = new Letta({
+    apiKey: "fixture-key",
+    baseURL: "https://example.invalid",
+    fetch: async (input, init) => {
+      requests.push(
+        input instanceof Request
+          ? new Request(input, init)
+          : new Request(String(input), init),
+      );
+      return Response.json({ id: "conv-test" });
+    },
+  });
+  const backend = new APIBackend({ getClient: async () => client });
+  const options = {
+    backend,
+    startupBackend: backend,
+    agentId: "agent-test",
+    forceNewConversation: true,
+    hideNewConversation: false,
+    isSubagent: false,
+  };
+  await openHeadlessConversation(options);
+  await openHeadlessConversation({
+    ...options,
+    conversationModel: { model: "openai/gpt-4.1", context_window_limit: 32000 },
+  });
+  await openHeadlessConversation({
+    ...options,
+    forceNewConversation: false,
+    specifiedConversationId: "conv-test",
+  });
+
+  expect(requests.map((request) => request.method)).toEqual([
+    "POST",
+    "POST",
+    "GET",
+  ]);
+  expect(await requests[0]?.json()).toEqual({ model: "inherit" });
+  expect(await requests[1]?.json()).toEqual({
+    model: "openai/gpt-4.1",
+    context_window_limit: 32000,
+  });
+});
+
 test("opens a newly created ephemeral subagent without updating model settings", async () => {
   const backend = new APIBackend();
   const retrieveConversation = spyOn(

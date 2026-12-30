@@ -1,6 +1,6 @@
 {
   "name": "@letta-ai/letta-code",
-  "version": "0.34.127",
+  "version": "0.34.132",
   "lettaStartupLogProtocol": 1,
   "lettaConfigDirProtocol": 1,
   "description": "Letta Code is a CLI tool for interacting with stateful Letta agents from the terminal.",
@@ -14,6 +14,7 @@
     "README.md",
     "letta.js",
     "dist/letta.js",
+    "script-worker.js",
     "image-resize-worker.js",
     "image-resize.js",
     "image-resize.js.map",
@@ -178,6 +179,7 @@
     "husky": "9.1.7",
     "ink-spinner": "^5.0.0",
     "ink-text-input": "^5.0.0",
+    "json5": "2.2.3",
     "lint-staged": "16.2.4",
     "madge": "^8.0.0",
     "openai": "^6.48.0",
@@ -186,9 +188,13 @@
   },
   "scripts": {
     "prepare": "node scripts/install-husky.mjs",
-    "lint": "bunx --bun @biomejs/biome@2.2.5 check src",
+    "lint": "bun run lint:files src",
+    "lint:files": "bunx --bun @biomejs/biome@2.2.5 check",
     "fix": "bunx --bun @biomejs/biome@2.2.5 check --write src",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/tsc.tsbuildinfo",
+    "check:lockfile": "node scripts/check-lockfile.js",
+    "check:browser-exports": "node scripts/check-browser-exports.js",
+    "check:changed-lines": "node scripts/check-changed-lines.js",
     "check:comments": "node scripts/check-code-comments.js",
     "check:cycles": "madge --circular --extensions ts,tsx src/",
     "check:boundaries": "node scripts/check-layer-boundaries.js",
@@ -263,5 +269,5 @@
   },
   "lettaLifecycleProtocol": 1,
   "lettaRuntimeGraphProtocol": 1,
-  "lettaRuntimeGraphSha512": "sha512-8r+QV7jKXXzOJ7HKCytwSqIofjcEsxMC/kxc6IBo//PdB7mNgs04iEATuCvLUiuvcHMUqr7y88f850byvnjElg=="
+  "lettaRuntimeGraphSha512": "sha512-Qg8eow73FPXVDE4l4FxTo5gvh+GpxVbuA3nUzArGJm00ZbYhrrQyxtM8uTfe0I+z/vNjytVshrl0211EJUqhZQ=="
 }

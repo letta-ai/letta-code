@@ -47,6 +47,7 @@ import type * as CwdProtocol from "./cwd-protocol";
 import type {
   ExternalToolCallMessage,
   ExternalToolCallResponseCommand,
+  InlineExternalTools,
   RuntimeExternalToolsUpdateCommand,
   RuntimeExternalToolsUpdateResponseMessage,
 } from "./external-tool-protocol";
@@ -538,10 +539,7 @@ export type {
   InputCommand,
   InputPayload,
 } from "./input-command";
-export type {
-  ClientToolsetConfig,
-  InputCreateMessagePayload,
-} from "./input-create-message";
+export type * from "./input-create-message";
 export interface InputAcceptedResponseMessage {
   type: "input_accepted";
   request_id: string;
@@ -578,6 +576,7 @@ export interface SyncCommand {
   request_id?: string;
   recover_approvals?: boolean;
   resume_interrupted_turn?: boolean;
+  external_tools?: InlineExternalTools;
   force_device_status?: boolean;
 }
 

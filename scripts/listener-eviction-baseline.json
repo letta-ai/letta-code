@@ -1,0 +1,17 @@
+{
+  "approval.ts:resolvePendingApprovalResolver": 1,
+  "approval.ts:rejectPendingApprovalResolvers": 1,
+  "approval.ts:rejectPendingApprovalResolversForConnection": 1,
+  "connection-lifecycle.ts:cleanupListenerConnection": 1,
+  "conversation-runtime.ts:ensureConversationQueueRuntime.callbacks.onCleared": 1,
+  "conversation-runtime.ts:ensureConversationQueueRuntime.callbacks.onDropped": 1,
+  "conversation-runtime.ts:ensureConversationQueueRuntime.callbacks.onRemoved": 1,
+  "inbound-dispatch.ts:dispatchInboundMessageWhenReady": 1,
+  "input-frame-router.ts:routeInputFrame": 1,
+  "process-services.ts:installProcessEventRouting": 1,
+  "queue.ts:drainQueuedMessages": 2,
+  "queue.ts:scheduleQueuePump": 1,
+  "runtime.ts:withRecordedRecovery": 1,
+  "runtime.ts:clearRecoveredApprovalState": 1,
+  "turn-finalizer.ts:createTurnFinalizer.close": 1
+}

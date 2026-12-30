@@ -174,10 +174,10 @@ describe("tool execution context snapshot", () => {
         expect(await page(last, 2)).toBe(`${last}\tlast`);
         expect(await page(last + 1, 1)).toBe("");
         expect(await page(1, 0)).toBe("");
-        expect(getOverflowStats(workingDirectory).fileCount).toBe(0);
+        expect((await getOverflowStats(workingDirectory)).fileCount).toBe(0);
 
         await read({ file_path });
-        expect(getOverflowStats(workingDirectory).fileCount).toBe(1);
+        expect((await getOverflowStats(workingDirectory)).fileCount).toBe(1);
       });
     } finally {
       rmSync(workingDirectory, { recursive: true, force: true });

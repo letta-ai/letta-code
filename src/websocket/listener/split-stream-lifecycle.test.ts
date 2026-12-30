@@ -20,6 +20,7 @@ import {
 import {
   closeListenerConnection,
   openListenerConnection,
+  subscribeListenerConnection,
 } from "@/websocket/listener/connection";
 import { getOrCreateScopedRuntime } from "@/websocket/listener/conversation-runtime";
 import { createRuntime } from "@/websocket/listener/lifecycle";
@@ -35,6 +36,8 @@ import {
   trackReconnectInFlight,
 } from "@/websocket/listener/split-stream-lifecycle";
 import { LocalListenerTransport } from "@/websocket/listener/transport";
+import { enqueueOutboundFrame, OUTBOUND_QUEUE_LIMITS } from "./outbound-wire";
+import { emitCanonicalMessageDelta } from "./protocol-outbound";
 
 type ListenerSettings = Awaited<
   ReturnType<typeof settingsManager.getSettingsWithSecureTokens>
@@ -577,6 +580,73 @@ describe("split stream listener lifecycle", () => {
       "replacement pair did not become active",
     );
     expect(getActiveRuntime()?.streamSocket).not.toBe(staleClientStream);
+  });
+
+  test("stream overflow reconnects both sockets and resumes the active conversation", async () => {
+    const onConnected = mock(() => {});
+    await startClient({ onConnected });
+    await waitFor(
+      () => onConnected.mock.calls.length === 1,
+      "listener did not connect",
+    );
+    const listener = getActiveRuntime();
+    if (!listener?.streamSocket || !listener.transport)
+      throw new Error("missing stream");
+    const transport = listener.transport;
+    const scope = { agent_id: "agent-1", conversation_id: "conv-1" };
+    subscribeListenerConnection(listener, "connection-id", scope);
+    const runtime = getOrCreateScopedRuntime(
+      listener,
+      scope.agent_id,
+      scope.conversation_id,
+    );
+    const lease = runtime.turnLifecycle.begin({
+      origin: "message",
+      workingDirectory: process.cwd(),
+    });
+    runtime.activeConnectionId = "connection-id";
+    const { TOTAL_BYTES, CONTROL_RESERVE, FAILURE_RESERVE } =
+      OUTBOUND_QUEUE_LIMITS;
+    const backlog = enqueueOutboundFrame(listener.streamSocket, {
+      typeLabel: "backlog",
+      frameClass: "critical",
+      bytes: TOTAL_BYTES - CONTROL_RESERVE - FAILURE_RESERVE,
+      ready: new Promise<void>(() => {}),
+      build: () => null,
+    });
+    expect(backlog.accepted).toBe(true);
+    const send = (id: string) =>
+      emitCanonicalMessageDelta(
+        transport,
+        runtime,
+        {
+          type: "message",
+          id,
+          date: new Date().toISOString(),
+          message_type: "assistant_message",
+          content: id,
+        },
+        scope,
+      );
+    send("before");
+    await waitFor(
+      () => onConnected.mock.calls.length === 2,
+      "stream overflow did not reconnect",
+    );
+    expect(await backlog.settlement).toBe("dropped");
+    expect(lease.signal.aborted).toBe(false);
+    expect(runtime.turnLifecycle.isCurrent(lease)).toBe(true);
+    send("after");
+    const index = lastConnectionIndexForChannel("stream");
+    await waitFor(
+      () =>
+        receivedFrames[index]?.some(
+          (frame) =>
+            (frame as { delta?: { id: string } }).delta?.id === "after",
+        ) ?? false,
+      "replacement stream missed live output",
+    );
+    runtime.turnLifecycle.finish(lease, "end_turn");
   });
 
   test("split stream handshake stall retries without clearing runtime turn state", async () => {

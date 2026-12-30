@@ -1,5 +1,6 @@
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
+import { assertConfigWriteAllowed } from "@/permissions/org-config-policy";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
 import { expandFilePath } from "@/utils/file-path";
 import { writeUtf8Text } from "@/utils/text-files";
@@ -18,6 +19,7 @@ export async function write(args: WriteArgs): Promise<WriteResult> {
   const { file_path, content } = args;
   const userCwd = getCurrentWorkingDirectory();
   const resolvedPath = expandFilePath(file_path, userCwd);
+  assertConfigWriteAllowed(resolvedPath);
   try {
     const dir = path.dirname(resolvedPath);
     await fs.mkdir(dir, { recursive: true });

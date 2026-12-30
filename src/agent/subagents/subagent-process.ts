@@ -11,6 +11,7 @@ import { isCommandPolicyProtectionActive } from "@/permissions/org-command-polic
 import { isFilePolicyProtectionActive } from "@/permissions/org-file-policy";
 import { getRuntimeContext } from "@/runtime-context";
 import { applyShellSandbox } from "@/tools/impl/shell-sandbox";
+import { STDOUT_EXIT_GRACE_MS } from "@/utils/confirm-process-exit";
 import { getCommandProcessFactory } from "@/utils/package-manager-spawn";
 import { isProcessGroupAlive } from "@/utils/process-liveness";
 import { wrapManagedWorkloadLauncher } from "@/utils/systemd-workload-scope";
@@ -22,6 +23,7 @@ const PROCESS_EXIT_POLL_MS = 20;
 export interface SubagentProcessExit {
   exitCode: number | null;
   exitSignal: NodeJS.Signals | null;
+  error?: Error;
 }
 
 interface SpawnSubagentProcessOptions {
@@ -35,6 +37,10 @@ export interface RunningSubagentProcess {
   process: ChildProcessWithoutNullStreams;
   completion: Promise<SubagentProcessExit>;
   wasAborted(): boolean;
+}
+
+function childExited(child: ChildProcessWithoutNullStreams): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
 }
 
 function signalProcessGroup(
@@ -67,7 +73,7 @@ async function waitForProcessGroupExit(
 export async function killWindowsProcessTree(
   childProcess: ChildProcessWithoutNullStreams,
 ): Promise<void> {
-  if (!childProcess.pid) return;
+  if (!childProcess.pid || childExited(childProcess)) return;
 
   await new Promise<void>((resolve) => {
     const taskkill = spawn(
@@ -79,7 +85,7 @@ export async function killWindowsProcessTree(
     const finish = (succeeded: boolean) => {
       if (settled) return;
       settled = true;
-      if (!succeeded) {
+      if (!succeeded && !childExited(childProcess)) {
         try {
           childProcess.kill("SIGKILL");
         } catch {}
@@ -94,20 +100,49 @@ export async function killWindowsProcessTree(
 async function terminateSubagentProcessTree(
   childProcess: ChildProcessWithoutNullStreams,
   forceKillGraceMs: number,
-): Promise<void> {
-  if (!childProcess.pid) return;
+): Promise<boolean> {
+  if (!childProcess.pid || childExited(childProcess)) return true;
 
   if (process.platform === "win32") {
     await killWindowsProcessTree(childProcess);
-    return;
+    return true;
   }
 
   const pid = childProcess.pid;
-  signalProcessGroup(childProcess, "SIGINT");
-  if (await waitForProcessGroupExit(pid, forceKillGraceMs)) return;
+  signalProcessGroup(childProcess, "SIGTERM");
+  if (await waitForProcessGroupExit(pid, forceKillGraceMs)) return true;
 
-  signalProcessGroup(childProcess, "SIGKILL");
-  await waitForProcessGroupExit(pid, FORCE_KILL_SETTLE_MS);
+  if (!childExited(childProcess)) signalProcessGroup(childProcess, "SIGKILL");
+  return waitForProcessGroupExit(pid, FORCE_KILL_SETTLE_MS);
+}
+
+function waitForChildExit(
+  child: ChildProcessWithoutNullStreams,
+): Promise<SubagentProcessExit> {
+  return new Promise((resolve) => {
+    let drain: ReturnType<typeof setTimeout> | undefined;
+    let error: Error | undefined;
+    const finish = (
+      exitCode: number | null,
+      exitSignal: NodeJS.Signals | null,
+    ) => {
+      clearTimeout(drain);
+      resolve({ exitCode, exitSignal, ...(error && { error }) });
+    };
+    child.on("error", (cause) => {
+      error ??= cause;
+      if (!child.pid) finish(null, null);
+    });
+    child.once("exit", (code, signal) => {
+      drain = setTimeout(() => {
+        child.stdin.destroy();
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(code, signal);
+      }, STDOUT_EXIT_GRACE_MS);
+    });
+    child.once("close", finish);
+  });
 }
 
 export function spawnSubagentProcess(
@@ -161,10 +196,11 @@ export function spawnSubagentProcess(
     throw error;
   }
   let aborted = false;
-  let termination: Promise<void> = Promise.resolve();
+  let termination: Promise<boolean> | undefined;
+  const processExit = waitForChildExit(childProcess);
 
   const abortHandler = () => {
-    if (aborted) return;
+    if (aborted || childExited(childProcess)) return;
     aborted = true;
     termination = terminateSubagentProcessTree(
       childProcess,
@@ -175,25 +211,18 @@ export function spawnSubagentProcess(
   options.signal?.addEventListener("abort", abortHandler, { once: true });
   if (options.signal?.aborted) abortHandler();
 
-  const processExit = new Promise<SubagentProcessExit>((resolve) => {
-    let settled = false;
-    const finish = (result: SubagentProcessExit) => {
-      if (settled) return;
-      settled = true;
-      resolve(result);
-    };
-    childProcess.once("close", (exitCode, exitSignal) =>
-      finish({ exitCode, exitSignal }),
-    );
-    childProcess.once("error", () =>
-      finish({ exitCode: null, exitSignal: null }),
-    );
-  });
-
   const completion = processExit.then(async (result) => {
-    broker?.close();
-    if (aborted) await termination;
     options.signal?.removeEventListener("abort", abortHandler);
+    broker?.close();
+    if (termination && !(await termination)) {
+      return {
+        exitCode: null,
+        exitSignal: null,
+        error:
+          result.error ??
+          new Error("Subagent process group exit was not confirmed"),
+      };
+    }
     return result;
   });
 

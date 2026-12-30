@@ -15,6 +15,7 @@ import type {
   WorkflowToolInfo,
   WorkflowToolResult,
 } from "@/tools/workflow/types";
+import { excludedClientTools } from "./filter";
 
 interface ScriptScopeArgs {
   parentScope?: { agentId: string; conversationId: string };
@@ -50,10 +51,16 @@ async function loadServerTools(
         .filter((rule) => rule.type === "requires_approval")
         .map((rule) => rule.tool_name),
     );
+    const excluded = excludedClientTools();
     for (const tool of agent.tools ?? []) {
       const name = tool.name;
       if (!name || tool.tool_type === "external_mcp") continue;
-      if (builtins.has(name) || SCRIPT_EXCLUDED_TOOLS.has(name)) continue;
+      if (
+        excluded.has(name) ||
+        builtins.has(name) ||
+        SCRIPT_EXCLUDED_TOOLS.has(name)
+      )
+        continue;
       tools.set(name, {
         name,
         description: tool.description ?? "",
@@ -180,7 +187,10 @@ export async function createScriptToolScope(
   for (const [key, value] of Object.entries(await getShellEnv(signal))) {
     if (typeof value === "string") env[key] = value;
   }
-  if (parentAgentId) Object.assign(env, secrets.loadSecrets(parentAgentId));
+  if (parentAgentId) {
+    const entries = secrets.loadSecretEntries(parentAgentId);
+    Object.assign(env, secrets.secretEnvironment(entries).env);
+  }
   return {
     builtinToolNames,
     env,

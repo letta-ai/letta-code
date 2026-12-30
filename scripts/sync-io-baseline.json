@@ -456,15 +456,8 @@
     "trackProcess child_process.spawnSync(\"taskkill.exe\", [\"/pid\", String(running.pid), \"/t\", \"/f\"], { stdio: \"ignore\", windowsHide: true, timeout: 3000, })"
   ],
   "src/tools/impl/overflow.ts": [
-    "cleanupOldOverflowFiles fs.existsSync(overflowDir)",
-    "cleanupOldOverflowFiles fs.readdirSync(overflowDir)",
-    "cleanupOldOverflowFiles fs.statSync(filePath)",
-    "cleanupOldOverflowFiles fs.unlinkSync(filePath)",
     "ensureOverflowDirectory fs.existsSync(overflowDir)",
     "ensureOverflowDirectory fs.mkdirSync(overflowDir, { recursive: true })",
-    "getOverflowStats fs.existsSync(overflowDir)",
-    "getOverflowStats fs.readdirSync(overflowDir)",
-    "getOverflowStats fs.statSync(filePath)",
     "writeOverflowFile fs.writeFileSync(filePath, scrubSecretsFromString(content, secrets), \"utf-8\")"
   ],
   "src/tools/impl/process_manager.ts": [
@@ -494,9 +487,6 @@
     "saveSnapshot fs.writeFileSync(temporary, JSON.stringify({ savedAt: Date.now(), snapshot: compact }), { mode: 0o600 })",
     "watch_pr fs.rmSync(outputFile, { force: true })"
   ],
-  "src/tools/impl/workflow.ts": [
-    "workflow fs.readFileSync(resolve(getCurrentWorkingDirectory(), args.scriptPath), \"utf8\")"
-  ],
   "src/tools/runtime-script.ts": [
     "cleanup fs.rmSync(tempDir, { recursive: true, force: true })",
     "createTempRuntimeScriptCommand fs.mkdtempSync(join(tmpdir(), \"letta-runtime-script-\"))",
@@ -507,6 +497,10 @@
     "createExecutionDir fs.mkdirSync(executionDir, { recursive: true, mode: DIR_MODE })",
     "createExecutionDir fs.writeFileSync(join(executionDir, \"args.json\"), JSON.stringify(args, null, 2), { mode: FILE_MODE })",
     "createExecutionDir fs.writeFileSync(scriptPath, script, { mode: FILE_MODE })"
+  ],
+  "src/tools/workflow/script-worker.ts": [
+    "send fs.writeSync(1, bytes, offset)",
+    "sync fs.readSync(0, buffer)"
   ],
   "src/tools/workflow/sdk-loader.ts": [
     "packageEntry fs.readFileSync(join(packageDir, \"package.json\"), \"utf8\")",

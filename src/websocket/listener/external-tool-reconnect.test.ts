@@ -9,11 +9,13 @@ import {
 import type { ExternalToolCallRequestMessage } from "@/types/protocol_v2";
 import {
   closeListenerConnection,
+  inlineToolOwner,
   markListenerConnectionInitialized,
   openListenerConnection,
   suspendListenerConnection,
 } from "@/websocket/listener/connection";
 import {
+  bindInlineExternalTools,
   handleExternalToolCallResponseCommand,
   installExternalToolBridge,
   registerRuntimeExternalTools,
@@ -237,6 +239,65 @@ describe("external tool calls across a websocket reconnect", () => {
     return (signal?: AbortSignal) =>
       execute("call-new", "reply", {}, { tool, signal });
   }
+
+  test("a replacement connection cannot receive a previous inline tool call or inherit its hash", async () => {
+    const conversation = getOrCreateConversationRuntime(
+      runtime,
+      RUNTIME_SCOPE.agent_id,
+      RUNTIME_SCOPE.conversation_id,
+    );
+    const open = () => {
+      const writer = createSocket(runtime, true);
+      openListenerConnection({
+        runtime,
+        connectionId: CONNECTION_ID,
+        writer,
+        options,
+      });
+      markListenerConnectionInitialized(runtime, CONNECTION_ID);
+      return writer;
+    };
+    const bind = () =>
+      bindInlineExternalTools(conversation, {
+        connectionId: CONNECTION_ID,
+        inlineToolOwner: inlineToolOwner(runtime, CONNECTION_ID),
+        externalTools: {
+          hash: "v1",
+          tools: [
+            {
+              name: "lookup",
+              description: "Look up a record",
+              parameters: { type: "object" },
+            },
+          ],
+        },
+      });
+    open();
+    installExternalToolBridge(runtime);
+    const inlineExternalTools = bind();
+    expect(bind()).toBe(inlineExternalTools);
+    const { contextId } = await prepareToolExecutionContextForModel(undefined, {
+      inlineExternalTools: inlineExternalTools?.tools,
+      runtimeContext: {
+        agentId: conversation.agentId,
+        conversationId: conversation.conversationId,
+      },
+    });
+    const lease = conversation.turnLifecycle.currentLease;
+    if (!lease) throw new Error("Missing turn lease");
+    conversation.turnLifecycle.ownToolExecutionContext(lease, contextId);
+    const context = getExecutionContextById(contextId);
+    const tool = context?.externalTools.get("lookup");
+    if (!tool || !context?.externalExecutor)
+      throw new Error("Missing lookup executor");
+    closeListenerConnection(runtime, CONNECTION_ID);
+    const replacement = open();
+    expect(bind()?.tools.get("lookup")).not.toBe(tool);
+    await expect(
+      context.externalExecutor("call-old", "lookup", {}, { tool }),
+    ).rejects.toThrow("not connected");
+    expect(replacement.sent).toHaveLength(0);
+  });
 
   test("dispatches calls started during suspension and startup once initialized", async () => {
     const reply = await prepareReply();

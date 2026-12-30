@@ -3,7 +3,7 @@ import { trackBoundaryError } from "@/telemetry/error-reporting";
 import type { RuntimeScope } from "@/types/protocol_v2";
 import { isDebugEnabled } from "@/utils/debug";
 import { prepareScopeRead } from "@/websocket/listener/state/scoped-journal-read";
-import { getOrCreateProcessTransport } from "./connection";
+import { getOrCreateProcessTransport, inlineToolOwner } from "./connection";
 import { replaySubscribedConnectionState } from "./connection-state-sync";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import {
@@ -38,17 +38,24 @@ export async function replaySyncStateForRuntime(
   const connection = opts?.connectionId
     ? listenerRuntime.connections.get(opts.connectionId)
     : undefined;
-  const isCurrent = () =>
-    !connection ||
-    (connection.writer === socket &&
+  const declined = "Inline external tools were not applied to a recovery lease";
+  const isCurrent = () => {
+    const current =
+      connection &&
+      connection.writer === socket &&
       listenerRuntime.connections.get(connection.id) === connection &&
-      !connection.cancellation.signal.aborted);
+      !connection.cancellation.signal.aborted;
+    if (opts?.externalTools && !current) throw new Error(declined);
+    return !connection || current;
+  };
   if (!isCurrent()) return;
   const syncScopedRuntime = getOrCreateScopedRuntime(
     listenerRuntime,
     scope.agent_id,
     scope.conversation_id,
   );
+  if (opts?.externalTools && syncScopedRuntime.turnLifecycle.kind !== "idle")
+    throw new Error(declined);
   const readable = prepareScopeRead(listenerRuntime, syncScopedRuntime);
   if (readable) {
     await readable;
@@ -90,14 +97,8 @@ export async function replaySyncStateForRuntime(
     syncScopedRuntime.recoveredApprovalState &&
     (syncScopedRuntime.recoveredApprovalState.autoDecisions?.length ?? 0) > 0
   ) {
-    let signalLeaseReady!: () => void;
-    let releaseLeaseBarrier!: () => void;
-    const leaseReady = new Promise<void>((resolve) => {
-      signalLeaseReady = resolve;
-    });
-    const leaseBarrier = new Promise<void>((resolve) => {
-      releaseLeaseBarrier = resolve;
-    });
+    const leaseReady = Promise.withResolvers<boolean>();
+    const leaseBarrier = Promise.withResolvers<void>();
     const recovery = startRecoveredApprovalContinuation(
       syncScopedRuntime,
       getOrCreateProcessTransport(listenerRuntime),
@@ -105,10 +106,12 @@ export async function replaySyncStateForRuntime(
       {
         onStatusChange: opts?.onStatusChange,
         connectionId: opts?.connectionId,
+        externalTools: opts?.externalTools,
+        inlineToolOwner: inlineToolOwner(listenerRuntime, opts?.connectionId),
         dependencies: opts?.recoveredContinuationDependencies,
         onLeaseAcquired: () => {
-          signalLeaseReady();
-          return leaseBarrier;
+          leaseReady.resolve(true);
+          return leaseBarrier.promise;
         },
       },
     );
@@ -122,10 +125,11 @@ export async function replaySyncStateForRuntime(
         console.error("[Listen] startup approval recovery failed:", error);
       }
     });
-    void recovery.finally(signalLeaseReady).catch(() => {});
-    await leaseReady;
+    void recovery.finally(() => leaseReady.resolve(false)).catch(() => {});
+    const acquired = await leaseReady.promise;
     try {
       if (!isCurrent()) return;
+      if (opts?.externalTools && !acquired) throw new Error(declined);
       await replaySubscribedConnectionState(
         listenerRuntime,
         socket,
@@ -134,9 +138,10 @@ export async function replaySyncStateForRuntime(
         opts,
       );
     } finally {
-      releaseLeaseBarrier();
+      leaseBarrier.resolve();
     }
   } else {
+    if (opts?.externalTools) throw new Error(declined);
     await replaySubscribedConnectionState(
       listenerRuntime,
       socket,

@@ -678,7 +678,8 @@ export function populateInterruptQueue(
     agentId: input.agentId,
     conversationId: input.conversationId,
     continuationEpoch: runtime.continuationEpoch,
-    ...("interruptionCause" in state && state.interruptionCause
+    ...((state.kind === "active" || state.kind === "cancelling") &&
+    state.interruptionCause
       ? { cause: state.interruptionCause }
       : {}),
     ...(input.requestOtid ? { requestOtid: input.requestOtid } : {}),

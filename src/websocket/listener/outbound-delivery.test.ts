@@ -169,7 +169,7 @@ test.each([false, true])(
   },
 );
 
-test("returning scoped wire credit wakes one retry and removes the subscription", async () => {
+test("returning shared wire credit wakes one retry and removes the subscription", async () => {
   const transport = {
     kind: "local" as const,
     bufferedAmount: 0,
@@ -185,7 +185,10 @@ test("returning scoped wire credit wakes one retry and removes the subscription"
   };
   const held = enqueueOutboundFrame(transport, {
     ...frame,
-    bytes: OUTBOUND_QUEUE_LIMITS.SCOPE_BYTES,
+    bytes:
+      OUTBOUND_QUEUE_LIMITS.TOTAL_BYTES -
+      OUTBOUND_QUEUE_LIMITS.CONTROL_RESERVE -
+      OUTBOUND_QUEUE_LIMITS.FAILURE_RESERVE,
     ready: new Promise<void>(() => {}),
   });
   let watching!: () => void;

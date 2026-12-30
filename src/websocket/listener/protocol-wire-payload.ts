@@ -3,7 +3,7 @@ import { debugLog } from "@/utils/debug";
 import { createLifecycleMessageBase } from "./lifecycle-message";
 import { nextOutboundEventSeq } from "./outbound-order";
 import { WIRE_LIMITS } from "./outbound-scheduler";
-import { getConversationRuntime, safeEmitWsEvent } from "./runtime";
+import { safeEmitWsEvent } from "./runtime";
 import type { ListenerTransport } from "./transport";
 import type { ListenerRuntime } from "./types";
 import { encodeWireJson, WireBudgetExceededError } from "./wire-payload";
@@ -35,8 +35,8 @@ export function encodeProtocolWireBody(
   const stampBytes = 160 + Buffer.byteLength(idempotencyKey ?? "");
   const maxBytes =
     message.type === "stream_delta"
-      ? WIRE_LIMITS.SCOPE_BYTES - stampBytes
-      : WIRE_LIMITS.SCOPE_BYTES;
+      ? WIRE_LIMITS.FRAME_BYTES - stampBytes
+      : WIRE_LIMITS.FRAME_BYTES;
   function encode(candidate: OutboundProtocolMessage) {
     try {
       const json = encodeWireJson({ ...candidate, runtime }, maxBytes);
@@ -111,24 +111,13 @@ export function buildProtocolWirePayload(
   };
 }
 
-export function createWireResyncNotice(
-  listener: ListenerRuntime | null,
-  scope: RuntimeScope<string | null>,
-  reason: "capacity" | "gate",
-): OutboundProtocolMessage {
-  const owner =
-    listener &&
-    getConversationRuntime(listener, scope.agent_id, scope.conversation_id);
-  if (reason === "capacity" && owner?.turnLifecycle.currentLease)
-    owner.turnLifecycle.requestCancellation({ cause: "transport" });
+export function createWireGateFailureNotice(): OutboundProtocolMessage {
   return {
     type: "stream_delta",
     delta: {
       ...createLifecycleMessageBase("loop_error"),
       message:
-        reason === "capacity"
-          ? "Outbound capacity exceeded for this conversation. Sync to recover its state."
-          : "A pending update could not be delivered. Sync to recover this conversation.",
+        "A pending update could not be delivered. Sync to recover this conversation.",
       stop_reason: "error",
       is_terminal: false,
     },

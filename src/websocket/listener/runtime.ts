@@ -174,11 +174,26 @@ function cancelWorktreeWatcherIdleStop(
   }
 }
 
-export function evictConversationRuntimeIfIdle(
+export async function withRecordedRecovery(
   runtime: ConversationRuntime,
-): boolean {
+  recover: (owner: symbol) => Promise<boolean>,
+): Promise<boolean> {
+  const owner = runtime.turnLifecycle.beginRecovery();
+  if (!owner) return true;
+  try {
+    return await recover(owner);
+  } finally {
+    if (runtime.turnLifecycle.finishRecovery(owner) === "evict") {
+      evictConversationRuntimeIfIdle(runtime);
+    }
+  }
+}
+
+const idle = Symbol();
+type IdleRuntime = { readonly [idle]: ConversationRuntime };
+
+function requestIdleRuntime(runtime: ConversationRuntime): IdleRuntime | null {
   if (
-    runtime.turnLifecycle.kind !== "idle" ||
     (runtime.expectedTeleportId !== null &&
       (runtime.expectedTeleportExpiresAt === null ||
         runtime.expectedTeleportExpiresAt > Date.now())) ||
@@ -199,13 +214,26 @@ export function evictConversationRuntimeIfIdle(
       runtime.listener.connectionIdsByRuntimeKey.has(runtime.key)) ||
     hasRunningBackgroundWork(runtime.agentId, runtime.conversationId)
   ) {
-    return false;
+    return null;
   }
+  if (
+    runtime.listener.conversationRuntimes.get(runtime.key) !== runtime ||
+    !runtime.turnLifecycle.requestIdleEviction()
+  )
+    return null;
+  return { [idle]: runtime };
+}
 
-  if (runtime.listener.conversationRuntimes.get(runtime.key) !== runtime) {
-    return false;
-  }
+export function evictConversationRuntimeIfIdle(
+  runtime: ConversationRuntime,
+): boolean {
+  const token = requestIdleRuntime(runtime);
+  if (!token) return false;
+  evictConversationRuntime(token);
+  return true;
+}
 
+function evictConversationRuntime({ [idle]: runtime }: IdleRuntime): void {
   connectionOwners(runtime.listener).active.delete(runtime);
   runtime.listener.conversationRuntimes.delete(runtime.key);
   scheduleWorktreeWatcherIdleStop(runtime.listener, runtime);
@@ -217,7 +245,6 @@ export function evictConversationRuntimeIfIdle(
   ) {
     runtime.listener.pendingQueueEmitScope = undefined;
   }
-  return true;
 }
 
 export function getListenerStatus(
@@ -443,6 +470,7 @@ export function clearConversationRuntimeState(
 ): void {
   invalidateExternalToolNotifications(runtime);
   runtime.turnLifecycle.reset("cancelled");
+  runtime.inlineToolCache = undefined;
   releaseListenerTurnContext({
     runtime,
     agentId: runtime.agentId,

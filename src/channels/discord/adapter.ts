@@ -7,6 +7,7 @@ import type {
   InboundChannelMessage,
   OutboundChannelMessage,
 } from "@/channels/types";
+import { assertPathAllowed } from "@/permissions/org-file-policy";
 import {
   hasExplicitDiscordUserMention,
   shouldAcceptDiscordInboundBotMessage,
@@ -760,6 +761,7 @@ export function createDiscordAdapter(
       }
 
       if (msg.mediaPath) {
+        assertPathAllowed(msg.mediaPath);
         const targetChannelId = msg.threadId ?? msg.chatId;
         const channel = await client.channels.fetch(targetChannelId);
         if (!isDiscordSendableChannel(channel)) {

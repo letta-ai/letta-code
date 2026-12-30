@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type WebSocket from "ws";
+import {
+  FILE_POLICY_DENIAL,
+  updateFilePolicy,
+} from "@/permissions/org-file-policy";
 import { removeTestDir } from "@/test-utils/test-fs";
 import { createFileCommandSession } from "./file-commands";
 
@@ -32,9 +36,12 @@ function createHarness() {
 describe("listener write_file", () => {
   const tempDirs: string[] = [];
   const originalHome = process.env.HOME;
+  const originalConfig = process.env.LETTA_CONFIG_DIR;
 
   afterEach(async () => {
     process.env.HOME = originalHome;
+    if (originalConfig === undefined) delete process.env.LETTA_CONFIG_DIR;
+    else process.env.LETTA_CONFIG_DIR = originalConfig;
     for (const dir of tempDirs.splice(0)) {
       await removeTestDir(dir);
     }
@@ -45,6 +52,44 @@ describe("listener write_file", () => {
     tempDirs.push(root);
     return root;
   }
+
+  test("denies text writes, binary writes and moves before modifying either path", async () => {
+    const root = await tempRoot();
+    process.env.LETTA_CONFIG_DIR = join(root, "config");
+    process.env.HOME = root;
+    const blocked = join(root, "blocked");
+    const partial = join(root, "partial");
+    await writeFile(blocked, "original");
+    await writeFile(partial, "chunk");
+    await updateFilePolicy([{ path: blocked, description: null }]);
+    const harness = createHarness();
+    const binary = {
+      encoding: "base64",
+      content: Buffer.from("more").toString("base64"),
+    };
+    for (const command of [
+      { path: blocked, content: "replacement" },
+      { path: "$HOME/blocked", content: "replacement" },
+      { path: blocked, ...binary },
+      { path: join(root, "config", "settings.json"), content: "{}" },
+      {
+        path: partial,
+        ...binary,
+        append: true,
+        move_to: "~/config/mods/demo.ts",
+      },
+      { path: partial, ...binary, append: true, move_to: "~/blocked" },
+    ]) {
+      await harness.send({ ...command, request_id: "blocked" });
+      expect(harness.sent.pop()).toMatchObject({
+        type: "write_file_response",
+        success: false,
+        error: FILE_POLICY_DENIAL,
+      });
+      expect(await readFile(blocked, "utf8")).toBe("original");
+      expect(await readFile(partial, "utf8")).toBe("chunk");
+    }
+  });
 
   test("move_to publishes a chunked temporary file at its final path", async () => {
     const root = await tempRoot();

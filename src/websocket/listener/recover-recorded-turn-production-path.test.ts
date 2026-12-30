@@ -3,9 +3,12 @@ import { Stream } from "@letta-ai/letta-client/core/streaming";
 import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
 import WebSocket from "ws";
 import { __testSetBackend } from "@/backend";
+import * as agentApi from "@/backend/api/agents";
 import { FakeHeadlessBackend } from "@/backend/dev/fake-headless-backend";
 import { settingsManager } from "@/settings-manager";
+import { settleTurnOutput } from "@/test-utils/listener-journal";
 import { TestDirectory } from "@/test-utils/test-fs";
+import { handleRuntimeStartCommand } from "./commands/runtime-start";
 import {
   markListenerConnectionInitialized,
   openListenerConnection,
@@ -21,11 +24,15 @@ import {
 } from "./input-disposition";
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
 import { createRuntime } from "./lifecycle";
+import { runDetachedListenerTask } from "./listener-task";
 import { prepareCommittedQueuedTurn } from "./queue";
 import { recoverRecordedTurns } from "./recover-recorded-turn";
 import { acquireRecoveryClaim } from "./recovery-ownership";
+import { recoverApprovalStateForSync } from "./recovery-sync";
 import { createRestoredQueuePumpWake } from "./restored-queue-pump";
-import { setActiveRuntime } from "./runtime";
+import { evictConversationRuntimeIfIdle, setActiveRuntime } from "./runtime";
+import { createRecoveryScheduler } from "./scoped-recovery.test-helpers";
+import { safeSocketSend } from "./socket-send";
 import { drainJournalExecutors } from "./state/journal-executors";
 import { JournalInputLedger } from "./state/journal-input-ledger";
 import { bindTurnJournal } from "./state/journal-turn-store";
@@ -34,6 +41,7 @@ import {
   defaultInterruptedTurnDirectory,
   defaultTurnFinishedDirectory,
 } from "./state/turn-directories";
+import { replaySyncStateForRuntime } from "./sync-replay";
 import { handleIncomingMessage } from "./turn";
 import { createTurnFinishedStore } from "./turn-finished-replay";
 import type { IncomingMessage, StartListenerOptions } from "./types";
@@ -96,7 +104,7 @@ async function settleTurns(
   }
 }
 
-async function setupRecovery() {
+async function setupRecovery(stopReason?: "requires_approval" | "end_turn") {
   const directory = new TestDirectory();
   const originalHome = process.env.HOME;
   const agentId = "agent-production-recovery";
@@ -112,7 +120,11 @@ async function setupRecovery() {
   const retrieveAgentSpy = spyOn(backend, "retrieveAgent");
   const recoveryBackend = {
     retrieveAgent: backend.retrieveAgent.bind(backend),
-    retrieveRun: async (runId: string) => ({ id: runId, status: "running" }),
+    retrieveRun: async (runId: string) => ({
+      id: runId,
+      status: stopReason ? "completed" : "running",
+      stop_reason: stopReason,
+    }),
   } as never;
   __testSetBackend(backend);
   __listenerWarmupTestUtils.setWarmupDepsForTests({
@@ -729,3 +741,257 @@ test.each(["unstarted", "settled during setup"] as const)(
     }
   },
 );
+
+test.each(["requires_approval", "end_turn", "deferred terminal"] as const)(
+  "runtime_start replay during claim acquisition preserves %s recovery",
+  async (scenario) => {
+    const deferred = scenario === "deferred terminal";
+    const stopReason = deferred ? "requires_approval" : scenario;
+    const retries = createRecoveryScheduler();
+    const {
+      directory,
+      agentId,
+      conversationId,
+      listener,
+      socket,
+      streamSpy,
+      recoveryBackend,
+      processTurn,
+      cleanup,
+    } = await setupRecovery(stopReason);
+    const state = await ListenerStateStore.open({
+      configRoot: directory.path,
+      serverUrl: "test",
+    });
+    const unbind = bindTurnJournal(
+      state,
+      defaultInterruptedTurnDirectory(),
+      defaultTurnFinishedDirectory(),
+    );
+    const status = spyOn(agentApi, "getAgentRuntimeStatus").mockResolvedValue({
+      agent_id: agentId,
+      snapshot_at: Date.now(),
+      statuses: [
+        {
+          conversation_id: conversationId,
+          state: "IDLE",
+          loop_state: null,
+          active_run_ids: [],
+          last_activity_at: Date.now(),
+        },
+      ],
+    });
+    try {
+      await JournalInputLedger.attach(
+        state,
+        listener.acceptedInputDispositionLedger,
+      );
+      const runtime = getOrCreateScopedRuntime(
+        listener,
+        agentId,
+        conversationId,
+      );
+      const store = createInterruptedTurnStore();
+      const approval = {
+        toolCallId: "call-read",
+        toolName: "Read",
+        toolArgs: "{}",
+      };
+      const pendingApproval =
+        stopReason === "requires_approval" ? approval : null;
+      const resume = async () => ({
+        pendingApproval,
+        pendingApprovals: pendingApproval ? [pendingApproval] : [],
+        messageHistory: [],
+      });
+      const identity = { domain: "input" as const, id: "recovered" };
+      if (deferred) {
+        const admission = reserveInputDisposition(runtime, identity);
+        if (admission.kind !== "reserved")
+          throw new Error("Expected reservation");
+        expect(
+          await commitAdmittedInput(runtime, admission.reservation, "started", {
+            incoming: {
+              type: "message",
+              messages: [
+                { role: "user", content: "resume", otid: identity.id },
+              ],
+            },
+          }),
+        ).toBe(true);
+      }
+      store.write({
+        durableInputIdentities: deferred ? [identity] : undefined,
+        terminalConsumerIds: deferred ? ["test"] : undefined,
+        agentId,
+        conversationId,
+        runId: "run-first",
+        workingDirectory: directory.path,
+        requestOtid: "request-first",
+        toolCallIds: pendingApproval ? [approval.toolCallId] : [],
+        results: pendingApproval
+          ? [
+              {
+                tool_call_id: approval.toolCallId,
+                status: "success",
+                tool_return: "saved result",
+              },
+            ]
+          : [],
+      });
+      const actions: string[] = [];
+      const replayStartup = () =>
+        handleRuntimeStartCommand(
+          {
+            type: "runtime_start",
+            request_id: "replay",
+            agent_id: agentId,
+            conversation_id: conversationId,
+            recover_approvals: true,
+            skill_sources: [],
+            cwd: directory.path,
+          },
+          {
+            runtime: listener,
+            connectionId: "conn-owner",
+            socket: socket as unknown as WebSocket,
+            getOrCreateScopedRuntime,
+            runDetachedListenerTask,
+            safeSocketSend,
+            replaySyncStateForRuntime: (owner, writer, scope, opts) =>
+              replaySyncStateForRuntime(owner, writer, scope, {
+                ...opts,
+                recoverApprovalStateForSync: (scoped, target, _, options) =>
+                  recoverApprovalStateForSync(
+                    scoped,
+                    target,
+                    { getResumeDataFromBackend: resume },
+                    options,
+                  ),
+              }),
+          },
+        );
+      await recoverRecordedTurns(listener, {
+        store,
+        scheduleRetry: retries.scheduleRetry,
+        backend: recoveryBackend,
+        processTurn,
+        resume,
+        acquireClaim: (owner, lost) =>
+          acquireRecoveryClaim(owner, lost, {
+            request: async (_, { action }) => {
+              actions.push(action);
+              if (action === "acquire") {
+                expect(runtime.turnLifecycle.snapshot().kind).toBe(
+                  "recovering",
+                );
+                await replayStartup();
+                expect(listener.conversationRuntimes.get(runtime.key)).toBe(
+                  runtime,
+                );
+              }
+              return {
+                token: "token",
+                fence: 1,
+                expires_at: Date.now() + 15000,
+                completed: true,
+              };
+            },
+          }),
+      });
+      await drainJournalExecutors(listener);
+      expect(socket.sent).toContainEqual(
+        expect.objectContaining({
+          type: "runtime_start_response",
+          success: true,
+        }),
+      );
+      if (deferred) {
+        await settleTurnOutput(runtime);
+        expect(actions).toEqual(["acquire", "release"]);
+        expect(retries.delays).toEqual([5000]);
+        expect(socket.sent).toContainEqual(
+          expect.objectContaining({
+            type: "turn_finished",
+            terminal_consumer_ids: ["test"],
+          }),
+        );
+        return;
+      }
+      expect(store.read(agentId, conversationId)).toBeNull();
+      if (pendingApproval) {
+        expect(actions).toEqual(["acquire", "complete"]);
+        expect(streamSpy).toHaveBeenCalledTimes(1);
+        expect(streamSpy.mock.calls[0]?.[1]).toMatchObject({
+          messages: [
+            {
+              type: "approval",
+              approvals: [
+                {
+                  tool_call_id: approval.toolCallId,
+                  tool_return: "saved result",
+                },
+              ],
+            },
+          ],
+        });
+      } else {
+        expect(actions).toEqual(["acquire", "release"]);
+        expect(streamSpy).not.toHaveBeenCalled();
+      }
+      expect(listener.conversationRuntimes.has(runtime.key)).toBe(false);
+    } finally {
+      status.mockRestore();
+      unbind();
+      await state.close();
+      await cleanup();
+    }
+  },
+);
+
+test("a failed reconnect recovery leaves the previous attempt pinned until it exits", async () => {
+  const { listener, agentId, conversationId, directory, cleanup } =
+    await setupRecovery();
+  const scope = { agentId, conversationId };
+  try {
+    const store = createInterruptedTurnStore();
+    store.write({
+      ...scope,
+      runId: "run-first",
+      workingDirectory: directory.path,
+      requestOtid: "request-first",
+      toolCallIds: [],
+      results: [],
+    });
+    const runtime = getOrCreateScopedRuntime(listener, agentId, conversationId);
+    await recoverRecordedTurns(
+      listener,
+      {
+        store,
+        canRecover: async () => {
+          listener.connectionGeneration = "next-generation";
+          await expect(
+            recoverRecordedTurns(
+              listener,
+              {
+                store,
+                canRecover: async () => {
+                  expect(evictConversationRuntimeIfIdle(runtime)).toBe(false);
+                  throw new Error("ownership check failed");
+                },
+              },
+              scope,
+            ),
+          ).rejects.toThrow("ownership check failed");
+          expect(listener.conversationRuntimes.get(runtime.key)).toBe(runtime);
+          return false;
+        },
+      },
+      scope,
+    );
+    expect(listener.conversationRuntimes.has(runtime.key)).toBe(false);
+    expect(store.read(agentId, conversationId)?.runId).toBe("run-first");
+  } finally {
+    await cleanup();
+  }
+});

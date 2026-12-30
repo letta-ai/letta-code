@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   __resetClaudeSessionsForTests,
+  hasActiveClaudeTurn,
   runClaudeTurn,
   sendClaudeMessage,
 } from "./claude-stream-session";
 import {
-  awaitWithLiveLoop,
   base,
   parseWrite,
   SESSION_ID,
@@ -18,68 +18,142 @@ afterEach(() => {
   __resetClaudeSessionsForTests();
 });
 
-async function steerWithoutAck(options: { acknowledgesInputs: boolean }) {
-  const fixture = trackedFixture();
-  let completed = false;
-  const running = runClaudeTurn(
-    { ...base, prompt: "old", sessionId: SESSION_ID },
-    {
-      createTransport: () => fixture.transport,
-      controlResponseTimeoutMs: 20,
-    },
-  ).then((result) => {
-    completed = true;
-    return result;
-  });
-  await Bun.sleep(0);
-  if (options.acknowledgesInputs) fixture.echo(0);
-  fixture.emit({ type: "stream_event", event: { type: "message_start" } });
-  const receipt = await awaitWithLiveLoop(
-    sendClaudeMessage({ ...base, prompt: "new", sessionId: SESSION_ID }),
-  );
-  return { fixture, running, receipt, completed: () => completed };
-}
+const options = { ...base, sessionId: SESSION_ID };
 
-describe("Claude steer queued behind an unacknowledged interrupt", () => {
-  test("a late ack writes nothing more and the queued turn is reported", async () => {
-    const { fixture, running, completed } = await steerWithoutAck({
-      acknowledgesInputs: true,
-    });
-    const control = parseWrite(fixture, 1);
-    fixture.emit({
-      type: "control_response",
-      response: { subtype: "success", request_id: control.request_id },
-    });
-    fixture.emit({
-      type: "result",
-      is_error: true,
-      subtype: "error_during_execution",
-      result: "interrupted",
-    });
-    await Bun.sleep(0);
-    expect(completed()).toBe(false);
-    expect(fixture.writes).toHaveLength(3);
-    fixture.echo(2);
+describe("Claude follow-up input", () => {
+  test("a follow-up from onStarted shares the initial launch before any model output", async () => {
+    const fixture = trackedFixture();
+    let creates = 0;
+    const deps = {
+      createTransport: () => {
+        creates++;
+        return fixture.transport;
+      },
+    };
+    let sending: ReturnType<typeof sendClaudeMessage> | undefined;
+    const running = runClaudeTurn(
+      {
+        ...options,
+        prompt: "original",
+        onStarted(sessionId) {
+          sending = sendClaudeMessage(
+            { ...base, sessionId, prompt: "next" },
+            deps,
+          );
+        },
+      },
+      deps,
+    );
+    expect(hasActiveClaudeTurn(SESSION_ID)).toBe(true);
+    expect(await sending).toMatchObject({ mode: "steered", queued: true });
+    expect(creates).toBe(1);
+    expect(
+      fixture.writes.map((line) => JSON.parse(line).message.content[0].text),
+    ).toEqual(["original", "next"]);
+    fixture.echo(0);
+    fixture.emit({ type: "result", result: "original" });
+    expect(fixture.ended()).toBe(false);
+    fixture.echo(1);
+    fixture.emit({ type: "result", result: "next" });
+    expect(await running).toMatchObject({ success: true, report: "next" });
+  });
+
+  test("a failed launch releases the session ID for the next send", async () => {
+    const fail = {
+      createTransport: () => {
+        throw new Error("failed launch");
+      },
+    };
+    const running = runClaudeTurn({ ...options, prompt: "original" }, fail);
+    const sending = sendClaudeMessage({ ...options, prompt: "next" }, fail);
+    await expect(sending).rejects.toThrow("failed launch");
+    expect((await running).success).toBe(false);
+    expect(hasActiveClaudeTurn(SESSION_ID)).toBe(false);
+    const fixture = trackedFixture();
+    const receipt = await sendClaudeMessage(
+      { ...options, prompt: "retry" },
+      { createTransport: () => fixture.transport },
+    );
+    expect(receipt.mode).toBe("resumed");
+    fixture.emit({ type: "result", result: "done" });
+    expect((await receipt.completion)?.success).toBe(true);
+  });
+
+  test("two queued inputs can share a single result after the original turn", async () => {
+    const fixture = trackedFixture();
+    const receipt = await sendClaudeMessage(
+      { ...options, prompt: "original" },
+      { createTransport: () => fixture.transport },
+    );
+    fixture.echo(0);
     fixture.emit({ type: "stream_event", event: { type: "message_start" } });
-    fixture.emit({ type: "result", is_error: false, result: "new" });
-    expect(await running).toMatchObject({ success: true, report: "new" });
-    expect(fixture.writes.filter((w) => w.includes('"new"'))).toHaveLength(1);
+    const sends = ["second", "third"].map((prompt) =>
+      sendClaudeMessage({ ...options, prompt }),
+    );
+    for (const send of sends) expect((await send).queued).toBe(true);
+    expect(fixture.writes).toHaveLength(3);
+    fixture.emit({ type: "result", result: "first" });
+    expect(fixture.ended()).toBe(false);
+    for (const i of [1, 2])
+      fixture.emit({
+        type: "command_lifecycle",
+        state: "started",
+        command_uuid: parseWrite(fixture, i).uuid,
+      });
+    fixture.emit({ type: "result", result: "both" });
+    expect(await receipt.completion).toMatchObject({
+      success: true,
+      report: "both",
+    });
   });
 
-  test.each([true, false])(
-    "suppresses the interrupted result even if the old turn starts another request first (input acks: %p)",
-    async (acknowledgesInputs) => {
-      const { fixture, running, completed } = await steerWithoutAck({
-        acknowledgesInputs,
-      });
-      fixture.emit({ type: "stream_event", event: { type: "message_start" } });
-      fixture.emit({ type: "result", is_error: true, result: "interrupted" });
-      await Bun.sleep(0);
-      expect(completed()).toBe(false);
-      if (acknowledgesInputs) fixture.echo(2);
-      fixture.emit({ type: "stream_event", event: { type: "message_start" } });
-      fixture.emit({ type: "result", is_error: false, result: "new" });
-      expect(await running).toMatchObject({ success: true, report: "new" });
-    },
-  );
+  test("cancellation after dispatch cannot abort the worker or duplicate an accepted input", async () => {
+    const fixture = trackedFixture();
+    const receipt = await sendClaudeMessage(
+      { ...options, prompt: "original" },
+      { createTransport: () => fixture.transport },
+    );
+    fixture.echo(0);
+    const controller = new AbortController();
+    fixture.stdin.once("data", () => {
+      controller.abort();
+      fixture.emit({ type: "result", result: "original" });
+      fixture.echo(1);
+      fixture.emit({ type: "result", result: "next" });
+    });
+    const followUp = await sendClaudeMessage({
+      ...options,
+      prompt: "next",
+      signal: controller.signal,
+    });
+    expect(followUp.queued).toBe(true);
+    expect(await receipt.completion).toMatchObject({
+      success: true,
+      report: "next",
+    });
+    expect(fixture.writes).toHaveLength(2);
+  });
+
+  test("a cancelled follow-up never interrupts the running command", async () => {
+    const fixture = trackedFixture();
+    const receipt = await sendClaudeMessage(
+      { ...options, prompt: "original" },
+      { createTransport: () => fixture.transport },
+    );
+    fixture.emit({ type: "stream_event", event: { type: "message_start" } });
+    const controller = new AbortController();
+    const sending = sendClaudeMessage({
+      ...options,
+      prompt: "cancelled",
+      signal: controller.signal,
+    });
+    controller.abort(new Error("cancelled"));
+    await expect(sending).rejects.toThrow("cancelled");
+    expect(fixture.writes).toHaveLength(1);
+    fixture.emit({ type: "result", result: "original" });
+    expect(await receipt.completion).toMatchObject({
+      success: true,
+      report: "original",
+    });
+  });
 });

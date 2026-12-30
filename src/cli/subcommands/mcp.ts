@@ -566,6 +566,64 @@ async function runTools(
   return 0;
 }
 
+const MIN_TOOL_SIMILARITY = 0.4;
+const MAX_TOOL_SUGGESTIONS = 3;
+
+function toolNameBigrams(name: string): Set<string> {
+  const action = name
+    .replace(/^mcp__.+?__/, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+  const padded = `^${action}$`;
+  const pairs = new Set<string>();
+  for (let i = 1; i < padded.length; i++) {
+    pairs.add(padded.slice(i - 1, i + 1));
+  }
+  return pairs;
+}
+
+function resolveCatalogTool(
+  catalog: ToolCatalog,
+  toolName: string,
+): CatalogTool {
+  const tool = catalog.tools.find(
+    (candidate) => candidate.schema.name === toolName,
+  );
+  if (tool) return tool;
+
+  const query = toolNameBigrams(toolName);
+  const matches = catalog.tools
+    .map(({ schema }) => {
+      const pairs = toolNameBigrams(schema.name);
+      let shared = 0;
+      for (const pair of pairs) {
+        if (query.has(pair)) shared++;
+      }
+      return { schema, score: (2 * shared) / (query.size + pairs.size) };
+    })
+    .filter(({ score }) => score >= MIN_TOOL_SIMILARITY)
+    .sort(
+      (a, b) => b.score - a.score || a.schema.name.localeCompare(b.schema.name),
+    )
+    .slice(0, MAX_TOOL_SUGGESTIONS)
+    .map(({ schema }) => {
+      const required = schema.inputSchema.required;
+      const names = Array.isArray(required)
+        ? required.filter((name) => typeof name === "string")
+        : [];
+      return `- ${schema.name} (required: ${names.join(", ") || "none"})`;
+    });
+  const guidance =
+    "Use `letta mcp search <query>` to find tools and `letta mcp schema <tool-name>` to check arguments.";
+  throw new McpCliError(
+    "tool_not_found",
+    `MCP tool '${toolName}' is not available`,
+    matches.length
+      ? `Did you mean one of these tools?\n${matches.join("\n")}\n${guidance}`
+      : guidance,
+  );
+}
+
 async function runSchema(
   deps: McpSubcommandDependencies,
   agentId: string,
@@ -580,15 +638,7 @@ async function runSchema(
   }
   const catalog = await buildToolCatalog(deps, agentId, { toolName });
   try {
-    const tool = catalog.tools.find(
-      (candidate) => candidate.schema.name === toolName,
-    );
-    if (!tool) {
-      throw new McpCliError(
-        "tool_not_found",
-        `MCP tool '${toolName}' is not available`,
-      );
-    }
+    const tool = resolveCatalogTool(catalog, toolName);
     await printJson(stdout, tool.schema);
     return 0;
   } finally {
@@ -707,15 +757,7 @@ async function callCatalogTool(
   args: Record<string, unknown>,
   options?: { signal?: AbortSignal },
 ): Promise<McpToolResult> {
-  const tool = catalog.tools.find(
-    (candidate) => candidate.schema.name === toolName,
-  );
-  if (!tool) {
-    throw new McpCliError(
-      "tool_not_found",
-      `MCP tool '${toolName}' is not available`,
-    );
-  }
+  const tool = resolveCatalogTool(catalog, toolName);
   if (tool.target.kind === "client")
     return tool.target.connection.callTool(tool.target.rawName, args, options);
   const client = await getServerClient(deps);

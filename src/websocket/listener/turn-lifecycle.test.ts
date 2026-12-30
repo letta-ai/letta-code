@@ -118,6 +118,54 @@ describe("TurnLifecycle", () => {
     expect(lifecycle.lastStopReason).toBeNull();
   });
 
+  test.each(["older", "newer"])(
+    "a reconnect settles the %s recovery first",
+    (first) => {
+      const lifecycle = new TurnLifecycle();
+      const older = lifecycle.beginRecovery();
+      const newer = lifecycle.beginRecovery();
+      if (!older || !newer) throw new Error("Missing recovery owner");
+      expect(lifecycle.isRecovering(older)).toBe(false);
+      expect(lifecycle.isRecovering(newer)).toBe(true);
+      expect(lifecycle.requestIdleEviction()).toBe(false);
+      const [released, pending] =
+        first === "older"
+          ? ([older, newer] as const)
+          : ([newer, older] as const);
+      expect(lifecycle.finishRecovery(released)).toBe("pending");
+      expect(lifecycle.isRecovering(released)).toBe(false);
+      expect(lifecycle.kind).toBe("recovering");
+      expect(lifecycle.finishRecovery(pending)).toBe("evict");
+      expect(lifecycle.kind).toBe("idle");
+      expect(lifecycle.finishRecovery(pending)).toBe("stale");
+    },
+  );
+
+  test("a reset invalidates recovery ownership and its deferred eviction", () => {
+    const lifecycle = new TurnLifecycle();
+    const stale = lifecycle.beginRecovery();
+    if (!stale) throw new Error("Missing recovery owner");
+    expect(lifecycle.requestIdleEviction()).toBe(false);
+    lifecycle.reset();
+    const owner = lifecycle.beginRecovery();
+    if (!owner) throw new Error("Missing replacement owner");
+    const options = {
+      origin: "approval_recovery",
+      workingDirectory: "/project",
+    } as const;
+    expect(() =>
+      lifecycle.begin({ ...options, recoveryOwner: stale }),
+    ).toThrow();
+    expect(lifecycle.finishRecovery(stale)).toBe("stale");
+    const active = lifecycle.begin({ ...options, recoveryOwner: owner });
+    expect(lifecycle.finishRecovery(owner)).toBe("stale");
+    expect(lifecycle.beginRecovery()).toBeNull();
+    expect(lifecycle.isCurrent(active)).toBe(true);
+    expect(lifecycle.requestIdleEviction()).toBe(false);
+    lifecycle.finish(active, "end_turn");
+    expect(lifecycle.requestIdleEviction()).toBe(true);
+  });
+
   test("finishes a lease exactly once", () => {
     const lifecycle = new TurnLifecycle(() => "lease-1");
     const lease = lifecycle.begin({

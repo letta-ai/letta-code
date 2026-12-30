@@ -18,6 +18,9 @@ or unit tests that depend on sleeps, subprocess startup speed, or retry timing.
 Delete a low-signal test when it flakes in CI. Do not raise its timeout or add
 retry or teardown workarounds to keep it passing.
 
+Wait for the expected condition with a timeout instead of sleeping. Verify each
+new regression test fails without the fix and passes with it.
+
 ## No code comments
 
 Remove prose comments, TODOs, section headings, and JSDoc across source and
@@ -26,6 +29,14 @@ by the compiler, bundler, linter, formatter, or coverage tools.
 `bun run check:comments` checks JavaScript and TypeScript, including JSX.
 
 ## Workflow
+
+- Check similar implementations before designing a fix. Read files in full
+  before broad edits or audits.
+- Check dependency types in `node_modules`. If stale types cause errors, upgrade
+  the dependency instead of deleting working code.
+- Add compatibility shims for internal code only when asked. Ask before removing
+  intentional features.
+- Prefer named modes or separate functions over boolean mode flags.
 
 1. **Create a worktree** for any non-trivial change — especially if another agent may be working concurrently.
 2. **Make your change**, then follow [Pull requests](#pull-requests) before opening one.
@@ -225,6 +236,9 @@ Practical rules:
 
 ## Directory Guides
 
+[Setup](CONTRIBUTING.md) · [Mod examples](docs/examples/mods/) ·
+[Trace capture](docs/external-agent-traces.md)
+
 Some directories carry their own binding `AGENTS.md` with rules that override
 generic instincts. Read the local guide before changing code there:
 
@@ -367,6 +381,9 @@ directory first. Otherwise the run reads and mutates your real
 ---
 
 ## Code Review Signals
+
+Inspect PRs with `gh pr view` and `gh pr diff`. Switch branches only if asked.
+Check that a reviewer's edge case is in scope before coding for it.
 
 When reviewing PRs (yours or others'), watch for these patterns. They are the
 most common sources of bugs in this codebase.
@@ -573,6 +590,9 @@ fs.symlink(target, dest, process.platform === "win32" ? "junction" : "dir")
 
 ## Git Workflow Patterns
 
+Stage your files by name with `git add -- <path>`. Use a fresh worktree
+instead of stashing or resetting someone else's work.
+
 ### Squash-Merge Stacked PR Conflicts
 
 PRs use squash merge. When PR A is squash-merged, downstream PR B (stacked on A's
@@ -581,25 +601,6 @@ commits B expected no longer exist.
 
 **Fix:** `git rebase --onto origin/main <pr-a-base-commit> <pr-b-branch>` ,
 replay only PR B's commits onto main, dropping PR A's now-redundant commit.
-
-### Squash-Merge Rebase Trap
-
-After a PR is squash-merged, a branch based on the old unsquashed commits will
-have duplicate changes if you do a normal `git rebase origin/main`.
-
-**Fix:** stash the diff (`git stash push -u`), reset to main
-(`git reset --hard origin/main`), apply the stash (`git stash apply`), resolve
-only the real PR conflicts.
-
-### Stash-Rebase-Apply for Uncommitted Spikes
-
-When a worktree branch has uncommitted spike changes and needs rebasing onto
-fresh main:
-1. `git stash push -u -m "spike: ..."`
-2. `git fetch origin main && git rebase origin/main`
-3. `git stash pop` (conflicts expected)
-4. Resolve conflicts, `git restore --staged .` to unstage
-5. `git stash drop` after clean apply
 
 ### bun.lock Churn
 

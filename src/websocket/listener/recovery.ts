@@ -8,7 +8,7 @@ import { normalizeStreamErrorTypeToStopReason } from "@/agent/turn-recovery-poli
 import { createBuffers } from "@/cli/helpers/accumulator";
 import { drainStreamWithResume } from "@/cli/helpers/stream";
 import { prepareToolExecutionContextForScope } from "@/tools/toolset";
-import type { StreamDelta } from "@/types/protocol_v2";
+import type { InlineExternalTools, StreamDelta } from "@/types/protocol_v2";
 import { debugWarn } from "@/utils/debug";
 import { runJournalExecutor } from "@/websocket/listener/state/journal-executors";
 import {
@@ -25,6 +25,7 @@ import { LISTENER_STREAM_RESUME_POLICY } from "./constants";
 import { promotePreparedInputTerminals } from "./conversation-runtime";
 import { getConversationWorkingDirectory } from "./cwd";
 import {
+  bindInlineExternalTools,
   captureNotificationWait,
   isRemoteExternalTool,
   resolveRuntimeToolContextOptions,
@@ -218,11 +219,10 @@ type RecoveryDeliveryOrigin = {
   connectionIdCanResume: boolean;
 };
 type RecoveredContinuationOptions = {
-  onStatusChange?: (
-    status: "idle" | "receiving" | "processing",
-    connectionId: string,
-  ) => void;
+  onStatusChange?: StartListenerOptions["onStatusChange"];
   connectionId?: string;
+  externalTools?: InlineExternalTools;
+  inlineToolOwner?: string;
   dependencies?: RecoveredContinuationDependencies;
   onLeaseAcquired?: () => Promise<void>;
 };
@@ -240,12 +240,10 @@ async function runRecoveredApprovalContinuation(
   opts?: RecoveredContinuationOptions,
 ): Promise<boolean> {
   const recovered = runtime.recoveredApprovalState;
-  if (!recovered?.autoDecisions || recovered.autoDecisions.length === 0) {
-    return false;
-  }
-  if (runtime.turnLifecycle.kind !== "idle") {
-    return false;
-  }
+  const canStart = () =>
+    runtime.turnLifecycle.kind === "idle" &&
+    runtime.recoveredApprovalState === recovered;
+  if (!recovered?.autoDecisions?.length || !canStart()) return false;
   const originConnection = opts?.connectionId
     ? (runtime.listener.connections.get(opts.connectionId) ?? null)
     : findListenerConnectionByTransport(runtime.listener, socket);
@@ -275,11 +273,7 @@ async function runRecoveredApprovalContinuation(
     }
     return false;
   }
-  if (
-    runtime.turnLifecycle.kind !== "idle" ||
-    runtime.recoveredApprovalState !== recovered
-  )
-    return false;
+  if (!canStart()) return false;
   const scope = {
     agent_id: recovered.agentId,
     conversation_id: recovered.conversationId,
@@ -304,18 +298,22 @@ async function runRecoveredApprovalContinuation(
     retryAfterClaimLoss = true;
     fenceLostRecoveryClaim(runtime, recoveryLease, sideEffectMayHaveRun);
   });
-  if (runtime.listener.connectionId?.startsWith("conn-") && !recoveryClaim) {
+  if (
+    (runtime.listener.connectionId?.startsWith("conn-") && !recoveryClaim) ||
+    recoveryClaim?.owned === false ||
+    !canStart()
+  ) {
+    await recoveryClaim?.release();
     return false;
   }
-  if (
-    runtime.turnLifecycle.kind !== "idle" ||
-    runtime.recoveredApprovalState !== recovered
-  ) {
+  const inlineExternalTools = bindInlineExternalTools(runtime, opts);
+  if (opts?.externalTools && !inlineExternalTools?.connectionId) {
     await recoveryClaim?.release();
     return false;
   }
   recoveryLease = runtime.turnLifecycle.begin({
     origin: "approval_recovery",
+    inlineExternalTools,
     workingDirectory,
     initialStatus: "EXECUTING_CLIENT_SIDE_TOOL",
   });
@@ -590,7 +588,7 @@ export async function executeRecoveredApprovalContinuation(params: {
       if (!hasRecoveryOwnership()) {
         return;
       }
-      if (recorded) {
+      if (recorded && !recoveryLease.inlineExternalTools) {
         transientTools = await publishChannelRuntimeToolsForTurn(
           runtime.listener,
           scope,
@@ -601,6 +599,7 @@ export async function executeRecoveredApprovalContinuation(params: {
         ...resolveRuntimeToolContextOptions(
           runtime.listener,
           scope,
+          recoveryLease,
           selectedDeliveryOwnerId ?? opts?.connectionId,
         ),
         connectionId: resolveTurnExecutionConnectionId(
