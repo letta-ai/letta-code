@@ -464,8 +464,8 @@ describe("listener file commands without file index", () => {
       frameClass: "critical",
       control: true,
       bytes:
-        OUTBOUND_QUEUE_LIMITS.SCOPE_BYTES +
-        OUTBOUND_QUEUE_LIMITS.CONTROL_RESERVE,
+        OUTBOUND_QUEUE_LIMITS.TOTAL_BYTES -
+        OUTBOUND_QUEUE_LIMITS.FAILURE_RESERVE,
       ready: new Promise<void>(() => {}),
       build: () => null,
     });

@@ -15,7 +15,7 @@ export async function readFileReply(
       : constants.O_RDONLY | constants.O_NONBLOCK;
   const handle = await open(path, flags);
   try {
-    const budget = WIRE_LIMITS.SCOPE_BYTES - 8192;
+    const budget = WIRE_LIMITS.FRAME_BYTES - 8192;
     const maxBytes = encoding === "base64" ? MAX_BASE64_READ_BYTES : budget;
     const tooLarge = () =>
       new Error("File too large for a single read_file response");

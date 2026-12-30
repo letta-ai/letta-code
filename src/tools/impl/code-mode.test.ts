@@ -198,6 +198,32 @@ test.each([
   },
 );
 
+test("excluded client tools stay out of the active registry and nested scripts", async () => {
+  const original = process.env.LETTA_EXCLUDED_CLIENT_TOOLS;
+  process.env.LETTA_EXCLUDED_CLIENT_TOOLS = "SetWorkingDirectory, TaskGet";
+  try {
+    const result = await run(
+      `const names = (await listTools()).map(tool => tool.name);
+       return ["Bash", "SetWorkingDirectory", "TaskGet"].map(name =>
+         [name, names.includes(name), typeof tools[name]]);`,
+      "unrestricted",
+      undefined,
+      "default",
+      {},
+      ["Bash", "SetWorkingDirectory", "TaskGet"],
+    );
+    expect(result.status).toBe("success");
+    expect(JSON.parse(result.toolReturn as string).result).toEqual([
+      ["Bash", true, "function"],
+      ["SetWorkingDirectory", false, "undefined"],
+      ["TaskGet", false, "undefined"],
+    ]);
+  } finally {
+    if (original === undefined) delete process.env.LETTA_EXCLUDED_CLIENT_TOOLS;
+    else process.env.LETTA_EXCLUDED_CLIENT_TOOLS = original;
+  }
+});
+
 test("nested shells count only the calling conversation toward its process limit", async () => {
   const ids: string[] = [];
   function seed(conversationId: string, count: number) {

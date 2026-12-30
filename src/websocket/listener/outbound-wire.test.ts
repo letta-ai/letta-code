@@ -71,7 +71,10 @@ describe("outbound wire queue", () => {
     const pending = enqueueOutboundFrame(
       transport,
       frame("backlog", "critical", {
-        bytes: OUTBOUND_QUEUE_LIMITS.SCOPE_BYTES,
+        bytes:
+          OUTBOUND_QUEUE_LIMITS.TOTAL_BYTES -
+          OUTBOUND_QUEUE_LIMITS.CONTROL_RESERVE -
+          OUTBOUND_QUEUE_LIMITS.FAILURE_RESERVE,
       }),
     );
     const response = { type: "command_response", text: "x".repeat(8192) };
@@ -179,7 +182,7 @@ describe("outbound wire queue", () => {
     expect(sent).toEqual(["delta:1", "loop:v2", "device:v1"]);
   });
 
-  test("a flooded scope cannot consume a neighbor's queue or terminate the socket", async () => {
+  test("a neighbor progresses during a 16 MiB burst from one conversation", async () => {
     const { transport, sent, raw, wasTerminated } = makeWsTransport({
       bufferedAmount: 1024 * 1024,
     });
@@ -191,10 +194,7 @@ describe("outbound wire queue", () => {
           frame(i.toString(), "critical", { scope: "flood", bytes: 8192 }),
         ),
       );
-    expect(receipts.filter((r) => r.accepted)).toHaveLength(
-      OUTBOUND_QUEUE_LIMITS.MAX_QUEUED_FRAMES,
-    );
-    expect(await receipts.at(-1)?.settlement).toBe("dropped");
+    expect(receipts.every((r) => r.accepted)).toBe(true);
     const healthy = enqueueOutboundFrame(
       transport,
       frame("healthy", "critical", { scope: "healthy", bytes: 1024 }),
@@ -206,9 +206,7 @@ describe("outbound wire queue", () => {
     await Promise.all(receipts.map((r) => r.settlement));
     expect(getOutboundQueueStats(transport).queuedFrames).toBe(0);
     expect(sent.filter((x) => x !== "healthy")).toEqual(
-      Array.from({ length: OUTBOUND_QUEUE_LIMITS.MAX_QUEUED_FRAMES }, (_, i) =>
-        i.toString(),
-      ),
+      Array.from({ length: receipts.length }, (_, i) => i.toString()),
     );
   });
 

@@ -170,7 +170,7 @@ describe("listener stream display limits", () => {
       expect(result.approval?.toolCallId).toBe("next");
       const deltas = transport.sent.flatMap((payload) => {
         expect(Buffer.byteLength(payload)).toBeLessThanOrEqual(
-          WIRE_LIMITS.SCOPE_BYTES,
+          WIRE_LIMITS.FRAME_BYTES,
         );
         const frame = JSON.parse(payload);
         return frame.type === "stream_delta" ? [frame.delta] : [];
@@ -189,7 +189,7 @@ describe("listener stream display limits", () => {
       source: {
         type: "base64",
         media_type: "image/png",
-        data: "A".repeat(WIRE_LIMITS.SCOPE_BYTES / 2),
+        data: "A".repeat(WIRE_LIMITS.FRAME_BYTES / 2),
       },
     } as const;
     const delta = await drainThroughApproval({
@@ -205,7 +205,7 @@ describe("listener stream display limits", () => {
     });
     expect(
       Buffer.byteLength(JSON.stringify(delta.content)),
-    ).toBeLessThanOrEqual(WIRE_LIMITS.SCOPE_BYTES / 2);
+    ).toBeLessThanOrEqual(WIRE_LIMITS.FRAME_BYTES / 2);
     expect(delta.content[0].text).toContain("Compare these");
   });
 
@@ -249,7 +249,7 @@ describe("listener stream display limits", () => {
     );
     const delta = await drainThroughApproval({
       ...chunk,
-      content: "a".repeat(WIRE_LIMITS.SCOPE_BYTES - overhead),
+      content: "a".repeat(WIRE_LIMITS.FRAME_BYTES - overhead),
     });
     expect(delta).toMatchObject({ message_type: "status", level: "warning" });
   });
