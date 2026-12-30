@@ -2,6 +2,8 @@ import { expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Letta } from "@letta-ai/letta-client";
+import { __testSetBackend, APIBackend, getBackend } from "@/backend";
 import { createRuntime } from "@/websocket/listener/lifecycle";
 import { setActiveRuntime } from "@/websocket/listener/runtime";
 import type { CronTurnStart } from "@/websocket/listener/types";
@@ -24,6 +26,21 @@ test("one scheduler tick queues all 27 due tasks in a single fire transaction", 
   delete process.env.LETTA_CRON_SCHEDULER_SCOPE;
   const runtime = createRuntime();
   setActiveRuntime(runtime);
+  const originalBackend = getBackend();
+  const requests: Request[] = [];
+  const client = new Letta({
+    apiKey: "fixture-key",
+    baseURL: "https://example.invalid",
+    fetch: async (input, init) => {
+      requests.push(
+        input instanceof Request
+          ? new Request(input, init)
+          : new Request(String(input), init),
+      );
+      return Response.json({ id: "conv-new" });
+    },
+  });
+  __testSetBackend(new APIBackend({ getClient: async () => client }));
   const mkdir = spyOn(fs, "mkdir");
   try {
     const scheduled = new Date(Date.now() - 1000);
@@ -32,7 +49,7 @@ test("one scheduler tick queues all 27 due tasks in a single fire transaction", 
       (_, i) =>
         addTask({
           agent_id: "agent-1",
-          conversation_id: "conversation-1",
+          conversation_id: i === 26 ? "new" : "conversation-1",
           name: `reminder-${i}`,
           prompt: `prompt-${i}`,
           description: "",
@@ -73,6 +90,12 @@ test("one scheduler tick queues all 27 due tasks in a single fire transaction", 
       },
     );
     expect(claims).toEqual([ids]);
+    expect(requests).toHaveLength(1);
+    expect(await requests[0]?.json()).toMatchObject({
+      model: "inherit",
+      summary: "reminder-26",
+      tags: ["origin:schedule"],
+    });
     await consumed.promise;
     expect(dequeued).toEqual(ids);
     expect(
@@ -87,6 +110,7 @@ test("one scheduler tick queues all 27 due tasks in a single fire transaction", 
       tasks.map((task) => readCronRunLogEntries(getCronRunLogPath(task.id))),
     );
   } finally {
+    __testSetBackend(originalBackend);
     mkdir.mockRestore();
     await stopScheduler();
     setActiveRuntime(null);
