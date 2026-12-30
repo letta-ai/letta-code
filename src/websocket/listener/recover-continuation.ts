@@ -5,7 +5,9 @@ import {
   getOrCreateProcessTransport,
   getSubscribedListenerConnections,
 } from "@/websocket/listener/connection";
+import { promotePreparedInputTerminals } from "@/websocket/listener/conversation-runtime";
 import { setConversationWorkingDirectory } from "@/websocket/listener/cwd";
+import { hasPreparedInputTerminalAuthority } from "@/websocket/listener/input-terminal-journal";
 import { prepareRecordedContinuation } from "@/websocket/listener/recorded-continuation";
 import {
   completeRecordedClaim,
@@ -242,7 +244,13 @@ export async function recoverContinuation(
           activeContinuationLease,
         ) ||
         !completed?.revision ||
-        completed.recoveryClaimCompletion?.lineageId !== recoveryLineageId ||
+        completed.recoveryClaimCompletion?.lineageId !== recoveryLineageId
+      ) {
+        await attempt.claim?.release();
+        retry();
+        return;
+      }
+      if (
         !hasRecordedTerminalEvidence(listener, terminalStore, {
           agentId: continuation.agentId,
           conversationId: continuation.conversationId,
@@ -253,6 +261,21 @@ export async function recoverContinuation(
           recoveryLineageId,
         })
       ) {
+        if (
+          completedSnapshot?.revisionToken &&
+          hasPreparedInputTerminalAuthority(listener, runtime, {
+            interruptedRevision: completed.revision,
+            authorityRevision: completedSnapshot.revisionToken,
+            recoveryLineageId,
+          })
+        ) {
+          promotePreparedInputTerminals(
+            listener,
+            terminalStore,
+            runtime,
+            store,
+          );
+        }
         await attempt.claim?.release();
         retry();
         return;
