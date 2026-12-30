@@ -401,7 +401,7 @@ export async function resolveStaleApprovals(
       scope,
       runtime.activeConnectionId ?? undefined,
     ),
-    ...resolveRuntimeToolContextOptions(runtime.listener, scope),
+    ...resolveRuntimeToolContextOptions(runtime.listener, scope, turnLease),
     agentId: runtime.agentId,
     conversationId: recoveryConversationId,
     workingDirectory: recoveryWorkingDirectory,

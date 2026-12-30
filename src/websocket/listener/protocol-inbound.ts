@@ -132,6 +132,7 @@ import { isTerminalConsumerId } from "@/types/turn-finished-protocol";
 import { isConnectProviderCommand } from "./connect-provider-protocol-inbound";
 import {
   isExternalToolCallResponseCommand,
+  isInlineExternalTools,
   isRuntimeExternalToolsUpdateCommand,
 } from "./external-tool-protocol";
 import {
@@ -190,10 +191,6 @@ function isInputCommand(value: unknown): value is InputCommand {
     kind?: unknown;
     messages?: unknown;
     image_failure_mode?: unknown;
-    client_tool_allowlist?: unknown;
-    client_toolset?: unknown;
-    client_preferences?: unknown;
-    exclude_interactive_tools?: unknown;
     request_id?: unknown;
     decision?: unknown;
     error?: unknown;
@@ -292,10 +289,6 @@ function getInvalidInputReason(value: unknown): {
     kind?: unknown;
     messages?: unknown;
     image_failure_mode?: unknown;
-    client_tool_allowlist?: unknown;
-    client_toolset?: unknown;
-    client_preferences?: unknown;
-    exclude_interactive_tools?: unknown;
     request_id?: unknown;
     decision?: unknown;
     error?: unknown;
@@ -423,6 +416,9 @@ function isSyncCommand(value: unknown): value is SyncCommand {
     (c.request_id === undefined || typeof c.request_id === "string") &&
     (c.recover_approvals === undefined ||
       typeof c.recover_approvals === "boolean") &&
+    (c.external_tools === undefined ||
+      (c.resume_interrupted_turn === true &&
+        isInlineExternalTools(c.external_tools))) &&
     (c.resume_interrupted_turn === undefined ||
       typeof c.resume_interrupted_turn === "boolean") &&
     (c.force_device_status === undefined ||

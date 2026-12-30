@@ -7,6 +7,8 @@ import { listSharedAgentsForCurrentUser } from "@/cli/helpers/shared-agent-listi
 import type {
   PickerPageRequest,
   PickerPageResponse,
+  PickerUnpinRequest,
+  PickerUnpinResponse,
 } from "@/types/agent-picker";
 
 export async function readPickerPage(
@@ -88,8 +90,8 @@ export async function readPickerPage(
 }
 
 export async function unpinPickerAgent(
-  request: import("@/types/agent-picker").PickerUnpinRequest,
-): Promise<import("@/types/agent-picker").PickerUnpinResponse> {
+  request: PickerUnpinRequest,
+): Promise<PickerUnpinResponse> {
   const base = {
     type: "agent_picker_unpin_response" as const,
     request_id: request.request_id,

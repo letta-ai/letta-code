@@ -407,3 +407,37 @@ test("concurrent addressed sync reads only its null-agent scope with no durable 
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("inline resume declines when a recovery claim cannot be acquired", async () => {
+  const { runtime, transport } = connectRuntime();
+  const listener = runtime.listener;
+  listener.connectionId = "conn-test";
+  const connectionId = [...listener.connections.keys()][0];
+  let attempted = false;
+  await expect(
+    replaySyncStateForRuntime(listener, transport as never, scope, {
+      connectionId,
+      resumeInterruptedTurn: true,
+      externalTools: { hash: "v1", tools: [] },
+      recoverApprovalStateForSync: async () => {
+        runtime.recoveredApprovalState = {
+          agentId: scope.agent_id,
+          conversationId: scope.conversation_id,
+          autoDecisions: [{ type: "approve", approval: sourceYieldedApproval }],
+          allApprovals: [sourceYieldedApproval],
+        };
+      },
+      recoveredContinuationDependencies: {
+        canRecover: async () => true,
+        acquireRecoveryClaim: async () => {
+          attempted = true;
+          return null;
+        },
+      },
+      scheduleWarmupsAfterSync: () => {},
+    }),
+  ).rejects.toThrow(/not applied/);
+  expect(attempted).toBe(true);
+  expect(runtime.inlineToolCache).toBeUndefined();
+  expect(runtime.turnLifecycle.currentLease).toBeNull();
+});

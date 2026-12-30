@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { Children, isValidElement, type ReactNode } from "react";
 import { AppView } from "@/cli/app/AppView";
+import { TerminalSession } from "@/cli/app/terminal-session";
 import { ApprovalSwitch } from "@/cli/components/ApprovalSwitch";
 import { InlineQuestionApproval } from "@/cli/components/InlineQuestionApproval";
 import { MemfsTreeViewer } from "@/cli/components/MemfsTreeViewer";
@@ -21,15 +22,24 @@ function contains(node: ReactNode, component: unknown): boolean {
   return count(node, component) > 0;
 }
 
-test("memory yields to approvals and user questions, then resumes", () => {
-  const state = { memory: { agentId: "agent", entries: [] }, notices: [] };
-  const view = {
-    state,
-    store: {},
-    input: {},
+function testView() {
+  const store = new TerminalSession(() => {
+    throw new Error("View test has no transport");
+  });
+  type View = Parameters<typeof AppView>[0];
+  const view: Partial<View> = {
+    state: store.snapshot(),
+    store,
+    input: {} as View["input"],
     liveItems: [],
     loadingState: "ready",
-  } as unknown as Parameters<typeof AppView>[0];
+  };
+  return view as View;
+}
+
+test("memory yields to approvals and user questions, then resumes", () => {
+  const view = testView();
+  view.state = { ...view.state, memory: { agentId: "agent", entries: [] } };
   expect(contains(AppView(view), MemfsTreeViewer)).toBe(true);
   const approval = { name: "Write", input: {}, resolve: () => {} };
   const approving = AppView({
@@ -59,10 +69,7 @@ test("a nested script approval renders once below the live tool call that reques
     resolve: () => {},
   };
   const view = {
-    state: { notices: [] },
-    store: {},
-    input: {},
-    loadingState: "ready",
+    ...testView(),
     pendingIds: new Set<string>(),
     precomputedDiffs: new Map(),
     approval,
@@ -80,7 +87,7 @@ test("a nested script approval renders once below the live tool call that reques
         phase: "running",
       },
     ],
-  } as unknown as Parameters<typeof AppView>[0];
+  } as Parameters<typeof AppView>[0];
   expect(count(AppView(view), ApprovalSwitch)).toBe(1);
   const inline = AppView({
     ...view,
@@ -93,6 +100,6 @@ test("a nested script approval renders once below the live tool call that reques
         phase: "ready",
       },
     ],
-  } as unknown as Parameters<typeof AppView>[0]);
+  });
   expect(count(inline, ApprovalSwitch)).toBe(1);
 });

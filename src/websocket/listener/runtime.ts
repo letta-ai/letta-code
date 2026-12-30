@@ -470,6 +470,7 @@ export function clearConversationRuntimeState(
 ): void {
   invalidateExternalToolNotifications(runtime);
   runtime.turnLifecycle.reset("cancelled");
+  runtime.inlineToolCache = undefined;
   releaseListenerTurnContext({
     runtime,
     agentId: runtime.agentId,

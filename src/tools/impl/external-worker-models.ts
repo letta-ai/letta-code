@@ -7,7 +7,7 @@ import { listAntigravityModels } from "./antigravity-acp";
 import { listCodexModels } from "./codex-app-server";
 import { cursorReasoningParameter } from "./cursor-reasoning-param";
 import { listCursorModels } from "./cursor-session";
-import { resolveExternalCodingAgentSecretEnv } from "./external-coding-agent";
+import { resolveExternalWorkerSecrets } from "./external-coding-agent";
 import { OpenCodeServer } from "./opencode-server";
 
 interface WorkerModel {
@@ -139,9 +139,9 @@ export async function listExternalWorkerModels(
   const baseEnv = deps.env ?? process.env;
   const agentId = baseEnv.AGENT_ID ?? baseEnv.LETTA_AGENT_ID;
   const secrets = agentId
-    ? await resolveExternalCodingAgentSecretEnv(agentId)
-    : {};
-  const env = withNativeCliPath({ ...baseEnv, ...secrets });
+    ? await resolveExternalWorkerSecrets(agentId)
+    : undefined;
+  const env = withNativeCliPath({ ...baseEnv, ...secrets?.env });
   const cwd = process.cwd();
   const models: WorkerModel[] = [];
   try {
@@ -220,7 +220,7 @@ export async function listExternalWorkerModels(
     throw new Error(
       scrubSecretsFromString(
         error instanceof Error ? error.message : String(error),
-        secrets,
+        secrets?.secretEnv ?? {},
       ),
     );
   }

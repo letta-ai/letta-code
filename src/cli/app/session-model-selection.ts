@@ -1,5 +1,4 @@
 import type {
-  LettaAgentClient,
   LettaCodeModelEntry,
   LettaCodeSession,
   ListModelsResult,
@@ -87,7 +86,7 @@ export function sessionModelEffort(
 }
 
 export async function applySessionModelSelection(
-  session: LettaCodeSession,
+  session: Pick<LettaCodeSession, "updateModel">,
   selection: SessionModelSelection | string | undefined,
   state: Snapshot,
   loadCatalog: () => Promise<ListModelsResult>,
@@ -164,9 +163,22 @@ export function projectModelPicker(
   };
 }
 
+type ModelSource = {
+  model?: string | null;
+  model_settings?: unknown;
+  context_window_limit?: number | null;
+};
+
+type ModelManagement = {
+  agents: {
+    retrieve(id: string): Promise<ModelSource & { name?: string }>;
+  };
+  conversations: { retrieve(id: string): Promise<ModelSource> };
+};
+
 export async function loadSessionModelContext(
   ready: Awaited<ReturnType<LettaCodeSession["ready"]>>,
-  management: Pick<LettaAgentClient, "agents" | "conversations"> | undefined,
+  management: ModelManagement | undefined,
 ) {
   if (!management) return;
   const [agent, conversation] = await Promise.all([

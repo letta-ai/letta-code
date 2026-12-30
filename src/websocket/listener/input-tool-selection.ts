@@ -1,6 +1,7 @@
 import { isClientPreferences } from "@/tools/client-preferences";
 import { isToolsetPreference } from "@/tools/toolset-catalog";
 import type { ClientToolsetConfig } from "@/types/protocol_v2";
+import { isInlineExternalTools } from "./external-tool-protocol";
 import { isObjectRecord, isStringArray } from "./protocol-validation";
 
 export function isClientToolsetConfig(
@@ -16,6 +17,11 @@ export function isClientToolsetConfig(
 export function getInputToolSelectionError(
   payload: Record<string, unknown>,
 ): string | null {
+  if (
+    payload.external_tools !== undefined &&
+    !isInlineExternalTools(payload.external_tools)
+  )
+    return "Protocol violation: input.payload.external_tools requires a nonempty hash and valid tool definitions";
   if (
     payload.client_tool_allowlist !== undefined &&
     !isStringArray(payload.client_tool_allowlist)

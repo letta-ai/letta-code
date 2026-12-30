@@ -21,7 +21,7 @@ function renderResult(
       },
     }),
     { columns: 100, rows: 24 },
-  ) as unknown as NodeJS.WriteStream;
+  ) as NodeJS.WriteStream;
   const view = render(
     <ToolCallMessage
       remote

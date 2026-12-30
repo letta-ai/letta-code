@@ -17,6 +17,10 @@ export interface RuntimeStartExternalToolsGroup {
   capabilities?: { external_tool_call_cancel?: boolean };
 }
 
+export interface InlineExternalTools extends RuntimeStartExternalToolsGroup {
+  hash: string;
+}
+
 export interface RuntimeExternalToolsUpdateGroup {
   runtimes: readonly RuntimeScope<string | null>[];
   external_tools: readonly RuntimeStartExternalToolsGroup[];

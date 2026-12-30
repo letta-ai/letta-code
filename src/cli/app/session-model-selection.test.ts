@@ -1,8 +1,5 @@
 import { expect, mock, test } from "bun:test";
-import type {
-  LettaCodeModelEntry,
-  LettaCodeSession,
-} from "@letta-ai/letta-agent-sdk";
+import type { LettaCodeModelEntry } from "@letta-ai/letta-agent-sdk";
 import {
   applySessionModelSelection,
   loadSessionModelContext,
@@ -47,14 +44,21 @@ test("scopes reasoning tiers to the selected BYOK row's context and service tier
 });
 
 test("loads named conversation settings alongside the agent and marks the active tier", async () => {
-  const agentResult = Promise.withResolvers();
-  const conversationResult = Promise.withResolvers();
+  type Management = NonNullable<Parameters<typeof loadSessionModelContext>[1]>;
+  const agentResult =
+    Promise.withResolvers<
+      Awaited<ReturnType<Management["agents"]["retrieve"]>>
+    >();
+  const conversationResult =
+    Promise.withResolvers<
+      Awaited<ReturnType<Management["conversations"]["retrieve"]>>
+    >();
   const retrieveAgent = mock(() => agentResult.promise);
   const retrieveConversation = mock(() => conversationResult.promise);
   const management = {
     agents: { retrieve: retrieveAgent },
     conversations: { retrieve: retrieveConversation },
-  } as unknown as Parameters<typeof loadSessionModelContext>[1];
+  };
   const model = "google_ai/example";
   const context = loadSessionModelContext(
     { agentId: "agent", conversationId: "conversation", model },
@@ -119,7 +123,7 @@ async function selectXhigh(entries: LettaCodeModelEntry[], confirmed: string) {
       modelHandle: entry.handle,
       modelSettings: { reasoning: { reasoning_effort: confirmed } },
     }),
-  } as unknown as LettaCodeSession;
+  };
   const patch = await applySessionModelSelection(
     session,
     { entry, handle: entry.handle },

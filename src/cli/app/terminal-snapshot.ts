@@ -10,6 +10,7 @@ import type { ModelReasoningSelection } from "@/agent/model";
 import type { AskUserQuestionReceipt } from "@/ask-user-question";
 import type { SessionModelConfiguration } from "@/cli/app/session-model-selection";
 import type { sessionSubagents } from "@/cli/app/session-subagents";
+import type { SubagentGroupItem } from "@/cli/helpers/subagent-aggregation";
 import type { MemoryFileEntry } from "@/types/protocol_v2";
 export type Approval = {
   name: string;
@@ -34,7 +35,7 @@ export type Snapshot = {
   notices: readonly {
     id: string;
     index: number;
-    group?: import("@/cli/helpers/subagent-aggregation").SubagentGroupItem;
+    group?: SubagentGroupItem;
     toolCallIds?: string[];
     input?: string;
     text: string;

@@ -301,9 +301,7 @@ function runtimeImports(file, checker) {
   return imports;
 }
 
-export function auditRuntime(root = process.cwd(), entries) {
-  const production = (file) =>
-    !/\.(?:test|test-helpers|spec|d)\.[^.]+$/.test(file);
+export function walkRuntime(root, entries, { visitFile, visitImport }) {
   const code = /\.(?:[cm]?[jt]s|[jt]sx)$/;
   const config = ts.readConfigFile(
     join(root, "tsconfig.json"),
@@ -359,17 +357,9 @@ export function auditRuntime(root = process.cwd(), entries) {
     literals.map((literal) => ({
       resolvedModule: localModule(literal.text, path),
     }));
-  const seeds = entries ?? [
-    ...listenerEntries,
-    ...globSync(
-      auditedRoots.map((dir) => `${dir}.${extensions}`),
-      { cwd: root },
-    ).filter(production),
-  ];
-  const roots = new Set(seeds.map((file) => resolve(root, file)));
+  const roots = new Set(entries.map((file) => resolve(root, file)));
   const files = new Set(roots);
   let program = ts.createProgram([...roots], options, host);
-  const actual = {};
   for (const path of files) {
     if (!program.getSourceFile(path)) {
       for (const pending of files)
@@ -381,12 +371,33 @@ export function auditRuntime(root = process.cwd(), entries) {
     const checker = program.getTypeChecker();
     for (const name of runtimeImports(file, checker)) {
       const target = localModule(name, path, true);
-      if (target) files.add(resolve(target.resolvedFileName));
+      const resolved = target && resolve(target.resolvedFileName);
+      visitImport?.(path, name, resolved);
+      if (resolved) files.add(resolved);
     }
-    const calls = findSyncCalls(file, checker);
-    if (calls.length)
-      actual[relative(root, path).replaceAll("\\", "/")] = calls;
+    visitFile?.(file, checker);
   }
+  return files;
+}
+
+export function auditRuntime(root = process.cwd(), entries) {
+  const production = (file) =>
+    !/\.(?:test|test-helpers|spec|d)\.[^.]+$/.test(file);
+  const seeds = entries ?? [
+    ...listenerEntries,
+    ...globSync(
+      auditedRoots.map((dir) => `${dir}.${extensions}`),
+      { cwd: root },
+    ).filter(production),
+  ];
+  const actual = {};
+  const files = walkRuntime(root, seeds, {
+    visitFile(file, checker) {
+      const calls = findSyncCalls(file, checker);
+      if (calls.length)
+        actual[relative(root, file.fileName).replaceAll("\\", "/")] = calls;
+    },
+  });
   return { files, actual };
 }
 

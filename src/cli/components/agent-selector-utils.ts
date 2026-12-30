@@ -1,6 +1,7 @@
 import type { AgentState } from "@letta-ai/letta-client/resources/agents/agents";
 import type { AgentBackendMode } from "@/agent/agent-id";
 import { getModelDisplayName } from "@/agent/model";
+import type { TerminalSession } from "@/cli/app/terminal-session";
 import { listLocalAgentsFromDisk } from "@/cli/helpers/local-agent-listing";
 import type { PinnedAgentData } from "@/cli/helpers/pinned-agent-listing";
 
@@ -140,7 +141,7 @@ export function formatAgentModel(agent: AgentSelectorListAgent): string {
 
 export interface AgentSelectorProps {
   currentAgentId: string;
-  sessionCollection?: import("@/cli/app/terminal-session").TerminalSession["listAgentCollection"];
+  sessionCollection?: TerminalSession["listAgentCollection"];
   sessionDelete?: (id: string) => Promise<void>;
   sessionUnpin?: (id: string) => Promise<void>;
   sessionList?: (
