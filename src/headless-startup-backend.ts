@@ -90,6 +90,7 @@ export async function openHeadlessConversation(options: {
   } else {
     const conversation = await startupBackend.createConversation({
       agent_id: agentId,
+      ...(!backend.capabilities.localModelCatalog && { model: "inherit" }),
       ...options.conversationModel,
       ...(options.forceNewConversation &&
         options.hideNewConversation && { hidden: true }),

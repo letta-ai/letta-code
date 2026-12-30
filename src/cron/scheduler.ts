@@ -111,7 +111,9 @@ async function resolveCronFireConversationId(
   task: CronTask,
 ): Promise<string | undefined> {
   if (task.conversation_id === NEW_CONVERSATION_TARGET) {
-    const conversation = await getBackend().createConversation({
+    const backend = getBackend();
+    const conversation = await backend.createConversation({
+      ...(!backend.capabilities.localModelCatalog && { model: "inherit" }),
       agent_id: task.agent_id,
       summary: task.name,
       tags: [SCHEDULE_ORIGIN_TAG],
