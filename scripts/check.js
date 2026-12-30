@@ -1,5 +1,8 @@
 #!/usr/bin/env bun
 
+import { availableParallelism } from "node:os";
+import { changedFiles } from "./changed-files.js";
+
 const LABEL_WIDTH = 32;
 
 function formatLabel(name) {
@@ -12,7 +15,16 @@ function parseFileCount(output) {
   return m ? Number(m[1].replace(/,/g, "")) : null;
 }
 
+const wallStart = performance.now();
+const all = process.argv.includes("--all") || process.env.CI === "true";
+const sources = all
+  ? ["src"]
+  : changedFiles().files.filter((file) => file.startsWith("src/"));
 const checks = [
+  { name: "typescript", script: ["typecheck"] },
+  { name: "lockfile", script: ["check:lockfile"] },
+  { name: "browser exports", script: ["check:browser-exports"] },
+  { name: "changed lines", script: ["check:changed-lines"] },
   { name: "circular dependencies", script: ["check:cycles", "--no-spinner"] },
   { name: "layer boundaries", script: ["check:boundaries"] },
   { name: "parent imports", script: ["check:parent-imports"] },
@@ -29,16 +41,19 @@ const checks = [
   { name: "bundled skill scripts", script: ["check:bundled-skill-scripts"] },
   { name: "agent guide paths", script: ["check:agent-guide-paths"] },
   { name: "runtime dependency graph", script: ["runtime-graph:verify"] },
-  { name: "biome", script: ["lint"] },
-  { name: "typescript", script: ["typecheck"] },
 ];
+if (sources.length) {
+  checks.push({
+    name: "biome",
+    script: ["lint:files", "--no-errors-on-unmatched", ...sources],
+  });
+}
 
 const N = checks.length;
 let failed = 0;
-const wallStart = performance.now();
+let completed = 0;
 
-for (let i = 0; i < N; i++) {
-  const { name, script } = checks[i];
+async function runCheck({ name, script }) {
   const t0 = performance.now();
 
   const proc = Bun.spawn(["bun", "run", ...script], {
@@ -60,7 +75,7 @@ for (let i = 0; i < N; i++) {
   const countStr = count ? `  (${count.toLocaleString()} files)` : "";
 
   process.stdout.write(
-    `[${i + 1}/${N}] ${formatLabel(name)} ${ok ? "PASS" : "FAIL"}  ${elapsed}s${countStr}\n`,
+    `[${++completed}/${N}] ${formatLabel(name)} ${ok ? "PASS" : "FAIL"}  ${elapsed}s${countStr}\n`,
   );
 
   if (!ok) {
@@ -75,6 +90,14 @@ for (let i = 0; i < N; i++) {
     process.stderr.write("\n");
   }
 }
+
+const queue = checks.values();
+async function worker() {
+  for (const check of queue) await runCheck(check);
+}
+
+const concurrency = Math.min(4, Math.max(2, availableParallelism()));
+await Promise.all(Array.from({ length: concurrency }, worker));
 
 const total = ((performance.now() - wallStart) / 1000).toFixed(1);
 process.stdout.write("\n");
