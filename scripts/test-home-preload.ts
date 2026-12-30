@@ -49,7 +49,7 @@ process.env.LETTA_TEST_HOME = testHome;
 process.env.HOME = testHome;
 process.env.USERPROFILE = testHome;
 process.env.LETTA_TEST_SECRETS_SERVICE_PREFIX = `letta-code-test-${process.pid}-${basename(testHome)}`;
-process.env.LETTA_CODE_TELEM ??= "0";
+process.env.LETTA_CODE_TELEM = "0";
 
 os.homedir = () => testHome;
 

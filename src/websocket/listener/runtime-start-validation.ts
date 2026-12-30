@@ -53,6 +53,8 @@ export function isRuntimeStartCommand(
     (c.wait_for_replay === undefined ||
       typeof c.wait_for_replay === "boolean") &&
     (c.teleport_id === undefined || typeof c.teleport_id === "string") &&
+    (c.preserve_external_tools === undefined ||
+      typeof c.preserve_external_tools === "boolean") &&
     (c.external_tools === undefined ||
       (Array.isArray(c.external_tools) &&
         c.external_tools.every(isRuntimeStartExternalToolsGroup))) &&

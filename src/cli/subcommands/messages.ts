@@ -80,10 +80,11 @@ List options:
   --after <message-id>  Cursor: get messages after this ID
   --before <message-id> Cursor: get messages before this ID
   --order <asc|desc>    Sort order (default: desc = newest first)
-  --limit <n>           Max results (default: 20)
+  --limit <n>           Max matching results (default: 20)
+  --max-pages <n>       Max pages to scan (default: 200)
   --include-errors     Include messages from failed steps
-  --start-date <date>   Client-side filter: after this date (ISO format)
-  --end-date <date>     Client-side filter: before this date (ISO format)
+  --start-date <date>   Include messages on or after this date (ISO format)
+  --end-date <date>     Include messages on or before this date (ISO format)
 
 Transcript options:
   --conversation <id>    Conversation ID to export (required)
@@ -506,36 +507,75 @@ export async function runMessagesSubcommand(
         );
         return 1;
       }
-      const listBody = {
-        ...(parsed.values["include-errors"] ? { include_err: true } : {}),
-        limit: parseLimit(parsed.values.limit, 20),
-        after: parsed.values.after,
-        before: parsed.values.before,
-        order,
-      };
-      const response =
-        conversationId === "default"
-          ? await backend.listAgentMessages(agentId, {
-              conversation_id: "default",
-              ...listBody,
-            })
-          : await backend.listConversationMessages(conversationId, listBody);
-
-      const messages = pageItems<TranscriptMessage>(response);
       const startDate = parsed.values["start-date"];
       const endDate = parsed.values["end-date"];
+      const start = startDate ? Date.parse(startDate) : -Infinity;
+      const end = endDate ? Date.parse(endDate) : Infinity;
+      if (!(start <= end)) {
+        console.error(
+          "Invalid message date range. Use ISO dates with start <= end.",
+        );
+        return 1;
+      }
 
-      let filtered = messages;
-      if (startDate || endDate) {
-        const startTime = startDate ? new Date(startDate).getTime() : 0;
-        const endTime = endDate
-          ? new Date(endDate).getTime()
-          : Number.POSITIVE_INFINITY;
-        filtered = messages.filter((msg) => {
-          if (!("date" in msg) || !msg.date) return true;
-          const msgTime = new Date(msg.date).getTime();
-          return msgTime >= startTime && msgTime <= endTime;
-        });
+      const limit = Math.max(1, parseLimit(parsed.values.limit, 20));
+      const maxPages = Math.max(1, parseLimit(parsed.values["max-pages"], 200));
+      const ascending = order === "asc";
+      let after = parsed.values.after;
+      let before = parsed.values.before;
+      const filtered: TranscriptMessage[] = [];
+      const seenIds = new Set<string>();
+      for (let index = 0; index < maxPages; index++) {
+        const pageSize =
+          startDate || endDate ? 200 : Math.min(200, limit - filtered.length);
+        const listBody = {
+          ...(parsed.values["include-errors"] ? { include_err: true } : {}),
+          limit: pageSize,
+          after,
+          before,
+          order: order ?? "desc",
+        };
+        const response =
+          conversationId === "default"
+            ? await backend.listAgentMessages(agentId, {
+                conversation_id: "default",
+                ...listBody,
+              })
+            : await backend.listConversationMessages(conversationId, listBody);
+
+        const items = pageItems<TranscriptMessage>(response);
+        const cursor = items.at(-1)?.id;
+        const stalled =
+          !cursor ||
+          cursor === (ascending ? after : before) ||
+          seenIds.has(cursor);
+        let pastWindow = false;
+        for (const item of items) {
+          if (item.id && seenIds.has(item.id)) continue;
+          if (item.id) seenIds.add(item.id);
+          if ((startDate || endDate) && item.date) {
+            const time = Date.parse(item.date);
+            if (ascending ? time > end : time < start) {
+              pastWindow = true;
+              break;
+            }
+            if (!(time >= start && time <= end)) continue;
+          }
+          filtered.push(item);
+          if (filtered.length === limit) break;
+        }
+        if (pastWindow || filtered.length === limit || items.length < pageSize)
+          break;
+        if (stalled || index + 1 === maxPages) {
+          console.error(
+            stalled
+              ? "Warning: messages list truncated because the cursor did not advance."
+              : `Warning: messages list truncated at --max-pages ${maxPages}. Increase --max-pages to scan further.`,
+          );
+          break;
+        }
+        if (ascending) after = cursor;
+        else before = cursor;
       }
 
       const ordered = sortChronological(filtered);

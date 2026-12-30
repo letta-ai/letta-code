@@ -90,14 +90,6 @@ function modelIdFromHandle(modelHandle?: string): string | undefined {
   return modelHandle.slice(modelHandle.indexOf("/") + 1);
 }
 
-function alwaysOnZaiThinking(modelId?: string): boolean {
-  return (
-    modelId === "glm-5.3" ||
-    modelId === "glm-5-turbo" ||
-    modelId === "glm-5.2-highspeed"
-  );
-}
-
 function finiteNumberValue(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value)
     ? value
@@ -149,7 +141,7 @@ export function reasoningForSettings(
     ),
     preserveMax,
   );
-  if (alwaysOnZaiThinking(modelId)) {
+  if (modelId === "glm-5.3") {
     return explicit === "medium" || explicit === "minimal"
       ? "low"
       : (explicit ?? "low");

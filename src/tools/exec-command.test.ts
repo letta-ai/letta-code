@@ -10,6 +10,7 @@ import {
   __resetBackgroundRetentionConfigForTests,
   backgroundProcesses,
 } from "@/tools/impl/process_manager";
+import { resolveExecShell } from "@/tools/impl/shell-launchers";
 import { clearPendingMessages } from "@/utils/message-queue-bridge";
 
 const isWindows = process.platform === "win32";
@@ -38,16 +39,19 @@ function interruptDecision(sessionId: number) {
 test.skipIf(!isWindows)(
   "exec_command resolves Windows shell paths by name",
   async () => {
-    for (const [shell, cmd] of [
-      ["C:\\fake\\CMD.EXE", "echo %OS%"],
-      ["C:\\fake\\powershell.exe", "Write-Output $env:OS"],
-      ["pwsh", "Write-Output $env:OS"],
-    ] as const) {
-      const result = await exec_command({ shell, cmd, yield_time_ms: 5000 });
-      expect(result.output).toContain("Windows_NT");
-    }
+    const powershell =
+      "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+    const pwsh = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
+    expect(await resolveExecShell("C:\\fake\\CMD.EXE")).toBe(
+      "C:\\Windows\\System32\\cmd.exe",
+    );
+    expect(await resolveExecShell("C:\\fake\\powershell.exe")).toBe(
+      fs.existsSync(powershell) ? powershell : pwsh,
+    );
+    expect(await resolveExecShell("pwsh")).toBe(
+      fs.existsSync(pwsh) ? pwsh : powershell,
+    );
   },
-  20000,
 );
 
 describe.skipIf(isWindows)("Codex unified exec tools", () => {

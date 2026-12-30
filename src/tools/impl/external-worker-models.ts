@@ -5,6 +5,7 @@ import { withNativeCliPath } from "@/utils/native-cli-env";
 import { isRecord } from "@/utils/type-guards";
 import { listAntigravityModels } from "./antigravity-acp";
 import { listCodexModels } from "./codex-app-server";
+import { cursorReasoningParameter } from "./cursor-reasoning-param";
 import { listCursorModels } from "./cursor-session";
 import { resolveExternalCodingAgentSecretEnv } from "./external-coding-agent";
 import { OpenCodeServer } from "./opencode-server";
@@ -14,6 +15,7 @@ interface WorkerModel {
   display_name: string;
   description?: string;
   aliases?: string[];
+  reasoning_efforts?: string[];
 }
 
 async function listClaudeModels(
@@ -93,13 +95,21 @@ async function listClaudeModels(
   }
 }
 
-function listNativeModels(
+async function listNativeModels(
   worker: string,
   cwd: string,
   env: NodeJS.ProcessEnv,
 ): Promise<unknown[]> {
   if (worker === "codex") return listCodexModels(cwd, env);
-  if (worker === "cursor") return listCursorModels(cwd, env);
+  if (worker === "cursor") {
+    const models = await listCursorModels(cwd, env);
+    return models.map((model) => ({
+      ...model,
+      supportedEffortLevels: cursorReasoningParameter(
+        model.parameters,
+      )?.values?.map((entry) => entry.value),
+    }));
+  }
   if (worker === "antigravity") return listAntigravityModels(cwd, env);
   return listClaudeModels(cwd, env);
 }
@@ -140,14 +150,22 @@ export async function listExternalWorkerModels(
       try {
         await server.connect();
         const catalog = await server.request<{
-          providers: { id: string; models: Record<string, { name: string }> }[];
+          providers: {
+            id: string;
+            models: Record<string, { name: string; variants?: unknown }>;
+          }[];
         }>("/config/providers");
         for (const provider of catalog.providers) {
-          for (const [id, model] of Object.entries(provider.models))
+          for (const [id, model] of Object.entries(provider.models)) {
+            const variants = isRecord(model.variants)
+              ? Object.keys(model.variants)
+              : [];
             models.push({
               id: `${provider.id}/${id}`,
               display_name: model.name,
+              ...(variants.length && { reasoning_efforts: variants }),
             });
+          }
         }
       } finally {
         await server.close();
@@ -171,6 +189,18 @@ export async function listExternalWorkerModels(
           throw new Error(
             "Native model catalog entry is missing its ID or name",
           );
+        const levels =
+          worker === "codex" && Array.isArray(model.supportedReasoningEfforts)
+            ? model.supportedReasoningEfforts
+                .filter(isRecord)
+                .map((entry) => entry.reasoningEffort)
+            : model.supportedEffortLevels;
+        const efforts =
+          model.supportsEffort !== false && Array.isArray(levels)
+            ? levels.filter(
+                (level) => typeof level === "string" && level.length > 0,
+              )
+            : [];
         const aliases = Array.isArray(model.aliases)
           ? model.aliases.filter((alias) => typeof alias === "string")
           : [];
@@ -181,6 +211,7 @@ export async function listExternalWorkerModels(
             description: model.description,
           }),
           ...(aliases.length > 0 && { aliases }),
+          ...(efforts.length > 0 && { reasoning_efforts: efforts }),
         });
       }
     }

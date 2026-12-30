@@ -6,6 +6,11 @@ import type {
   Model,
   Usage,
 } from "@earendil-works/pi-ai";
+import { createInitialSystemMessage } from "@earendil-works/pi-ai";
+import {
+  estimateMessageTokens,
+  estimateTextTokens,
+} from "@earendil-works/pi-ai/utils/estimate";
 import type { Stream } from "@letta-ai/letta-client/core/streaming";
 import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
 import {
@@ -34,6 +39,7 @@ import type {
   HeadlessTurnExecutorInput,
 } from "./headless-turn-executor";
 import { normalizeLocalProviderError } from "./local-provider-errors";
+import { toPiTools } from "./pi-messages";
 
 const LOCAL_CONTEXT_COMPACTION_RESERVE_TOKENS = 16_384;
 const LOCAL_SMALL_CONTEXT_COMPACTION_RESERVE_RATIO = 0.2;
@@ -180,17 +186,6 @@ export function contextTokensFromUsage(usage: Usage): number | undefined {
   return contextTokensFromLocalUsage(usage);
 }
 
-function estimateSerializedTokens(value: unknown): number {
-  if (value === undefined || value === null) return 0;
-  try {
-    const serialized =
-      typeof value === "string" ? value : (JSON.stringify(value) ?? "");
-    return Math.ceil(serialized.length / 4);
-  } catch {
-    return 0;
-  }
-}
-
 export function estimateProviderContextTokens(
   input: ProviderTurnInput,
 ): number | undefined {
@@ -199,21 +194,21 @@ export function estimateProviderContextTokens(
     return contextEstimate.tokens > 0 ? contextEstimate.tokens : undefined;
   }
 
-  const systemPromptTokens = estimateSerializedTokens(
-    input.systemPrompt ?? input.agent.system,
-  );
-  const messageTokens = contextEstimate.tokens;
-  const toolTokens = estimateSerializedTokens(input.clientTools);
-  const total = systemPromptTokens + messageTokens + toolTokens;
+  const total =
+    contextEstimate.tokens + estimateProviderPromptFloorTokens(input);
   return total > 0 ? total : undefined;
 }
 
 export function estimateProviderPromptFloorTokens(
   input: ProviderTurnInput,
 ): number {
+  const initial = createInitialSystemMessage(
+    input.systemPrompt ?? input.agent.system,
+    toPiTools(input.clientTools),
+  );
   return (
-    estimateSerializedTokens(input.systemPrompt ?? input.agent.system) +
-    estimateSerializedTokens(input.clientTools)
+    (initial ? estimateMessageTokens(initial) : 0) +
+    estimateTextTokens(input.midConversationSystemPrompt ?? "")
   );
 }
 
@@ -236,18 +231,6 @@ export function contextCompactionThreshold(
     ),
   );
   return Math.max(0, contextWindow - reserveTokens);
-}
-
-export function shouldCompactForContextPressure(input: {
-  contextTokens: number | undefined;
-  contextWindow: number | undefined;
-}): boolean {
-  const threshold = contextCompactionThreshold(input.contextWindow);
-  return (
-    input.contextTokens !== undefined &&
-    threshold !== undefined &&
-    input.contextTokens > threshold
-  );
 }
 
 function serializedLength(value: unknown): number {

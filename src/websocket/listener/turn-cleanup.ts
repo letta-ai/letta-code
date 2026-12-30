@@ -62,7 +62,7 @@ export async function runListenerTurnCleanup(params: {
         const delivery = emitStatusDelta(transport, runtime, {
           message,
           level: "warning",
-          resyncOnOverflow: false,
+          disconnectOnOverflow: false,
           agentId,
           conversationId,
         });

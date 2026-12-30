@@ -92,14 +92,14 @@ describe("available-models cache semantics", () => {
 
     clearAvailableModelsCache();
 
-    listModelsImpl = async () => [{ handle: "anthropic/claude-sonnet-4-5" }];
+    listModelsImpl = async () => [{ handle: "anthropic/claude-sonnet-4-6" }];
     const resultB = await getAvailableModelHandles();
-    expect([...resultB.handles]).toEqual(["anthropic/claude-sonnet-4-5"]);
+    expect([...resultB.handles]).toEqual(["anthropic/claude-sonnet-4-6"]);
 
     wedged.resolve([]);
     await fetchA;
     expect([...(getCachedModelHandles() ?? [])]).toEqual([
-      "anthropic/claude-sonnet-4-5",
+      "anthropic/claude-sonnet-4-6",
     ]);
   });
 });

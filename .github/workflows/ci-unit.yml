@@ -29,7 +29,6 @@ jobs:
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      max-parallel: ${{ inputs.platform == 'macos-15' && 2 || 8 }}
       matrix:
         shard: ${{ fromJSON(inputs.shards) }}
     steps:
@@ -48,5 +47,6 @@ jobs:
       - name: Run unit tests
         shell: bash
         env:
+          CI_PLATFORM_UNIT: ${{ runner.os != 'Linux' || runner.arch != 'X64' }}
           CI_FULL_UNIT: ${{ inputs.full }}
         run: node scripts/run-unit-tests.cjs --shard ${{ matrix.shard }}/${{ inputs.total }}

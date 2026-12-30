@@ -159,7 +159,7 @@ describe("local compaction fallback keeps custom prompt", () => {
           } as ConversationMessageCreateBody),
         );
       }
-      const compact = (contextTokens: number) =>
+      const compact = (systemPrompt: string) =>
         (
           backend as unknown as {
             compactForContextPressure: (
@@ -168,22 +168,26 @@ describe("local compaction fallback keeps custom prompt", () => {
             ) => Promise<unknown>;
           }
         ).compactForContextPressure(
-          { conversationId: conversation.id, agentId: agent.id },
           {
-            contextTokens,
+            conversationId: conversation.id,
+            agentId: agent.id,
+            systemPrompt,
+            clientTools: [{ name: "Bash", description: "x".repeat(500) }],
+          },
+          {
             contextWindow: 1000,
           },
         );
       const before = await backend.listConversationMessages(conversation.id, {
         agent_id: agent.id,
       } as never);
-      expect(await compact(2000)).toBeNull();
+      expect(await compact("x".repeat(2500))).toBeNull();
       expect(summaryCalls).toBe(0);
       const after = await backend.listConversationMessages(conversation.id, {
         agent_id: agent.id,
       } as never);
       expect(after.getPaginatedItems()).toEqual(before.getPaginatedItems());
-      expect(await compact(1300)).not.toBeNull();
+      expect(await compact("short prompt")).not.toBeNull();
       expect(summaryCalls).toBe(1);
     } finally {
       await rm(storageDir, { recursive: true, force: true });
@@ -244,9 +248,13 @@ describe("local compaction fallback keeps custom prompt", () => {
       });
       const before = local.store.listLocalMessages(conversation.id, agent.id);
       const result = await local.compactForContextPressure(
-        { conversationId: conversation.id, agentId: agent.id },
         {
-          contextTokens: 2000,
+          conversationId: conversation.id,
+          agentId: agent.id,
+          systemPrompt: "",
+          clientTools: [],
+        },
+        {
           contextWindow: 1000,
         },
       );

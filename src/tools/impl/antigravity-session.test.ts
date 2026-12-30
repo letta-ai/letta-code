@@ -6,18 +6,30 @@ import {
   readFile,
   rm,
   stat,
+  watch,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getSharedBuiltinSkillsDir } from "@/agent/skills";
+import {
+  clearAllSubagents,
+  registerSubagent,
+  updateSubagent,
+} from "@/agent/subagent-state";
 import { updateCommandPolicy } from "@/permissions/org-command-policy";
 import { runWithRuntimeContext } from "@/runtime-context";
+import { handleSubagentStopCommand } from "@/websocket/listener/commands/subagent-control";
+import { createRuntime } from "@/websocket/listener/lifecycle";
+import { createConversationRuntime } from "@/websocket/listener/runtime";
+import { listAntigravityModels } from "./antigravity-acp";
 import {
+  hasActiveAntigravityTurn,
   runAntigravityTurn,
   sendAntigravityMessage,
 } from "./antigravity-session";
 import { persistNativeSessionOwner } from "./native-session-owner";
+import { backgroundTasks } from "./process_manager";
 
 test("a different agent cannot resume or enqueue a turn on an owned Antigravity conversation", async () => {
   const dir = await mkdtemp(join(tmpdir(), "letta-antigravity-owner-"));
@@ -65,6 +77,8 @@ const configModelIds = modelConfig?.options
   .map((option) => option.value);
 const legacyModelIds = legacyModels?.map((option) => option.modelId);
 let model = modelConfig?.currentValue;
+let effort;
+let thinking = JSON.parse(process.env.TEST_AGY_THINKING ?? "null");
 const setModel = (id, method, value, offeredModels) => {
   if (value === model) {
     send({id, error: {code: -32602, message: "Model is already selected"}});
@@ -73,11 +87,16 @@ const setModel = (id, method, value, offeredModels) => {
   } else {
     model = value;
     fs.writeFileSync("model-method", method);
-    result(id);
+    thinking = JSON.parse(process.env.TEST_AGY_MODEL_THINKING ?? "null");
+    result(id, thinking ? {configOptions: [modelConfig, thinking]} : {});
   }
 };
 lines.on("line", (line) => {
   const {id, method, params, result: response} = JSON.parse(line);
+  if (method && method === process.env.TEST_AGY_BLOCK) {
+    fs.writeFileSync("blocked", method);
+    return;
+  }
   switch (method) {
     case "initialize":
       fs.writeFileSync("temp-path", process.env.TMPDIR);
@@ -96,9 +115,13 @@ lines.on("line", (line) => {
       break;
     case "authenticate": result(id); break;
     case "session/load":
+      if (process.env.TEST_AGY_REQUIRE_CLOSED && !fs.existsSync("closed")) {
+        send({id, error: {code: -32603, message: "still closing"}});
+        break;
+      }
       sessionId = params.sessionId;
     case "session/new": {
-      const configOptions = [{id: "thought_level", category: "thought_level", type: "select"}];
+      const configOptions = thinking ? [thinking] : [];
       if (modelConfig) configOptions.push(modelConfig);
       result(id, {sessionId, configOptions, models: legacyModels && {availableModels: legacyModels}});
       break;
@@ -106,6 +129,11 @@ lines.on("line", (line) => {
     case "session/set_config_option":
       if (modelConfig && params.configId === modelConfig.id && params.sessionId === sessionId) {
         setModel(id, method, params.value, configModelIds);
+        break;
+      }
+      if (params.configId === (thinking?.id ?? "thought_level") && params.value === "future-level") {
+        effort = params.value;
+        result(id);
         break;
       }
       send({id, error: {code: -32602, message: "Thinking level " + params.value + " is not offered"}});
@@ -132,9 +160,25 @@ lines.on("line", (line) => {
         }
         update(report);
         result(id, {stopReason: stopReason ?? "end_turn"});
+      } else if (prompt === "report effort") {
+        update(effort);
+        result(id, {stopReason: "end_turn"});
       } else if (prompt === "report model") {
         update(model);
         result(id, {stopReason: "end_turn"});
+      } else if (prompt === "crash") {
+        update("partial");
+        process.stderr.write("diagnostic");
+        process.exitCode = 17;
+        process.stdin.destroy();
+      } else if (prompt === "fail" || prompt === "first") {
+        update("original");
+        if (prompt === "fail") send({id, error: {code: -32603, message: "prompt failed"}});
+        else result(id, {stopReason: "end_turn"});
+      } else if (prompt === "refuse steer") {
+        result(active, {stopReason: "end_turn"});
+        result(id, {stopReason: "refusal"});
+        active = undefined;
       } else if (prompt === "steer") {
         if (active && process.env.TEST_AGY_VERSION === "1.5.14") {
           send({id, error: {code: -32603, message: "The running prompt is waiting for a permission or question answer"}});
@@ -147,6 +191,7 @@ lines.on("line", (line) => {
         result(id, {stopReason: "end_turn"});
       } else if (prompt === "hold" || prompt === "cancel") {
         active = id;
+        update("ready");
         if (process.env.TEST_AGY_VERSION === "1.4.9" && prompt === "hold") {
           setTimeout(() => {result(id, {stopReason: "end_turn"}); active = undefined;}, 30);
         }
@@ -317,11 +362,245 @@ test.skipIf(process.platform === "win32")(
     }),
 );
 
+for (const method of ["initialize", "session/set_model"]) {
+  test.skipIf(process.platform === "win32")(
+    `cancels a pending ${method} RPC during resume`,
+    async () =>
+      withFakeAgy(async (cwd, env) => {
+        const resumeSessionId = randomUUID();
+        persistNativeSessionOwner("antigravity", resumeSessionId, {
+          agentId: "owner",
+          conversationId: "conv",
+        });
+        const controller = new AbortController();
+        const blocked = (async () => {
+          for await (const event of watch(cwd))
+            if (event.filename === "blocked") return;
+        })();
+        const turn = runAntigravityTurn(
+          {
+            cwd,
+            parentAgentId: "owner",
+            prompt: "first",
+            model: "test",
+            signal: controller.signal,
+            resumeSessionId,
+          },
+          { ...env, TEST_AGY_BLOCK: method },
+          {},
+        );
+        await blocked;
+        const queued = sendAntigravityMessage(
+          { cwd, parentAgentId: "owner", prompt: "steer", resumeSessionId },
+          env,
+          {},
+        );
+        controller.abort(new Error("cancel startup"));
+        expect(await turn).toMatchObject({
+          success: false,
+          error: "cancel startup",
+          runtimeSessionId: resumeSessionId,
+        });
+        expect(await queued.completion).toMatchObject({
+          success: false,
+          error: "cancel startup",
+        });
+        expect(hasActiveAntigravityTurn("owner", resumeSessionId)).toBe(false);
+      }),
+  );
+}
+
+for (const tracked of [false, true]) {
+  test.skipIf(process.platform === "win32")(
+    `confirms native shutdown before acknowledging stop (tracked: ${tracked})`,
+    async () =>
+      withFakeAgy(async (cwd, env) => {
+        const runtime = { agent_id: "owner", conversation_id: "conv" };
+        const parent = createConversationRuntime(
+          createRuntime(),
+          runtime.agent_id,
+          runtime.conversation_id,
+        );
+        const options = {
+          cwd,
+          parentAgentId: "owner",
+          parentConversationId: "conv",
+        };
+        const started = Promise.withResolvers<string>();
+        const controller = new AbortController();
+        const turn = runAntigravityTurn(
+          {
+            ...options,
+            prompt: "hold",
+            signal: controller.signal,
+            onStarted: started.resolve,
+          },
+          env,
+          {},
+        );
+        try {
+          const agent_id = await started.promise;
+          const resumeSessionId = agent_id.slice("antigravity_".length);
+          expect(hasActiveAntigravityTurn("owner", resumeSessionId)).toBe(true);
+          expect(hasActiveAntigravityTurn("other", resumeSessionId)).toBe(
+            false,
+          );
+          if (tracked) {
+            registerSubagent(
+              "child",
+              "antigravity",
+              "Work",
+              "call",
+              true,
+              false,
+              { agentId: "owner", conversationId: "conv" },
+            );
+            updateSubagent("child", { agentId: agent_id, status: "running" });
+            backgroundTasks.set("task", {
+              description: "Work",
+              subagentType: "antigravity",
+              subagentId: "child",
+              status: "running",
+              startTime: new Date(),
+              outputFile: join(cwd, "out"),
+              abortController: new AbortController(),
+              completion: turn.then(() => {}),
+            });
+          }
+          const stopped = handleSubagentStopCommand(
+            {
+              type: "subagent_stop",
+              request_id: randomUUID(),
+              runtime,
+              agent_id,
+              worker_session_id: agent_id,
+            },
+            parent,
+          );
+          expect(hasActiveAntigravityTurn("owner", resumeSessionId)).toBe(
+            false,
+          );
+          const resumed =
+            !tracked &&
+            sendAntigravityMessage(
+              { ...options, resumeSessionId, prompt: "first" },
+              { ...env, TEST_AGY_REQUIRE_CLOSED: "1" },
+              {},
+            );
+          expect(await stopped).toMatchObject({
+            success: true,
+            stopped: true,
+            cleanup_confirmed: true,
+          });
+          expect(await readFile(join(cwd, "cancelled"), "utf8")).toBe("yes");
+          expect(await readFile(join(cwd, "closed"), "utf8")).toBe("yes");
+          expect((await turn).success).toBe(false);
+          if (resumed) {
+            expect(resumed.mode).toBe("resumed");
+            expect(await resumed.completion).toMatchObject({
+              success: true,
+              report: "original",
+              runtimeSessionId: resumeSessionId,
+            });
+          }
+        } finally {
+          controller.abort();
+          await turn;
+          backgroundTasks.clear();
+          clearAllSubagents();
+        }
+      }),
+  );
+}
+
+for (const prompt of ["first", "fail", "crash"]) {
+  test.skipIf(process.platform === "win32")(
+    `settles early follow-ups and preserves the report after ${prompt}`,
+    async () =>
+      withFakeAgy(async (cwd, env) => {
+        let receipt: ReturnType<typeof sendAntigravityMessage> | undefined;
+        let sessionId = "";
+        const options = { cwd, parentAgentId: "owner" };
+        const result = await runAntigravityTurn(
+          {
+            ...options,
+            prompt,
+            onStarted: (id) => {
+              sessionId = id.slice("antigravity_".length);
+              receipt = sendAntigravityMessage(
+                { ...options, resumeSessionId: sessionId, prompt: "steer" },
+                env,
+                {},
+              );
+            },
+          },
+          env,
+          {},
+        );
+        expect(receipt).toMatchObject({ mode: "steered", queued: true });
+        expect(result.runtimeSessionId).toBe(sessionId);
+        expect(result.success).toBe(prompt === "first");
+        if (prompt === "crash") {
+          expect(result.report).toBe("partial");
+          expect(result.error).toContain("17");
+          expect(result.error).toContain("diagnostic");
+          expect(await receipt?.completion).toMatchObject({ success: false });
+        } else {
+          expect(result.report).toBe("original\n\nran after completion");
+          if (prompt === "fail")
+            expect(result.error).toContain("prompt failed");
+          expect(await receipt?.completion).toMatchObject({
+            success: true,
+            report: "ran after completion",
+          });
+        }
+      }),
+  );
+}
+
+test.skipIf(process.platform === "win32")(
+  "a refused live steer does not fail a completed prompt or drop the next follow-up",
+  async () =>
+    withFakeAgy(async (cwd, env) => {
+      const options = { cwd, parentAgentId: "owner" };
+      let resumeSessionId = "";
+      const receipts: ReturnType<typeof sendAntigravityMessage>[] = [];
+      const result = await runAntigravityTurn(
+        {
+          ...options,
+          prompt: "hold",
+          onStarted: (id) => {
+            resumeSessionId = id.slice("antigravity_".length);
+          },
+          onText: (text) => {
+            if (text !== "ready") return;
+            for (const prompt of ["refuse steer", "steer"])
+              receipts.push(
+                sendAntigravityMessage(
+                  { ...options, resumeSessionId, prompt },
+                  env,
+                  {},
+                ),
+              );
+          },
+        },
+        env,
+        {},
+      );
+      expect(result.success, result.error).toBe(true);
+      expect(result.report).toContain("ready");
+      expect(result.report).toContain("ran after completion");
+      expect(await receipts[0]?.completion).toMatchObject({ success: false });
+      expect(await receipts[1]?.completion).toMatchObject({ success: true });
+    }),
+);
+
 for (const version of ["1.5.15", "1.5.14", "1.4.9"]) {
   test.skipIf(process.platform === "win32")(
     `serializes prompts according to ACP steering support in ${version}`,
     async () =>
       withFakeAgy(async (cwd, env) => {
+        let agentId = "";
         const receipts: { mode: "steered"; queued: boolean }[] = [];
         const result = await runAntigravityTurn(
           {
@@ -329,17 +608,22 @@ for (const version of ["1.5.15", "1.5.14", "1.4.9"]) {
             parentAgentId: "owner",
             prompt: "hold",
             onStarted: (id) => {
+              agentId = id;
+            },
+            onText: (text) => {
+              if (text !== "ready") return;
               const receipt = sendAntigravityMessage(
                 {
                   cwd,
                   prompt: "steer",
                   parentAgentId: "owner",
-                  resumeSessionId: id.slice("antigravity_".length),
+                  resumeSessionId: agentId.slice("antigravity_".length),
                 },
                 env,
                 {},
               );
-              if (receipt.mode === "steered") receipts.push(receipt);
+              if (receipt.mode === "steered")
+                receipts.push({ mode: receipt.mode, queued: receipt.queued });
             },
           },
           env,
@@ -360,8 +644,8 @@ for (const version of ["1.5.15", "1.5.14", "1.4.9"]) {
         );
         expect(result.report).toBe(
           version === "1.5.15"
-            ? "steered before completion"
-            : "ran after completion",
+            ? "readysteered before completion"
+            : "ready\n\nran after completion",
         );
       }, version),
   );
@@ -437,6 +721,12 @@ for (const {
     expectedModel: "gemini-4-neon",
   },
   {
+    label: "does not reselect the current explicit model",
+    currentValue: "gemini-2.5-pro",
+    explicitModel: "gemini-2.5-pro",
+    expectedModel: "gemini-2.5-pro",
+  },
+  {
     label: "honors an explicit model",
     currentValue: "gemini-3.1-pro",
     explicitModel: "gemini-4-carbon",
@@ -493,6 +783,34 @@ for (const {
 }
 
 test.skipIf(process.platform === "win32")(
+  "lets ACP decide an effort when the catalog omits thinking options",
+  async () =>
+    withFakeAgy(async (cwd, env) => {
+      env.TEST_AGY_LEGACY_MODELS = JSON.stringify([
+        { modelId: "legacy", name: "Legacy" },
+      ]);
+      expect(await listAntigravityModels(cwd, env)).toMatchObject([
+        { id: "legacy", displayName: "Legacy" },
+      ]);
+      const options = { cwd, parentAgentId: "owner", prompt: "report effort" };
+      const result = await runAntigravityTurn(
+        { ...options, reasoningEffort: "future-level" },
+        env,
+        {},
+      );
+      expect(result.success, result.error).toBe(true);
+      expect(result.report).toBe("future-level");
+      const rejected = await runAntigravityTurn(
+        { ...options, reasoningEffort: "invalid" },
+        env,
+        {},
+      );
+      expect(rejected.success).toBe(false);
+      expect(rejected.error).toContain("Thinking level invalid is not offered");
+    }),
+);
+
+test.skipIf(process.platform === "win32")(
   "selects an explicit grouped model through config options when legacy models also list it",
   async () =>
     withFakeAgy(async (cwd, env) => {
@@ -502,11 +820,34 @@ test.skipIf(process.platform === "win32")(
         category: "model",
         type: "select",
         currentValue: "gemini-2.5-flash",
-        options: [{ options: [{ value: model }] }],
+        options: [
+          { options: [{ value: model }, { value: "gemini-2.5-flash" }] },
+        ],
       });
       env.TEST_AGY_LEGACY_MODELS = JSON.stringify([{ modelId: model }]);
+      env.TEST_AGY_THINKING = JSON.stringify({
+        id: "old",
+        category: "thought_level",
+        type: "select",
+        options: [{ options: [{ value: "low" }] }],
+      });
+      const listed = await listAntigravityModels(cwd, env);
+      expect(listed[0]?.supportedEffortLevels).toBeUndefined();
+      expect(listed[1]?.supportedEffortLevels).toEqual(["low"]);
+      env.TEST_AGY_MODEL_THINKING = JSON.stringify({
+        id: "new-level",
+        category: "thought_level",
+        type: "select",
+        options: [{ value: "future-level" }],
+      });
       const result = await runAntigravityTurn(
-        { cwd, parentAgentId: "owner", prompt: "report model", model },
+        {
+          cwd,
+          parentAgentId: "owner",
+          prompt: "report model",
+          model,
+          reasoningEffort: "future-level",
+        },
         env,
         {},
       );

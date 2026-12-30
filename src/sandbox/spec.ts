@@ -36,7 +36,8 @@ export interface SandboxProcessSpec {
 export interface SandboxSpec {
   blockedPaths?: string[];
   fileBlocker?: string;
-  blockedPathRegexes?: string[];
+  blockedPathGlobs?: string[];
+  readonlyPathGlobs?: string[];
   deniedExecutables?: string[];
   deniedExecutablePaths?: { path: string; target: string; blocker: string }[];
   enforcement: SandboxEnforcement;
@@ -75,19 +76,45 @@ interface SandboxPathRule {
   index: number;
 }
 
+export function pathExpression(
+  pattern: string,
+  {
+    absolute,
+    ignoreCase,
+    exact,
+  }: { absolute: boolean; ignoreCase: boolean; exact?: boolean },
+): string {
+  let source = absolute ? "^" : "/";
+  for (let i = 0; i < pattern.length; i++) {
+    const char = pattern.charAt(i);
+    if (pattern.startsWith("**/", i)) {
+      source += "(.*/)?";
+      i += 2;
+    } else if (char === "*") {
+      source += "[^/]*";
+    } else if (char === "?") {
+      source += "[^/]";
+    } else if (ignoreCase && /[a-z]/i.test(char)) {
+      source += `[${char.toLowerCase()}${char.toUpperCase()}]`;
+    } else {
+      source += char.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+    }
+  }
+  if (exact) return `${source}$`;
+  return source + (pattern === "/" ? "" : "(/|$)");
+}
+
 export function normalizeSandboxPath(path: string): string {
-  const trimmed = path.trim();
   const absolute =
-    posix.isAbsolute(trimmed) || win32.isAbsolute(trimmed)
-      ? trimmed
-      : posix.resolve("/", trimmed);
+    posix.isAbsolute(path) || win32.isAbsolute(path)
+      ? path
+      : posix.resolve("/", path);
   const forward = posix.normalize(absolute.replace(/\\/g, "/"));
   return forward.replace(/\/+$/, "") || "/";
 }
 
 export function canonicalizeRoot(input: string): string {
-  const trimmed = input.trim();
-  const abs = isAbsolute(trimmed) ? trimmed : resolve(trimmed);
+  const abs = isAbsolute(input) ? input : resolve(input);
 
   let dir = abs;
   const tail: string[] = [];

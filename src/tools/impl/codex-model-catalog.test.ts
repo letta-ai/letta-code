@@ -25,19 +25,41 @@ const model = {
   ),
 };
 
-test("rejects an unknown effort with an empty catalog before starting a thread", async () => {
+test.each([
+  ["an empty catalog", []],
+  ["a missing effort list", [{ model: model.model }]],
+  ["an unlisted model", [{ ...model, id: "other", model: "other" }]],
+])("forwards a new reasoning effort with %s", async (_, models) => {
   const fake = new FakeCodexTransport();
+  fake.models = models;
+  const reasoningEffort = "future-effort";
+  const turn = await startCodexTurn(
+    { ...options, model: model.model, reasoningEffort },
+    { createTransport: () => fake.transport() },
+  );
+  expect(
+    fake.requests.find((r) => r.method === "thread/start")?.params,
+  ).toMatchObject({ config: { model_reasoning_effort: reasoningEffort } });
+  expect(
+    fake.requests.find((r) => r.method === "turn/start")?.params,
+  ).toMatchObject({ effort: reasoningEffort });
+  fake.complete();
+  expect((await turn.completion).success).toBe(true);
+});
+
+test("enforces an explicitly empty effort list on the resolved model", async () => {
+  const fake = new FakeCodexTransport();
+  fake.startedModel = model.model;
+  fake.models = [{ ...model, supportedReasoningEfforts: [] }];
   await expect(
     startCodexTurn(
-      { ...options, model: model.model, reasoningEffort: "bogus" },
+      { ...options, model: "alias", reasoningEffort: "persistent" },
       { createTransport: () => fake.transport() },
     ),
   ).rejects.toThrow(
-    'Codex model gpt-5.4 does not support reasoning_effort "bogus". Supported values are none, minimal, low, medium, high, xhigh, max, ultra.',
+    'Codex model gpt-5.4 does not support reasoning_effort "persistent". Supported values are (none).',
   );
-  expect(fake.requests.map(({ method }) => method).slice(-1)).toEqual([
-    "model/list",
-  ]);
+  expect(fake.requests.map(({ method }) => method)).not.toContain("turn/start");
   expect(fake.killed).toBe(true);
 });
 
@@ -51,7 +73,7 @@ test("disposes a cold follow-up with an unsupported effort for the resumed model
       { createTransport: () => fake.transport() },
     ),
   ).rejects.toThrow(
-    'Codex model gpt-5.4 does not support reasoning_effort "none"',
+    'Codex model gpt-5.4 does not support reasoning_effort "none". Supported values are low, medium, high.',
   );
   expect(fake.requests.map(({ method }) => method).slice(3)).toEqual([
     "thread/resume",

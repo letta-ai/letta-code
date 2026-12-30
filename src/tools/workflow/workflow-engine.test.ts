@@ -94,7 +94,7 @@ describe("executeWorkflow", () => {
       const run = executeWorkflow(
         createSdkSpawner(client, {
           parentAgentId: "agent-parent",
-          model: "anthropic/claude-sonnet-4-5",
+          model: "anthropic/claude-sonnet-4-6",
           stopDrainMs: 1,
         }),
         {

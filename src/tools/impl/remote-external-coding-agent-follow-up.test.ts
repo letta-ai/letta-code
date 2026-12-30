@@ -10,6 +10,7 @@ import { formatExternalCodingAgentId } from "./external-coding-agent";
 import {
   REMOTE_EXTERNAL_WORKER_STOPPED,
   sendRemoteExternalCodingAgentMessage,
+  stopRemoteExternalCodingAgent,
 } from "./remote-external-coding-agent";
 import { resolveQualifiedComputer } from "./remote-external-worker-computer";
 import { classifyRemoteExternalWorkerControlError } from "./remote-external-worker-control-errors";
@@ -80,7 +81,36 @@ test.each([
   );
 });
 
+test("stopping an expired sandbox never requests a replacement", async () => {
+  await settingsManager.initialize();
+  const wakeRequests: unknown[] = [];
+  spyOn(globalThis, "fetch").mockImplementation((async (input, init) => {
+    const request =
+      input instanceof Request
+        ? new Request(input, init)
+        : new Request(input.toString(), init);
+    if (request.method === "GET")
+      return Response.json({ ...sandbox, connectionId: null });
+    wakeRequests.push(await request.json());
+    return Response.json({}, { status: 410 });
+  }) as typeof globalThis.fetch);
+
+  const result = await stopRemoteExternalCodingAgent({
+    agentId: formatExternalCodingAgentId("claude-code", sessionId, deviceId),
+    parentScope: { agentId: "agent-parent", conversationId: "conv-parent" },
+  });
+  expect(wakeRequests).toEqual([{ conversationId, resumeOnly: true }]);
+  expect(result).toEqual({ stopped: false });
+});
+
 const wakeResponses = [
+  {
+    status: 201,
+    body: { ...sandbox, resumed: false, restored: true },
+    lookupStatus: 404,
+    expires: false,
+    harness: "codex" as const,
+  },
   { status: 410, body: {}, lookupStatus: 200, expires: true },
   {
     status: 409,
@@ -93,6 +123,16 @@ const wakeResponses = [
     body: {
       errorCode: "CLOUD_SANDBOX_DISABLED",
       message: "Cloud computers are disabled.",
+    },
+    lookupStatus: 200,
+    expires: false,
+    denied: true,
+  },
+  {
+    status: 403,
+    body: {
+      errorCode: "SANDBOX_CREDITS_EXHAUSTED",
+      message: "Cloud requires credits.",
     },
     lookupStatus: 200,
     expires: false,
@@ -173,9 +213,10 @@ test.each(wakeResponses)("cloud worker follow-up wake (%j)", async (wake) => {
   );
   const connect = mock(async (_connectionId: string) => client);
 
+  const harness = wake.harness ?? "claude-code";
   const result = sendRemoteExternalCodingAgentMessage(
     {
-      agentId: formatExternalCodingAgentId("claude-code", sessionId, deviceId),
+      agentId: formatExternalCodingAgentId(harness, sessionId, deviceId),
       parentScope: { agentId: "agent-parent", conversationId: "conv-parent" },
       message: "Continue the task",
     },
@@ -183,7 +224,7 @@ test.each(wakeResponses)("cloud worker follow-up wake (%j)", async (wake) => {
   );
 
   if (wake.denied) {
-    await expect(result).rejects.toThrow("Cloud computers are disabled.");
+    await expect(result).rejects.toMatchObject({ message: wake.body.message });
     expect(lookups).toBe(1);
     expect(connect).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
@@ -207,7 +248,16 @@ test.each(wakeResponses)("cloud worker follow-up wake (%j)", async (wake) => {
     });
     expect(send).toHaveBeenCalledTimes(1);
   }
-  expect(wakeRequests).toEqual([{ conversationId, resumeOnly: true }]);
+  expect(wakeRequests).toEqual([
+    {
+      conversationId,
+      resumeOnly: true,
+      restoreWorker: {
+        source: harness === "codex" ? "codex" : "claude_code",
+        sessionId,
+      },
+    },
+  ]);
   expect(trackError).not.toHaveBeenCalled();
 });
 

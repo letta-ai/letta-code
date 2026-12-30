@@ -88,6 +88,13 @@ describe("PiStreamAdapter retry output boundary", () => {
       '{"error":{"code":429,"metadata":{"headers":{"rEtRy-AfTeR":"90"}}}}',
       60_000,
     ],
+    ["Provider stopped with: error", 1_000],
+    ["Provider stopped with: MALFORMED_RESPONSE", 1_000],
+    [
+      "Throttling error: Too many tokens, please wait before trying again.",
+      1_000,
+    ],
+    ["schema_enforcement_failed", 1_000],
     ["429: Slow down", 1_000],
     ['{"code":429,"message":"Slow down"}', 1_000],
     ["Error code: 429", 1_000],
@@ -104,6 +111,29 @@ describe("PiStreamAdapter retry output boundary", () => {
     }
     throw new Error("Expected a retry event");
   });
+
+  test.each([
+    '429: {"message":"Out of credits","code":429}',
+    "429: Monthly quota exceeded",
+    "429: Invalid API key",
+  ])(
+    "surfaces permanent provider failures without retrying: %s",
+    async (message) => {
+      const error = { ...errorMessage(), errorMessage: message };
+      const stream: PiStreamFunction = () =>
+        streamFromEvents([{ type: "error", reason: "error", error }], error);
+      for await (const event of new PiStreamAdapter({ stream }).stream(
+        input(),
+      )) {
+        expect(event).toMatchObject({
+          type: "provider-part",
+          part: { type: "error" },
+        });
+        return;
+      }
+      throw new Error("Expected a provider error");
+    },
+  );
 
   test("does not retry permanent failures wrapped in a 429", () => {
     for (const message of [

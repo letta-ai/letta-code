@@ -95,6 +95,18 @@ const cloudResolutionCases: {
     attempts: 1,
     connects: false,
     sandboxStatus: 403,
+    sandboxError: {
+      errorCode: "agents-limit-exceeded",
+      message: "Agent limit reached.",
+    },
+    expectedDenial: true,
+  },
+  {
+    parent: "default",
+    status: 200,
+    attempts: 1,
+    connects: false,
+    sandboxStatus: 403,
     sandboxError: { errorCode: "FORBIDDEN", message: "Forbidden" },
     errorCode: "cloud_sandbox_create_failed",
     httpStatus: 403,

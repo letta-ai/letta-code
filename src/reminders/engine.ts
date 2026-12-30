@@ -70,19 +70,23 @@ async function buildAgentInfoReminder(
     const scopeAgentId = await getMcpScopeAgentId(context.agent.id);
     if (scopeAgentId !== context.agent.id) parentAgentId = scopeAgentId;
   } catch {}
-  const reminder = buildAgentInfo({
-    parentAgentId,
-    agentInfo: {
-      id: context.agent.id,
-      name: context.agent.name,
-      description: context.agent.description,
-      lastRunAt: context.agent.lastRunAt,
-    },
-    conversationId: context.agent.conversationId,
-  });
+  const buildReminder = (lastRunAt: string | null | undefined) =>
+    buildAgentInfo({
+      parentAgentId,
+      agentInfo: {
+        id: context.agent.id,
+        name: context.agent.name,
+        description: context.agent.description,
+        lastRunAt,
+      },
+      conversationId: context.agent.conversationId,
+    });
+  const key = buildReminder(null);
+  const unchanged = context.state.lastSentAgentInfoKey === key;
 
   context.state.hasSentAgentInfo = true;
-  return reminder || null;
+  context.state.lastSentAgentInfoKey = key;
+  return unchanged ? null : buildReminder(context.agent.lastRunAt) || null;
 }
 
 export async function listAvailableSecretNames(
@@ -107,6 +111,14 @@ export async function listAvailableSecretNames(
   return [...names].sort();
 }
 
+async function hasLoadedAvailableSecrets(agentId: string): Promise<boolean> {
+  const { hasLoadedSecrets } = await import("@/utils/secrets-store");
+  return (
+    hasLoadedSecrets(agentId) &&
+    hasLoadedSecrets(await getMcpScopeAgentId(agentId))
+  );
+}
+
 async function buildSecretsInfoReminder(
   context: SharedReminderContext,
 ): Promise<string | null> {
@@ -119,6 +131,10 @@ async function buildSecretsInfoReminder(
       context.state.lastSentSecretNamesKey !== namesKey;
 
     if (context.state.hasSentSecretsInfo && !isRefresh && !namesChanged) {
+      return null;
+    }
+
+    if (namesChanged && !(await hasLoadedAvailableSecrets(context.agent.id))) {
       return null;
     }
 

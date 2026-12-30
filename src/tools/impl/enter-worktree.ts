@@ -11,6 +11,10 @@ import {
   symlink,
 } from "node:fs/promises";
 import path from "node:path";
+import {
+  assertPathAllowed,
+  isPathBlocked,
+} from "@/permissions/org-file-policy";
 import { getRuntimeContext } from "@/runtime-context";
 import type { WorktreeProjectConfig } from "@/settings-manager";
 import {
@@ -126,6 +130,7 @@ async function resolveWorktreeSourceRoot(params: {
     ? path.resolve(params.currentCwd, params.requestedRepoPath)
     : params.currentCwd;
 
+  assertPathAllowed(sourcePath);
   try {
     return await resolveRepoRoot(sourcePath);
   } catch (error) {
@@ -161,6 +166,7 @@ async function resolveWorktreeContext(params: {
   });
   const primaryRoot = await resolvePrimaryWorktreeRoot(repoRoot);
   const managedDir = path.join(primaryRoot, ".letta", "worktrees");
+  assertPathAllowed(managedDir);
   return { currentCwd, repoRoot, primaryRoot, managedDir };
 }
 
@@ -257,10 +263,9 @@ async function readProvisionConfig(
   };
 
   try {
-    const raw = await readFile(
-      path.join(primaryRoot, ".letta", "settings.json"),
-      "utf8",
-    );
+    const settings = path.join(primaryRoot, ".letta", "settings.json");
+    if (isPathBlocked(settings)) return fallback;
+    const raw = await readFile(settings, "utf8");
     const parsed = JSON.parse(raw) as { worktree?: WorktreeProjectConfig };
     const worktree = parsed.worktree;
     if (!worktree) {
@@ -306,12 +311,14 @@ async function symlinkDirIntoWorktree(
   }
   const normalized = path.normalize(relDir);
   const source = path.join(primaryRoot, normalized);
+  if (isPathBlocked(source)) return skip("");
   const sourceStats = await lstat(source).catch(() => null);
   if (!sourceStats) {
     return skip("");
   }
 
   const dest = path.join(worktreePath, normalized);
+  if (isPathBlocked(dest)) return skip("");
   const existing = await lstat(dest).catch(() => null);
   if (existing) {
     if (existing.isSymbolicLink()) {
@@ -358,6 +365,7 @@ async function linkGitHooks(
   if (isUnsafeRelativePath(hooksPath)) {
     return "";
   }
+  if (isPathBlocked(path.join(primaryRoot, hooksPath))) return "";
   const entries = await readdir(path.join(primaryRoot, hooksPath)).catch(
     () => [] as string[],
   );
@@ -378,11 +386,13 @@ async function copyLocalSettingsFile(
 ): Promise<string> {
   const rel = path.join(".letta", "settings.local.json");
   const source = path.join(primaryRoot, rel);
+  if (isPathBlocked(source)) return "";
   const stats = await lstat(source).catch(() => null);
   if (!stats || stats.isSymbolicLink() || !stats.isFile()) {
     return "";
   }
   const dest = path.join(worktreePath, rel);
+  if (isPathBlocked(dest)) return "";
   await mkdir(path.dirname(dest), { recursive: true });
   await copyFile(source, dest);
   return "copied .letta/settings.local.json";
@@ -392,10 +402,9 @@ async function readWorktreeIncludeEntries(
   primaryRoot: string,
 ): Promise<string[]> {
   try {
-    const raw = await readFile(
-      path.join(primaryRoot, ".worktreeinclude"),
-      "utf8",
-    );
+    const include = path.join(primaryRoot, ".worktreeinclude");
+    if (isPathBlocked(include)) return [];
+    const raw = await readFile(include, "utf8");
     return raw
       .split(/\r?\n/)
       .map((line) => line.trim())
@@ -415,12 +424,13 @@ async function copyPathIntoWorktree(
   }
   const normalized = path.normalize(relPath);
   const source = path.join(primaryRoot, normalized);
+  const dest = path.join(worktreePath, normalized);
+  if (isPathBlocked(source) || isPathBlocked(dest)) return 0;
   const stats = await lstat(source).catch(() => null);
   if (!stats || stats.isSymbolicLink()) {
     return 0;
   }
   if (stats.isFile()) {
-    const dest = path.join(worktreePath, normalized);
     await mkdir(path.dirname(dest), { recursive: true });
     await copyFile(source, dest);
     return 1;
@@ -671,9 +681,9 @@ async function enterExistingWorktree(params: {
     runtimeContext,
   });
 
-  const resolvedTarget = await realpath(
-    path.resolve(currentCwd, requestedPath),
-  ).catch(() => null);
+  const target = path.resolve(currentCwd, requestedPath);
+  assertPathAllowed(target);
+  const resolvedTarget = await realpath(target).catch(() => null);
   if (!resolvedTarget) {
     throw new Error(`Worktree path does not exist: ${requestedPath}`);
   }
@@ -802,6 +812,7 @@ export async function enter_worktree(
       await resolveWorktreeContext({ args, runtimeContext });
     const slug = slugifyName(name);
     const worktreePath = await chooseUniqueWorktreePath(managedDir, slug);
+    assertPathAllowed(worktreePath);
     const branchName = await chooseUniqueBranchName(
       repoRoot,
       slug,

@@ -13,6 +13,7 @@ export class FakeCodexTransport {
   private turnId = "turn-1";
   private turnCount = 0;
   steerRace = false;
+  ignoreInterrupt = false;
   onSteer?: (requestId: number) => boolean;
   completeBeforeTurnStartSettles = false;
   configRead?: Record<string, unknown>;
@@ -183,7 +184,8 @@ export class FakeCodexTransport {
         this.reply(request.id, { turnId: this.turnId });
       }
     }
-    if (method === "turn/interrupt") this.reply(request.id, {});
+    if (method === "turn/interrupt" && !this.ignoreInterrupt)
+      this.reply(request.id, {});
   }
 
   private reply(id: number, result: Record<string, unknown>): void {

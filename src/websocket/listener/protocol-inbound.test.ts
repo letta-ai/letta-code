@@ -360,6 +360,12 @@ describe("agent/conversation management protocol-inbound validators", () => {
       type: "runtime_start",
       request_id: "r0",
       agent_id: "agent-1",
+      preserve_external_tools: "yes",
+    },
+    {
+      type: "runtime_start",
+      request_id: "r0",
+      agent_id: "agent-1",
       client_info: { title: "missing name" },
     },
     {

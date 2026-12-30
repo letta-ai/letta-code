@@ -206,10 +206,11 @@ function formatWithLineNumbers(
   workingDirectory?: string,
 ): string {
   const lines = content.split("\n");
+  if (content.endsWith("\n")) lines.pop();
   const originalLineCount = lines.length;
-  const startLine = offset || 0;
+  const startLine = Math.max(0, Math.trunc(offset ?? 1) - 1);
 
-  const effectiveLimit = limit ?? LIMITS.READ_MAX_LINES;
+  const effectiveLimit = Math.max(0, limit ?? LIMITS.READ_MAX_LINES);
   const endLine = Math.min(startLine + effectiveLimit, lines.length);
   const actualStartLine = Math.min(startLine, lines.length);
   const actualEndLine = Math.min(endLine, lines.length);
@@ -237,7 +238,8 @@ function formatWithLineNumbers(
   }
 
   const notices: string[] = [];
-  const wasTruncatedByLineCount = actualEndLine < originalLineCount;
+  const wasTruncatedByLineCount =
+    limit === undefined && actualEndLine < originalLineCount;
 
   let overflowPath: string | undefined;
   if (
@@ -254,7 +256,7 @@ function formatWithLineNumbers(
     }
   }
 
-  if (wasTruncatedByLineCount && !limit) {
+  if (wasTruncatedByLineCount) {
     notices.push(
       `\n\n[File truncated: showing lines ${actualStartLine + 1}-${actualEndLine} of ${originalLineCount} total lines. Use offset and limit parameters to read other sections.]`,
     );

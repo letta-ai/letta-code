@@ -1,4 +1,5 @@
 import type { ConversationCreateBody, ConversationUpdateBody } from "@/backend";
+import { isRecord } from "@/utils/type-guards";
 import {
   normalizeLocalModelHandle,
   supportedConversationModelSettingsFromBody,
@@ -48,6 +49,9 @@ export function createLocalConversationRecord(
     ...(typeof bodyRecord.context_window_limit === "number"
       ? { context_window_limit: bodyRecord.context_window_limit }
       : {}),
+    ...(isRecord(bodyRecord.compaction_settings)
+      ? { compaction_settings: bodyRecord.compaction_settings }
+      : {}),
     ...(typeof bodyRecord.hidden === "boolean"
       ? { hidden: bodyRecord.hidden }
       : {}),
@@ -95,6 +99,9 @@ export function agentFreeExecutionRecord(
       !Array.isArray(conversation.model_settings)
         ? (conversation.model_settings as unknown as Record<string, unknown>)
         : {},
+    ...(conversation.compaction_settings
+      ? { compaction_settings: conversation.compaction_settings }
+      : {}),
     hidden: true,
   };
 }

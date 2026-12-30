@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { MessageCreateParams as ConversationMessageCreateParams } from "@letta-ai/letta-client/resources/conversations/messages";
+import { getBlockedPaths } from "@/permissions/org-file-policy";
 import {
   getCurrentWorkingDirectory,
   getRuntimeContext,
@@ -112,6 +113,7 @@ function computeCacheKey(components: {
 }): string {
   return [
     components.agentId ?? "",
+    JSON.stringify(getBlockedPaths().map(({ path }) => path)),
     [...components.skillSources].sort().join(","),
     components.bundledSkills
       ? [...components.bundledSkills].sort().join(",")
@@ -211,10 +213,7 @@ export function buildClientSkillsUpdateReminder(
   const added = current.filter((skill) => !previousByName.has(skill.name));
   const updated = current.filter((skill) => {
     const old = previousByName.get(skill.name);
-    return (
-      old !== undefined &&
-      (old.description !== skill.description || old.location !== skill.location)
-    );
+    return old !== undefined && old.description !== skill.description;
   });
   const removed = previous
     .filter((skill) => !currentNames.has(skill.name))

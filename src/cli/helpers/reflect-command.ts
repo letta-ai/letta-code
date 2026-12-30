@@ -42,7 +42,11 @@ export function parseReflectCommandArgs(input: string): ReflectCommandArgs {
       let instructionEnd = index + 1;
       while (instructionEnd < parts.length) {
         const instructionPart = parts[instructionEnd];
-        if (!instructionPart || isReflectCommandFlag(instructionPart)) break;
+        if (
+          instructionPart === undefined ||
+          isReflectCommandFlag(instructionPart)
+        )
+          break;
         instructionEnd += 1;
       }
       const instruction = parts
@@ -81,8 +85,12 @@ export function parseReflectCommandArgs(input: string): ReflectCommandArgs {
     }
     if (part === "--recent") {
       const raw = parts[index + 1];
-      const parsed = raw ? Number.parseInt(raw, 10) : Number.NaN;
-      if (!Number.isFinite(parsed) || parsed <= 0) {
+      const parsed = Number(raw);
+      if (
+        !/^\d+$/.test(raw ?? "") ||
+        !Number.isSafeInteger(parsed) ||
+        parsed <= 0
+      ) {
         throw new Error("Usage: /reflect --recent <positive integer>");
       }
       recentLimit = parsed;

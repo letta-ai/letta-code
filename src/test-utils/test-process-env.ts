@@ -31,6 +31,7 @@ export function createAuthenticatedCliTestEnv(
 }
 
 export const AMBIENT_LETTA_TEST_ENV_KEYS = [
+  "LETTA_WORKFLOW_COMPACTION_MODE",
   "AGENT_ID",
   "CONVERSATION_ID",
   "LETTA_ACCESS_TOKEN",

@@ -28,16 +28,13 @@ export function allocatePaste(content: string): number {
 
 export function resolvePlaceholders(text: string): string {
   if (!text) return text;
-  let result = text.replace(
-    /\[Pasted text #(\d+) \+(\d+) lines\]/g,
-    (_match, idStr) => {
+  return text
+    .replace(/↵/g, "\n")
+    .replace(/\[Pasted text #(\d+) \+(\d+) lines\]/g, (_match, idStr) => {
       const id = Number(idStr);
       const content = textRegistry.get(id);
       return content !== undefined ? content : _match;
-    },
-  );
-  result = result.replace(/↵/g, "\n");
-  return result;
+    });
 }
 
 export function extractTextPlaceholderIds(text: string): number[] {

@@ -3,6 +3,7 @@ import { getConversationId, getCurrentAgentId } from "@/agent/context";
 import { writeWireMessageAsync } from "@/stream-json-writer";
 import { waitForForegroundBashCleanup } from "@/tools/impl/bash";
 import { stopDispatchScope } from "@/tools/impl/dispatch-timeout";
+import { stopMonitorsForProcessExit } from "@/tools/impl/monitor";
 import { createProcessAbortSignal } from "@/utils/sigint-abort";
 import { DISPATCH_WORKER_ENV } from "@/utils/subagent-launch-marker";
 
@@ -41,6 +42,7 @@ async function exitInterruptedHeadless(
   sessionId: string,
   exitHeadless: ExitHeadless,
 ): Promise<never> {
+  stopMonitorsForProcessExit();
   const term = interruptSignal.reason?.message === "SIGTERM";
   const message = term ? "Interrupted by SIGTERM" : "Interrupted by SIGINT";
   if (process.env[DISPATCH_WORKER_ENV] === "1") {

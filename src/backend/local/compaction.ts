@@ -5,7 +5,7 @@ import type {
   SimpleStreamOptions,
   Tool,
 } from "@earendil-works/pi-ai";
-import { isContextOverflow } from "@earendil-works/pi-ai";
+import { isContextOverflow, isRecoverableLength } from "@earendil-works/pi-ai";
 import { isContextWindowOverflowError } from "@/backend/dev/context-window-overflow";
 import { toPiHistoryMessages } from "@/backend/dev/pi-messages";
 import {
@@ -442,7 +442,10 @@ async function runGenerateText(
   } finally {
     restoreEnv();
   }
-  if (isContextOverflow(result, resolved.model.contextWindow)) {
+  if (
+    isContextOverflow(result, resolved.model.contextWindow) ||
+    isRecoverableLength(result, options.maxTokens ?? resolved.model.maxTokens)
+  ) {
     throw new Error(result.errorMessage ?? "Context window exceeded");
   }
   if (result.stopReason === "error" || result.stopReason === "aborted") {
@@ -546,7 +549,7 @@ async function summarizeTranscript(
   } catch (error) {
     if (!isContextWindowOverflowError(error)) throw error;
     let overflowError: unknown = error;
-    let previousTranscript: string | undefined;
+    let previousTranscript = primaryTranscript;
     for (const maxChars of TRANSCRIPT_FALLBACK_MAX_CHAR_STEPS) {
       const fallbackTranscript = formatLocalMessagesForSummary(input.messages, {
         maxChars,

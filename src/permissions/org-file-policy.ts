@@ -1,8 +1,8 @@
-import { lstat, mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve, win32 } from "node:path";
 import {
   canonicalizeRoot,
+  pathExpression,
   type SandboxBackend,
   type SandboxSpec,
 } from "@/sandbox/spec";
@@ -100,26 +100,6 @@ function realPolicyPath(path: string, windows: boolean): string {
   return policyPath(canonicalizeRoot(path), true);
 }
 
-function pathExpression(pattern: string, absolute: boolean): string {
-  let source = absolute ? "^" : "/";
-  for (let i = 0; i < pattern.length; i++) {
-    const char = pattern.charAt(i);
-    if (pattern.startsWith("**/", i)) {
-      source += "(.*/)?";
-      i += 2;
-    } else if (char === "*") {
-      source += "[^/]*";
-    } else if (char === "?") {
-      source += "[^/]";
-    } else if (process.platform === "darwin" && /[a-z]/i.test(char)) {
-      source += `[${char.toLowerCase()}${char.toUpperCase()}]`;
-    } else {
-      source += char.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
-    }
-  }
-  return source + (pattern === "/" ? "" : "(/|$)");
-}
-
 export interface FilePolicyRule {
   pattern: string;
   absolute: boolean;
@@ -130,12 +110,14 @@ export interface FilePolicyRule {
 
 export function filePolicyRules(
   windows = process.platform === "win32",
+  entries = getBlockedPaths(),
+  home = process.env.HOME || homedir(),
 ): FilePolicyRule[] {
   const patterns = new Set<string>();
-  for (const entry of getBlockedPaths()) {
+  for (const entry of entries) {
     const path = entry.path.replace(/(\/\*\*)+\/?$|\/+$/g, "") || "/";
     const expanded = entry.path.startsWith("~/")
-      ? join(windows ? homedir() : process.env.HOME || homedir(), path.slice(1))
+      ? join(windows ? homedir() : home, path.slice(1))
       : path;
     const windowsAbsolute = isWindowsAbsolutePath(expanded);
     if (!windows && windowsAbsolute) continue;
@@ -149,7 +131,10 @@ export function filePolicyRules(
   }
   return [...patterns].map((pattern) => {
     const absolute = isAbsolute(pattern) || isWindowsAbsolutePath(pattern);
-    const source = pathExpression(pattern, absolute);
+    const source = pathExpression(pattern, {
+      absolute,
+      ignoreCase: process.platform === "darwin",
+    });
     return {
       pattern,
       absolute,
@@ -200,47 +185,51 @@ export function allowedProjectSettingsPath(
   return projectSettingsPath(real, scope);
 }
 
-async function ensureFileBlocker(): Promise<string> {
-  const dir = join(resolveGlobalConfigDir(), "policy");
-  const file = join(dir, "blocked-file");
-  try {
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    await writeFile(file, "", { flag: "wx", mode: 0 });
-    return file;
-  } catch (error) {
-    if (
-      !["EEXIST", "EROFS"].includes((error as NodeJS.ErrnoException).code ?? "")
-    )
-      throw error;
-  }
-  const stats = await lstat(file);
-  if (!stats.isFile() || stats.size !== 0 || (stats.mode & 0o777) !== 0)
-    throw new Error("Invalid organization file policy blocker");
-  return file;
-}
-
-export async function fileSandboxRules(
-  backend: SandboxBackend | null,
-): Promise<
-  Pick<SandboxSpec, "blockedPaths" | "blockedPathRegexes" | "fileBlocker">
-> {
+export function fileSandboxRules(
+  backend: SandboxBackend,
+  configDir = resolveGlobalConfigDir(),
+  home?: string,
+):
+  | (Pick<SandboxSpec, "blockedPaths" | "blockedPathGlobs" | "fileBlocker"> & {
+      hasRules: boolean;
+    })
+  | undefined {
+  const current = policy();
+  const child =
+    configDir !== current.dir
+      ? readPolicy(getFilePolicyPath(configDir), parseBlockedPaths, "file")
+      : undefined;
+  if (!current.present && !child) return undefined;
+  const hasRules = current.entries.length > 0 || Boolean(child?.length);
   const rules = filePolicyRules();
+  if (child) rules.push(...filePolicyRules(false, child, home));
   const blockedPaths = rules
     .filter((rule) => rule.concrete)
     .map((rule) => rule.pattern);
   if (backend === "seatbelt")
     return {
+      hasRules,
       blockedPaths,
-      blockedPathRegexes: rules
+      blockedPathGlobs: rules
         .filter((rule) => !rule.concrete)
-        .map((rule) => rule.source),
+        .map((rule) => rule.pattern),
     };
-  if (backend !== "bwrap" || !blockedPaths.length) return {};
+  if (!blockedPaths.length) return { hasRules };
   const roots = [...new Set(blockedPaths.map(canonicalizeRoot))];
+  const outer = roots.filter(
+    (path) =>
+      !roots.some(
+        (parent) =>
+          parent !== path && (parent === "/" || path.startsWith(`${parent}/`)),
+      ),
+  );
   return {
-    blockedPaths: roots.filter(
-      (path) => !roots.some((parent) => path.startsWith(`${parent}/`)),
+    hasRules,
+    blockedPaths: outer,
+    fileBlocker: join(
+      current.present ? current.dir : configDir,
+      "policy",
+      "blocked-file",
     ),
-    fileBlocker: await ensureFileBlocker(),
   };
 }

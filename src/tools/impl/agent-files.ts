@@ -7,6 +7,7 @@ import {
   type AgentFileDestination,
   uploadAgentFiles,
 } from "@/backend/api/sandbox-files";
+import { assertPathAllowed } from "@/permissions/org-file-policy";
 import {
   getCurrentWorkingDirectory,
   getRuntimeContext,
@@ -106,6 +107,7 @@ export async function validateAgentFiles(
 }
 
 async function readAgentFile(file: AgentFile) {
+  assertPathAllowed(file.source);
   const handle = await open(
     file.source,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,

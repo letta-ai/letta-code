@@ -17,6 +17,8 @@ import {
   summarizeRecentMessages,
 } from "./process-diagnostics";
 
+const RATE_LIMIT = /\b429\b|route_rps_rate_limit_exceeded/i;
+
 interface BackgroundExpectation {
   toolName: string;
   resultCount: number;
@@ -61,6 +63,7 @@ async function runBidirectionalOnce(
     let inputIndex = 0;
     let initReceived = false;
     let closing = false;
+    let rateLimited = false;
 
     const inputTypes = inputs.map((i) => {
       try {
@@ -109,6 +112,21 @@ async function runBidirectionalOnce(
         const obj: WireMessage = JSON.parse(line);
         objects.push(obj);
 
+        if (rateLimited) return;
+        if (
+          (obj.type === "error" && RATE_LIMIT.test(obj.message)) ||
+          (obj.type === "result" &&
+            obj.subtype === "error" &&
+            RATE_LIMIT.test(obj.result ?? "")) ||
+          (obj.type === "control_response" &&
+            obj.response.subtype === "error" &&
+            RATE_LIMIT.test(obj.response.error))
+        ) {
+          rateLimited = true;
+          proc.stdin?.end();
+          return;
+        }
+
         if (obj.type === "system" && obj.subtype === "init" && !initReceived) {
           initReceived = true;
           if (background && !obj.tools.includes(background.toolName)) {
@@ -137,7 +155,12 @@ async function runBidirectionalOnce(
           maybeClose();
         }
 
-        if (obj.type === "error" && hasInvalidInput) {
+        if (
+          obj.type === "error" &&
+          hasInvalidInput &&
+          initReceived &&
+          inputIndex > 0
+        ) {
           errorResponsesReceived++;
           closing = true;
           setTimeout(() => proc.stdin?.end(), 500);
@@ -146,7 +169,7 @@ async function runBidirectionalOnce(
     };
 
     const sendNextInput = () => {
-      if (inputIndex < inputs.length) {
+      if (!rateLimited && inputIndex < inputs.length) {
         proc.stdin?.write(`${inputs[inputIndex]}\n`);
         inputIndex++;
       }
@@ -174,6 +197,9 @@ async function runBidirectionalOnce(
       }
 
       const gotExpectedResults =
+        !rateLimited &&
+        initReceived &&
+        inputIndex >= inputs.length &&
         userResultsReceived >= expectedUserResults &&
         (background?.isComplete(objects) ?? true) &&
         controlResponsesReceived >= expectedControlResponses &&
@@ -269,7 +295,7 @@ async function runBidirectionalWithRetry(
   inputs: string[],
   extraArgs: string[] = [],
   timeoutMs = 180000,
-  retryOnTimeouts = 1,
+  maxRetries = 1,
   extraEnv: NodeJS.ProcessEnv = {},
   background?: BackgroundExpectation,
 ): Promise<object[]> {
@@ -290,13 +316,15 @@ async function runBidirectionalWithRetry(
         attempt: attempt + 1,
         message,
       });
+      const rateLimited = RATE_LIMIT.test(message);
       const isRetriableError =
         error instanceof Error &&
-        (error.message.includes("Timeout after") ||
+        (rateLimited ||
+          error.message.includes("Timeout after") ||
           error.message.includes(
             "before all expected responses were received",
           ));
-      if (!isRetriableError || attempt >= retryOnTimeouts) {
+      if (!isRetriableError || attempt >= maxRetries) {
         throw new Error(
           failedAttempts.length === 1
             ? message
@@ -305,9 +333,15 @@ async function runBidirectionalWithRetry(
               )}`,
         );
       }
+      if (rateLimited) {
+        const jitter = Math.floor(
+          Math.random() * Math.min(500 * 2 ** attempt, 4000),
+        );
+        await Bun.sleep(1000 + jitter);
+      }
       attempt += 1;
       console.warn(
-        `[headless-input-format] retrying after transient/incomplete run (${attempt}/${retryOnTimeouts})`,
+        `[headless-input-format] retrying after transient/incomplete run (${attempt}/${maxRetries})`,
       );
     }
   }

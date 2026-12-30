@@ -1,44 +1,28 @@
 import { debugLog, debugWarn } from "@/utils/debug";
+import {
+  __testSetSecretsMaxAgeMs,
+  clearSecretsCache,
+  initSecretsFromServer,
+  isSecretsCacheFresh,
+  readVaultId,
+} from "@/utils/secrets-store";
 import type { ListenerRuntime } from "./types";
 
-const DEFAULT_FRESHNESS_MS = 60_000;
-
-let _testFreshnessMsOverride: number | null = null;
-
 export function __testSetFreshnessMs(ms: number | null): void {
-  _testFreshnessMsOverride = ms;
-}
-
-function getFreshnessMs(): number {
-  return _testFreshnessMsOverride ?? DEFAULT_FRESHNESS_MS;
-}
-
-async function refreshSecretsForAgent(agentId: string): Promise<void> {
-  const { initSecretsFromServer } = await import("@/utils/secrets-store");
-  await initSecretsFromServer(agentId);
-  debugLog("secrets-sync", `Refreshed secrets for agent ${agentId}`);
+  __testSetSecretsMaxAgeMs(ms);
 }
 
 export function invalidateSecretsCacheForAgent(
   listener: ListenerRuntime,
-  agentId: string,
+  scopeId: string,
 ): void {
-  listener.secretsDirtyAgents.add(agentId);
+  const agentId = readVaultId(scopeId);
+  clearSecretsCache(agentId);
+  listener.secretsHydrationFreshnessByAgent.delete(agentId);
+  if (listener.secretsHydrationByAgent.has(agentId)) {
+    listener.secretsDirtyAgents.add(agentId);
+  }
   debugLog("secrets-sync", `Marked secrets cache dirty for agent ${agentId}`);
-}
-
-function isSecretsCacheFresh(
-  listener: ListenerRuntime,
-  agentId: string,
-): boolean {
-  if (listener.secretsDirtyAgents.has(agentId)) {
-    return false;
-  }
-  const lastHydrated = listener.secretsHydrationFreshnessByAgent.get(agentId);
-  if (lastHydrated === undefined) {
-    return false;
-  }
-  return Date.now() - lastHydrated < getFreshnessMs();
 }
 
 export type EnsureSecretsHydratedOptions = {
@@ -47,65 +31,52 @@ export type EnsureSecretsHydratedOptions = {
 
 export async function ensureSecretsHydratedForAgent(
   listener: ListenerRuntime,
-  agentId: string,
+  scopeId: string,
   options?: EnsureSecretsHydratedOptions,
 ): Promise<void> {
+  const agentId = readVaultId(scopeId);
   while (true) {
-    if (isSecretsCacheFresh(listener, agentId)) {
+    const lastHydrated = listener.secretsHydrationFreshnessByAgent.get(agentId);
+    if (lastHydrated !== undefined && isSecretsCacheFresh(agentId)) {
       debugLog(
         "secrets-sync",
-        `Secrets cache hit for agent ${agentId} (age ${Date.now() - (listener.secretsHydrationFreshnessByAgent.get(agentId) ?? 0)}ms)`,
+        `Secrets cache hit for agent ${agentId} (age ${Date.now() - lastHydrated}ms)`,
       );
       return;
     }
 
     const canRefreshInBackground =
-      options?.backgroundIfCached === true &&
-      !listener.secretsDirtyAgents.has(agentId) &&
-      listener.secretsHydrationFreshnessByAgent.has(agentId);
+      options?.backgroundIfCached === true && lastHydrated !== undefined;
 
-    const existing = listener.secretsHydrationByAgent.get(agentId);
-    if (existing) {
-      if (canRefreshInBackground) {
-        return;
-      }
-      await existing;
-      if (listener.secretsDirtyAgents.has(agentId)) {
-        continue;
-      }
-      return;
+    let promise = listener.secretsHydrationByAgent.get(agentId);
+    if (!promise) {
+      listener.secretsDirtyAgents.delete(agentId);
+      promise = initSecretsFromServer(agentId)
+        .then(() => {
+          if (!listener.secretsDirtyAgents.has(agentId)) {
+            listener.secretsHydrationFreshnessByAgent.set(agentId, Date.now());
+          }
+        })
+        .catch((err) => {
+          debugWarn(
+            "secrets-sync",
+            `Failed to refresh secrets for agent ${agentId}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        })
+        .finally(() => {
+          if (listener.secretsHydrationByAgent.get(agentId) === promise) {
+            listener.secretsHydrationByAgent.delete(agentId);
+          }
+        });
+
+      listener.secretsHydrationByAgent.set(agentId, promise);
     }
-
-    listener.secretsDirtyAgents.delete(agentId);
-
-    const promise = refreshSecretsForAgent(agentId)
-      .then(() => {
-        listener.secretsHydrationFreshnessByAgent.set(agentId, Date.now());
-      })
-      .catch((err) => {
-        debugWarn(
-          "secrets-sync",
-          `Failed to refresh secrets for agent ${agentId}: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      })
-      .finally(() => {
-        if (listener.secretsHydrationByAgent.get(agentId) === promise) {
-          listener.secretsHydrationByAgent.delete(agentId);
-        }
-      });
-
-    listener.secretsHydrationByAgent.set(agentId, promise);
-    if (canRefreshInBackground) {
-      debugLog(
-        "secrets-sync",
-        `Started background secrets refresh for agent ${agentId}`,
-      );
-      return;
-    }
+    if (canRefreshInBackground) return;
     await promise;
-    if (listener.secretsDirtyAgents.has(agentId)) {
-      continue;
-    }
-    return;
+    if (
+      !listener.secretsDirtyAgents.has(agentId) &&
+      !listener.secretsHydrationByAgent.has(agentId)
+    )
+      return;
   }
 }

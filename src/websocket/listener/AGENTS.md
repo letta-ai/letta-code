@@ -21,6 +21,10 @@ when a new state is genuinely required.
 The lifecycle states are complete and mutually exclusive:
 
 - `idle`: no local owner; queue work may start.
+- `recovering`: recorded work is being checked. The newest recovery owner may
+  promote it to an active approval turn. Normal message delivery can supersede
+  the lookup. A pending idle eviction waits for the last lookup to exit and
+  rechecks all idle conditions before removing the runtime.
 - `command`: a synchronous command owns the conversation.
 - `active`: a message or approval-recovery turn owns the conversation.
 - `cancelling`: the active lease was aborted; UI projects idle, but the queue

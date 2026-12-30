@@ -1,5 +1,6 @@
 type ParsedUnifiedExecOutput = {
   output: string;
+  terminationWarning?: string;
   exitCode?: number;
   sessionId?: string;
 };
@@ -16,6 +17,9 @@ function parseUnifiedExecOutput(text: string): ParsedUnifiedExecOutput | null {
     return null;
   }
 
+  const terminationWarning = metadataLines.find((line) =>
+    line.startsWith("Command was terminated"),
+  );
   const exitLine = metadataLines.find((line) =>
     line.startsWith("Process exited with code "),
   );
@@ -32,6 +36,7 @@ function parseUnifiedExecOutput(text: string): ParsedUnifiedExecOutput | null {
 
   return {
     output: lines.slice(outputIndex + 1).join("\n"),
+    terminationWarning,
     ...(Number.isFinite(exitCode) ? { exitCode } : {}),
     ...(sessionId ? { sessionId } : {}),
   };
@@ -54,6 +59,7 @@ export function formatUnifiedExecOutputForTui(
 
   const output = parsed.output.replace(/\n+$/, "");
   const prefix: string[] = [];
+  if (parsed.terminationWarning) prefix.push(parsed.terminationWarning);
   if (parsed.exitCode !== undefined && parsed.exitCode !== 0) {
     prefix.push(`Exit code: ${parsed.exitCode}`);
   }

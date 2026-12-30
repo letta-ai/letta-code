@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import WebSocket from "ws";
 import { getScopedMemoryFilesystemRoot } from "@/agent/memory-filesystem";
 import { __testSetBackend, type Backend } from "@/backend";
 import { buildSharedReminderParts } from "@/reminders/engine";
@@ -24,6 +25,7 @@ import {
   getOutboundQueueStats,
   OUTBOUND_QUEUE_LIMITS,
 } from "./outbound-wire";
+import type { ListenerTransport } from "./transport";
 import { runListenerTurnCleanup } from "./turn-cleanup";
 import { wireScopeKey } from "./wire-payload";
 
@@ -356,7 +358,13 @@ test("unresolved background repair warns immediately and the next turn suppresse
 });
 
 function holdQueue(
-  { transport, agentId, runtime }: ReturnType<typeof setupAgent>,
+  {
+    transport,
+    agentId,
+    runtime,
+  }: Pick<ReturnType<typeof setupAgent>, "agentId" | "runtime"> & {
+    transport: ListenerTransport;
+  },
   bytes = 1,
 ) {
   return enqueueOutboundFrame(transport, {
@@ -372,16 +380,33 @@ function holdQueue(
   });
 }
 
-test("a late repair warning rejected at capacity leaves the next turn active and retries on sync", async () => {
+test("a late repair warning at capacity keeps the socket open and the next turn active, then retries", async () => {
   const fixture = await startConflictedRepair();
   const { runtime, complete, cleanup, loopErrors, warnings } = fixture;
   const lease = runtime.turnLifecycle.begin({
     origin: "message",
     workingDirectory: root,
   });
-  const blocker = holdQueue(fixture, OUTBOUND_QUEUE_LIMITS.SCOPE_BYTES);
+  const socket = {
+    readyState: WebSocket.OPEN as number,
+    bufferedAmount: 0,
+    send: fixture.transport.send,
+    terminate() {
+      this.readyState = WebSocket.CLOSED;
+    },
+  };
+  const transport = socket as unknown as WebSocket;
+  fixture.listener.transport = transport;
+  const { TOTAL_BYTES, CONTROL_RESERVE, FAILURE_RESERVE } =
+    OUTBOUND_QUEUE_LIMITS;
+  const blocker = holdQueue(
+    { ...fixture, transport },
+    TOTAL_BYTES - CONTROL_RESERVE - FAILURE_RESERVE,
+  );
   expect(blocker.accepted).toBe(true);
   await complete({ success: true });
+  expect(socket.readyState).toBe(WebSocket.OPEN);
+  expect(getOutboundQueueStats(transport).queuedFrames).toBe(1);
   blocker.cancel();
   expect(loopErrors).toEqual([]);
   expect(lease.signal.aborted).toBe(false);

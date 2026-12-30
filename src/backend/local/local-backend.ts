@@ -1,4 +1,8 @@
 import {
+  estimateMessageTokens,
+  estimateTextTokens,
+} from "@earendil-works/pi-ai/utils/estimate";
+import {
   GIT_MEMORY_ENABLED_TAG,
   isMemfsOptOutCreateTags,
 } from "@/agent/agent-tags";
@@ -23,7 +27,7 @@ import {
   HeadlessBackend,
 } from "@/backend/dev/headless-backend";
 import type { HeadlessTurnExecutor } from "@/backend/dev/headless-turn-executor";
-import { toPiTools } from "@/backend/dev/pi-messages";
+import { toPiHistoryMessages, toPiTools } from "@/backend/dev/pi-messages";
 import { LocalPiModelsRuntime } from "@/backend/dev/pi-models-runtime";
 import type {
   LocalContextPressure,
@@ -32,6 +36,7 @@ import type {
 } from "@/backend/dev/pi-stream-adapter";
 import {
   contextCompactionThreshold,
+  estimateProviderPromptFloorTokens,
   type LlmEndInfo,
   type LlmStartInfo,
   type ProviderTurnInput,
@@ -500,10 +505,11 @@ export class LocalBackend extends HeadlessBackend {
     input: ProviderTurnInput,
     pressure: LocalContextPressure,
   ): Promise<LocalTurnCompaction | null> {
-    const messageTokens = estimateLocalMessageTokens(
-      this.store.listLocalMessages(input.conversationId, input.agentId),
+    const threshold = contextCompactionThreshold(pressure.contextWindow) ?? 0;
+    const maxMessageTokens = Math.min(
+      threshold - estimateProviderPromptFloorTokens(input),
+      pressure.maxMessageTokens ?? Number.POSITIVE_INFINITY,
     );
-    const fixedTokens = Math.max(0, pressure.contextTokens - messageTokens);
     const result = await runLocalPressureCompaction(() =>
       this.compactLocalConversation(
         input.conversationId,
@@ -511,7 +517,7 @@ export class LocalBackend extends HeadlessBackend {
         "context_window_limit",
         undefined,
         input,
-        (contextCompactionThreshold(pressure.contextWindow) ?? 0) - fixedTokens,
+        maxMessageTokens,
       ),
     );
     if (!result) return null;
@@ -717,8 +723,15 @@ export class LocalBackend extends HeadlessBackend {
         })
       : planLocalAllCompaction(messages);
     const keptTokens = estimateLocalMessageTokens(plan.messagesToKeep);
+    const retainedTokens =
+      settings.maxMessageTokens === undefined
+        ? keptTokens
+        : toPiHistoryMessages(plan.messagesToKeep).reduce(
+            (total, message) => total + estimateMessageTokens(message),
+            0,
+          );
     assertLocalPressureBudget(
-      keptTokens,
+      retainedTokens,
       settings.mode,
       settings.maxMessageTokens,
     );
@@ -745,12 +758,15 @@ export class LocalBackend extends HeadlessBackend {
       messages_count_after: 1 + plan.messagesToKeep.length,
       ...(source ? { summary_source: source } : {}),
     };
-    if (!slidingWindow) {
+    if (settings.maxMessageTokens !== undefined) {
+      const packed = packageLocalSummaryMessage(summary, stats, settings.mode);
       assertLocalPressureBudget(
-        stats.context_tokens_after ?? 0,
+        retainedTokens + estimateTextTokens(packed),
         settings.mode,
         settings.maxMessageTokens,
       );
+    }
+    if (!slidingWindow) {
       return finishLocalFullCompaction({
         messages,
         summary,

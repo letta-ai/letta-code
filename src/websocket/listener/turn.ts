@@ -16,12 +16,14 @@ import {
   isEmptyResponseRetryable,
   STALE_APPROVAL_RECOVERY_DENIAL_REASON,
 } from "@/agent/turn-recovery-policy";
+import { getBackend } from "@/backend";
 import {
   createBuffers,
   findLastAssistantText,
   onChunk,
   toLines,
 } from "@/cli/helpers/accumulator";
+import { saveDeliveredReminders } from "@/reminders/delivered-reminders";
 import { telemetry } from "@/telemetry";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
 import type { StopReasonType } from "@/types/protocol_v2";
@@ -300,6 +302,11 @@ async function handleIncomingMessageInner(
     if (!initialStream) {
       return;
     }
+    await saveDeliveredReminders(
+      runtime.reminderState,
+      getBackend(),
+      runtime.key,
+    );
     let stream = initialStream;
     pendingNormalizationInterruptedToolCallIds = [];
     markAwaitingAcceptedApprovalContinuationRunId(
@@ -444,8 +451,11 @@ async function handleIncomingMessageInner(
           break;
         }
         const latestErrorInfo = result.errorInfo;
-        const { errorDetail, retryErrorDetail, providerTimeout } =
-          getPostStopErrorDetails(latestErrorInfo, runErrorInfo, fallbackError);
+        const { errorDetail, providerTimeout } = getPostStopErrorDetails(
+          latestErrorInfo,
+          runErrorInfo,
+          fallbackError,
+        );
         const quotaError = latestErrorInfo ?? runErrorInfo ?? errorDetail;
         const deploymentInterrupted =
           isCloudApiDeploymentInterrupted(latestErrorInfo) ||
@@ -689,7 +699,7 @@ async function handleIncomingMessageInner(
           providerAttempts: llmApiErrorRetries,
           stopReason: (stopReason as StopReasonType) || "error",
           runId: lastRunId,
-          errorDetail: retryErrorDetail,
+          errorDetail,
           providerTimeout,
         });
         if (finishIfInterrupted(lastRunId || runtime.activeRunId)) {
@@ -701,8 +711,7 @@ async function handleIncomingMessageInner(
           const retry = await sendPostStopRetry({
             deploymentInterrupted,
             input: turnInput,
-            errorDetail: retryErrorDetail,
-            providerTimeout,
+            errorDetail,
             attempt: llmApiErrorRetries,
             socket,
             runtime,

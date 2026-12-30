@@ -8,7 +8,6 @@ import type { RunErrorInfo } from "@/agent/approval-recovery";
 import type { sendMessageStream } from "@/agent/message";
 import {
   getRetryDelayMs,
-  isProviderStreamTimeoutDetail,
   isProviderTimeoutError,
 } from "@/agent/turn-recovery-policy";
 import { getRetryStatusMessage } from "@/cli/helpers/error-formatter";
@@ -138,28 +137,16 @@ export function getPostStopErrorDetails(
     runErrorInfo?.message ||
     fallbackError ||
     null;
-  const retryErrorDetail =
-    [
-      latestErrorInfo?.detail,
-      latestErrorInfo?.message,
-      runErrorInfo?.detail,
-      runErrorInfo?.message,
-    ].find(isProviderStreamTimeoutDetail) ?? errorDetail;
   const providerTimeout =
     isProviderTimeoutError(latestErrorInfo) ||
     isProviderTimeoutError(runErrorInfo) ||
     isProviderTimeoutError({ detail: fallbackError });
-  return { errorDetail, retryErrorDetail, providerTimeout };
-}
-
-function getProviderRetryLimit(providerTimeout: boolean): number {
-  return providerTimeout ? 1 : LLM_API_ERROR_MAX_RETRIES;
+  return { errorDetail, providerTimeout };
 }
 
 async function prepareProviderRetryInput(params: {
   input: TurnInputState;
   errorDetail: string | null;
-  providerTimeout: boolean;
   attempt: number;
   socket: ListenerTransport;
   runtime: ConversationRuntime;
@@ -168,7 +155,7 @@ async function prepareProviderRetryInput(params: {
   conversationId: string;
   runId: string | null;
 }): Promise<TurnInputState> {
-  const maxAttempts = getProviderRetryLimit(params.providerTimeout);
+  const maxAttempts = LLM_API_ERROR_MAX_RETRIES;
   const delayMs = getRetryDelayMs({
     category: "transient_provider",
     attempt: params.attempt,
@@ -274,8 +261,12 @@ export async function shouldRetryPostStopTurn(params: {
       params.deploymentAttempts < CLOUD_API_DEPLOYMENT_RECOVERY_MAX_ATTEMPTS
     );
   }
-  if (params.providerAttempts >= getProviderRetryLimit(params.providerTimeout))
+  if (
+    params.providerTimeout ||
+    params.providerAttempts >= LLM_API_ERROR_MAX_RETRIES
+  ) {
     return false;
+  }
   return isRetriablePostStopError(
     params.stopReason,
     params.runId,

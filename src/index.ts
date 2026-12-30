@@ -45,7 +45,7 @@ import { startBrowserDiscoveryServer } from "./browser-discovery-server";
 import {
   extractBackendFlag,
   type ParsedCliArgs,
-  parseCliArgs,
+  parseStartupCliArgs,
   preprocessCliArgs,
   renderCliOptionsHelp,
 } from "./cli/args";
@@ -604,7 +604,7 @@ async function main(): Promise<void> {
   let values: ParsedCliArgs["values"];
   let positionals: ParsedCliArgs["positionals"];
   try {
-    const parsed = parseCliArgs(processedArgs, true);
+    const parsed = parseStartupCliArgs(processedArgs);
     values = parsed.values;
     positionals = parsed.positionals;
   } catch (error) {
@@ -848,14 +848,10 @@ async function main(): Promise<void> {
   if (!isHeadless) {
     const { startDockerVersionCheck } = await import("@/startup-docker-check");
     startDockerVersionCheck().catch(() => {});
-
-    const { cleanupOldOverflowFiles } = await import("@/tools/impl/overflow");
-    Promise.resolve().then(() => {
-      try {
-        cleanupOldOverflowFiles(process.cwd());
-      } catch {}
-    });
   }
+
+  const { startOverflowCleanup } = await import("@/tools/impl/overflow");
+  startOverflowCleanup(() => [process.cwd()]);
 
   if (command && !isHeadless) {
     console.error(`Error: Unknown command or argument "${command}"`);

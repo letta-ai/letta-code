@@ -7,6 +7,18 @@ import {
 } from "@/cron/parse-interval";
 
 describe("parseEvery", () => {
+  test.each(["23h", "1380m", "1440m", "90000s"])(
+    "%s rounds or clamps to midnight",
+    (input) => {
+      expect(parseEvery(input)?.cron).toBe("0 0 * * *");
+    },
+  );
+
+  test("long minute and second intervals use the same divisors as hours", () => {
+    expect(parseEvery("300m")).toEqual(parseEvery("5h"));
+    expect(parseEvery("18000s")).toEqual(parseEvery("5h"));
+  });
+
   test("days — rejects steps with no legal day-of-month", () => {
     expect(parseEvery("32d")).toBeNull();
   });

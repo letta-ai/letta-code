@@ -8,7 +8,7 @@ import {
   parseDreamOptions,
 } from "@/cli/subcommands/dream-args";
 import { WORKFLOW_ALLOWED_MODELS_ENV } from "@/tools/workflow/model-allowlist";
-
+import { WORKFLOW_LOCK_WORKER_EFFORT_ENV } from "@/tools/workflow/worker-effort";
 import { WORKFLOW_DEFAULT_TOOLS_ENV } from "@/tools/workflow/worker-tools";
 
 const DREAM_USAGE = `Usage: letta dream [trajectories-dir] [options]
@@ -24,12 +24,17 @@ reasoning effort with a catalog ID such as --model opus-5.5-1m-max.
                         contains {{corpus}}.
   --budget-usd <n>     Optional spending limit in USD. The run stops at the
                        limit, and the prompt asks the agent to stay within it.
+  --worker-compaction-mode <mode>  Use self_compact_all or self_compact_sliding_window
+                                   for Workflow workers only.
   --reasoning-effort <level>  Reasoning effort for the new agent, for models
                               whose catalog ID has no effort tier (for example
                               BYOK handles such as lc-openrouter/qwen/qwen4-max).
   --allowed-worker-models <ids>  Comma-separated models that Workflow workers
                                  may use. Defaults to the dreaming agent's own
                                  model; any other worker model is rejected.
+  --lock-worker-effort  Ignore Workflow effort overrides. Workers on the dream
+                        model inherit the parent's reasoning settings. Other
+                        workers keep their model's preset settings, if any.
   --worker-tools <names>  Comma-separated default tools for Workflow workers
                           when the Workflow supplies no tool list.
                           Defaults to Bash, Read, Write, Edit.`;
@@ -59,14 +64,17 @@ export function expandDreamCommand(args: string[]): string[] {
     process.exit(0);
   }
   const dir = first && !first.startsWith("-") ? first : undefined;
+  const parsed = parseDreamOptions(dir ? options : args.slice(1));
+  if ("error" in parsed) usageError(parsed.error);
   const {
     budget,
     promptFile,
     reasoningEffort,
     allowedWorkerModels,
+    lockWorkerEffort,
     workerTools,
     rest,
-  } = parseDreamOptions(dir ? options : args.slice(1));
+  } = parsed;
   if (!dir && promptFile === undefined) {
     console.log(DREAM_USAGE);
     process.exit(1);
@@ -80,6 +88,12 @@ export function expandDreamCommand(args: string[]): string[] {
     process.env.LETTA_DREAM_REASONING_EFFORT = reasoningEffort;
   }
   process.env[WORKFLOW_ALLOWED_MODELS_ENV] = allowedWorkerModels;
+  if (
+    lockWorkerEffort ||
+    process.env[WORKFLOW_LOCK_WORKER_EFFORT_ENV] === "1"
+  ) {
+    process.env[WORKFLOW_LOCK_WORKER_EFFORT_ENV] = "1";
+  }
   const tools = (workerTools ?? "Bash,Read,Write,Edit")
     .split(",")
     .map((tool) => tool.trim());

@@ -69,6 +69,8 @@ function renderedCaret(frames: string[]): number | null {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 40));
 
 interface Observed {
+  changes: string[];
+  moves: number[];
   value: string;
   caret: number | null;
   renderedCaret: number | null;
@@ -80,11 +82,13 @@ function Harness({ observed }: { observed: Observed }) {
     <PasteAwareTextInput
       value={value}
       onChange={(next) => {
+        observed.changes.push(next);
         observed.value = next;
         setValue(next);
       }}
       onSubmit={() => {}}
       onCursorMove={(offset) => {
+        observed.moves.push(offset);
         observed.caret = offset;
       }}
       focus
@@ -93,7 +97,13 @@ function Harness({ observed }: { observed: Observed }) {
 }
 
 async function typeInReads(groups: string[][]): Promise<Observed> {
-  const observed: Observed = { value: "", caret: null, renderedCaret: null };
+  const observed: Observed = {
+    changes: [],
+    moves: [],
+    value: "",
+    caret: null,
+    renderedCaret: null,
+  };
   const stdin = new MultiReadStdin();
   const stdout = new CaptureStream() as CaptureStream & NodeJS.WriteStream;
   const previousLevel = chalk.level;
@@ -135,5 +145,69 @@ describe("PasteAwareTextInput multi-read input commits (#4493)", () => {
     expect(observed.value).toBe("abc");
     expect(observed.caret).toBe(3);
     expect(observed.renderedCaret).toBe(3);
+  });
+});
+
+describe("PasteAwareTextInput word shortcuts", () => {
+  test.each([
+    ["CSI-u Ctrl+W", "\x1b[119;5u"],
+    ["CSI-u Ctrl+Backspace", "\x1b[127;5u"],
+    ["CSI-u Alt+Backspace", "\x1b[127;3u"],
+    ["modifyOtherKeys Ctrl+W", "\x1b[27;5;119~"],
+    ["modifyOtherKeys Ctrl+Backspace", "\x1b[27;5;127~"],
+    ["modifyOtherKeys Alt+Backspace", "\x1b[27;3;127~"],
+    ["legacy Ctrl+W", "\x17"],
+    ["legacy Alt+Backspace", "\x1b\x7f"],
+    ["legacy Alt+BS", "\x1b\b"],
+  ])("%s deletes only the previous word", async (_, sequence) => {
+    const observed = await typeInReads([
+      ["one two three"],
+      ["\x1bb"],
+      [sequence],
+    ]);
+    expect(observed.changes).toEqual(["one two three", "one three"]);
+    expect(observed.caret).toBe(4);
+  });
+
+  test.each([
+    ["CSI-u Alt+B", "\x1b[98;3u"],
+    ["modifyOtherKeys Alt+B", "\x1b[27;3;98~"],
+    ["Ctrl+Left", "\x1b[1;5D"],
+    ["Alt+Left", "\x1b[1;3D"],
+  ])("%s moves back one word", async (_, sequence) => {
+    const observed = await typeInReads([["one two three"], [sequence], ["!"]]);
+    expect(observed.value).toBe("one two !three");
+    expect(observed.moves).not.toContain(12);
+  });
+
+  test.each([
+    ["CSI-u Alt+F", "\x1b[102;3u"],
+    ["modifyOtherKeys Alt+F", "\x1b[27;3;102~"],
+    ["Ctrl+Right", "\x1b[1;5C"],
+    ["Alt+Right", "\x1b[1;3C"],
+  ])("%s moves forward one word", async (_, sequence) => {
+    const observed = await typeInReads([
+      ["one two three"],
+      ["\x01"],
+      [sequence],
+      ["!"],
+    ]);
+    expect(observed.value).toBe("one !two three");
+    expect(observed.moves).not.toContain(1);
+  });
+
+  test("legacy Ctrl+H still deletes a single character", async () => {
+    const observed = await typeInReads([["one two"], ["\x08"]]);
+    expect(observed.value).toBe("one tw");
+    expect(observed.caret).toBe(6);
+  });
+
+  test("CSI-u release events do not repeat a deletion", async () => {
+    const observed = await typeInReads([
+      ["one two"],
+      ["\x1b[119;5:1u"],
+      ["\x1b[119;5:3u"],
+    ]);
+    expect(observed.value).toBe("one ");
   });
 });

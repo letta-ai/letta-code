@@ -172,13 +172,7 @@ export function createInboundDebouncer<T>(
         await reservedTask.task;
         return;
       }
-      if (keyChains.has(key)) {
-        await enqueueKeyTask(key, async () => {
-          await runFlush([item]);
-        });
-        return;
-      }
-      await runFlush([item]);
+      await enqueueKeyTask(key, () => runFlush([item]));
       return;
     }
 

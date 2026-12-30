@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { createDraftPlaceholderDiscards } from "@/cli/helpers/draft-placeholder-discards";
-import { allocateImage, getImage } from "@/cli/helpers/paste-registry";
+import {
+  allocateImage,
+  allocatePaste,
+  buildMessageContentFromDisplay,
+  getImage,
+} from "@/cli/helpers/paste-registry";
 
 function allocateDraftImage(): { id: number; display: string } {
   const id = allocateImage({ data: "iVBORw0KGgo=", mediaType: "image/png" });
@@ -46,4 +51,19 @@ describe("dropped draft holders", () => {
     discards.release(parked.display, ["git status", "", null]);
     expect(getImage(parked.id)).toBeUndefined();
   });
+});
+
+test("a retained paste keeps literal arrows when the composer submits line breaks", () => {
+  const id = allocatePaste("one↵two\nthree");
+  const paste = `[Pasted text #${id} +2 lines]`;
+  const draft = `before↵${paste}↵after`;
+  const discards = createDraftPlaceholderDiscards();
+  discards.release(paste, [draft]);
+  try {
+    expect(buildMessageContentFromDisplay(draft)).toEqual([
+      { type: "text", text: "before\none↵two\nthree\nafter" },
+    ]);
+  } finally {
+    discards.release(draft, []);
+  }
 });

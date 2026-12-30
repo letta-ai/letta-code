@@ -12,16 +12,13 @@ export async function spawnCodexTransport(
   const controller = new AbortController();
   const { process: child, completion } = await spawnManagedWorkloadProcess(
     "codex",
-    [...(options.configArgs ?? []), "app-server", "--stdio"],
+    [...(options.configArgs ?? []), "app-server"],
     {
       ...options,
       signal: controller.signal,
     },
   );
-  if (onStartError) {
-    child.stdin.on("error", () => {});
-    child.once("error", onStartError);
-  }
+  if (onStartError) child.once("error", onStartError);
   return {
     stdin: child.stdin,
     stdout: child.stdout,

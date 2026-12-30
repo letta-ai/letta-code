@@ -41,6 +41,7 @@ export interface RuntimeStartCommand {
   force_device_status?: boolean;
   wait_for_replay?: boolean;
   teleport_id?: string;
+  preserve_external_tools?: boolean;
   external_tools?: readonly RuntimeStartExternalToolsGroup[];
   tool_policy?: RuntimeToolPolicy;
 }
@@ -53,6 +54,7 @@ export interface RuntimeStartResponseMessage {
   agent: AgentState | null;
   conversation: Conversation | null;
   execution_settings?: RuntimeExecutionSettings;
+  preserved_external_tools?: boolean;
   created: { agent: boolean; conversation: boolean };
   error?: string;
 }

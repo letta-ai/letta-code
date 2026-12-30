@@ -211,7 +211,7 @@ import { subagentExecutionSettings } from "./runtime-execution-settings";
 import { settingsManager, shouldPersistSessionState } from "./settings-manager";
 import { writeWireMessage, writeWireMessageAsync } from "./stream-json-writer";
 import { shutdownBackgroundMemoryTasks } from "./tools/impl/memory-task-lifecycle";
-import { shutdownMonitors } from "./tools/impl/monitor";
+import * as monitors from "./tools/impl/monitor";
 import {
   analyzeToolApproval,
   type ExternalToolDefinition,
@@ -536,13 +536,12 @@ async function sendScopedApprovalMessages(params: {
 }
 
 async function flushAndExit(code: number): Promise<never> {
-  await shutdownMonitors();
+  await monitors.shutdownMonitors();
   const flushWritable = (stream: NodeJS.WriteStream): Promise<void> =>
     new Promise((resolve) => {
       if (stream.destroyed || stream.writableEnded) return resolve();
       stream.write("", () => resolve());
     });
-
   await closeClientMcpServers();
   const flushed = Promise.allSettled([
     flushWritable(process.stdout),
@@ -550,7 +549,6 @@ async function flushAndExit(code: number): Promise<never> {
   ]);
   if (code === 143) await waitForTerminationOutput(flushed);
   else await flushed;
-
   process.exit(code);
 }
 
@@ -1487,6 +1485,7 @@ export async function handleHeadlessCommand(
     code: number,
     exitReason: string,
   ): Promise<never> => {
+    monitors.stopMonitorsForProcessExit();
     try {
       if (!headlessConversationClosed) {
         headlessConversationClosed = true;
@@ -2934,6 +2933,7 @@ async function runBidirectionalMode(
     code: number,
     exitReason: string,
   ): Promise<never> => {
+    monitors.stopMonitorsForProcessExit();
     try {
       if (!headlessConversationClosed) {
         headlessConversationClosed = true;

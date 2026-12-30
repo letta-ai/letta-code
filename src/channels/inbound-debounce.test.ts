@@ -73,6 +73,28 @@ describe("createInboundDebouncer", () => {
     expect(flushOrder).toEqual(["a", "immediate-1"]);
   });
 
+  test("immediate deliveries block later immediate and buffered work only on their own key", async () => {
+    const blocker = defer();
+    const debouncer = createInboundDebouncer<Item>({
+      debounceMs: 1000,
+      buildKey: (item) => item.key,
+      shouldDebounce: (item) => item.value === "buffered",
+      onFlush: async (items) => {
+        if (items[0]?.value === "first") await blocker.promise;
+        flushed.push(items.map((item) => item.value));
+      },
+    });
+
+    const first = debouncer.enqueue({ key: "a", value: "first" });
+    const second = debouncer.enqueue({ key: "a", value: "second" });
+    await debouncer.enqueue({ key: "a", value: "buffered" });
+    const buffered = debouncer.flushKey("a");
+    await debouncer.enqueue({ key: "b", value: "other" });
+    blocker.resolve();
+    await Promise.all([first, second, buffered]);
+    expect(flushed).toEqual([["other"], ["first"], ["second"], ["buffered"]]);
+  });
+
   test("maxTrackedKeys saturation falls back to immediate keyed work", async () => {
     const debouncer = createInboundDebouncer<Item>({
       debounceMs: 1000,
