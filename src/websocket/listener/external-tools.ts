@@ -29,6 +29,7 @@ import { debugLog } from "@/utils/debug";
 import { GroupedMap } from "@/utils/grouped-map";
 import {
   createConnectionRequestKey,
+  inlineToolOwner,
   reconnectingListenerOrdinal,
 } from "@/websocket/listener/connection";
 import { getConversationRuntimeKey } from "@/websocket/listener/runtime";
@@ -186,14 +187,14 @@ function toExternalToolDefinition(
   connectionId: ListenerConnectionId,
   runtimeScope: RuntimeScope<string | null>,
   group: RuntimeStartExternalToolsGroup,
-  inlineConnectionOrdinal?: number,
+  inlineToolOwner?: string,
 ): ExternalToolDefinition {
   const toolDefinition: ExternalToolDefinition = {
     name: tool.name,
     connectionId,
     supportsCancellation:
       group.capabilities?.external_tool_call_cancel === true,
-    ...(inlineConnectionOrdinal === undefined
+    ...(inlineToolOwner === undefined
       ? {
           registrationKey: getToolRegistrationKey(
             connectionId,
@@ -201,7 +202,7 @@ function toExternalToolDefinition(
             tool.name,
           ),
         }
-      : { inlineConnectionOrdinal }),
+      : { inlineToolOwner }),
     ...(tool.label !== undefined ? { label: tool.label } : {}),
     description: tool.description,
     parameters: tool.parameters,
@@ -227,22 +228,25 @@ export function bindInlineExternalTools(
   input?: {
     connectionId?: ListenerConnectionId;
     externalTools?: InlineExternalTools;
+    inlineToolOwner?: string;
   },
 ): TurnLease["inlineExternalTools"] {
   if (!input?.externalTools) return undefined;
   const { connectionId, externalTools: group } = input;
-  if (!connectionId) return new Map();
   const { listener, inlineToolCache: cached } = runtime;
-  const ordinal =
-    listener.connections.get(connectionId)?.ordinal ??
-    reconnectingListenerOrdinal(listener, connectionId);
-  if (ordinal === undefined) return new Map();
+  const owner = input.inlineToolOwner;
+  if (
+    !connectionId ||
+    !owner ||
+    owner !== inlineToolOwner(listener, connectionId)
+  )
+    return;
   if (
     cached?.hash === group.hash &&
     cached.connectionId === connectionId &&
-    cached.ordinal === ordinal
+    cached.inlineToolOwner === owner
   )
-    return cached.tools;
+    return cached;
   const scope = {
     agent_id: runtime.agentId,
     conversation_id: runtime.conversationId,
@@ -257,12 +261,17 @@ export function bindInlineExternalTools(
         connectionId,
         scope,
         group,
-        ordinal,
+        owner,
       ),
     );
   }
-  runtime.inlineToolCache = { hash: group.hash, connectionId, ordinal, tools };
-  return tools;
+  runtime.inlineToolCache = {
+    hash: group.hash,
+    connectionId,
+    inlineToolOwner: owner,
+    tools,
+  };
+  return runtime.inlineToolCache;
 }
 
 export function installExternalToolBridge(
@@ -292,11 +301,11 @@ export function installExternalToolBridge(
             conversation.turnLifecycle.isCurrent(lease) && !lease.signal.aborted
         : undefined;
     const registrationKey = context?.tool.registrationKey;
-    const inlineOrdinal = context?.tool.inlineConnectionOrdinal;
+    const inlineOwner = context?.tool.inlineToolOwner;
     const controller = () =>
       registrationKey
         ? connectionIdByRegistrationKey.get(runtime)?.get(registrationKey)
-        : inlineOrdinal !== undefined
+        : inlineOwner !== undefined
           ? context?.tool.connectionId
           : undefined;
     const connectionId = controller();
@@ -333,7 +342,8 @@ export function installExternalToolBridge(
     const connection = runtime.connections.get(connectionId);
     if (
       !connection ||
-      (inlineOrdinal !== undefined && connection.ordinal !== inlineOrdinal) ||
+      (inlineOwner !== undefined &&
+        inlineToolOwner(runtime, connectionId) !== inlineOwner) ||
       !isListenerTransportOpen(connection.writer) ||
       (ordinal !== undefined &&
         (connection.ordinal !== ordinal || !connection.initialized))
@@ -584,11 +594,20 @@ export function resolveRuntimeToolOwner(
   runtime: ListenerRuntime,
   runtimeScope: RuntimeScope<string | null>,
   submittingConnectionId?: ListenerConnectionId,
+  inline?: TurnLease["inlineExternalTools"],
 ): { connectionId?: ListenerConnectionId; toolPolicy?: RuntimeToolPolicy } {
   const registeredTools = registeredToolsByRuntime.get(runtime);
   const runtimeKey = getRuntimeKey(runtimeScope);
   const registrationFor = (connectionId: ListenerConnectionId) =>
     registeredTools?.get(createConnectionRequestKey(connectionId, runtimeKey));
+  if (inline) {
+    const { connectionId } = inline;
+    const registration =
+      inline.inlineToolOwner === inlineToolOwner(runtime, connectionId)
+        ? registrationFor(connectionId)
+        : undefined;
+    return { connectionId, toolPolicy: registration?.toolPolicy };
+  }
   const submitterRegistration =
     submittingConnectionId !== undefined
       ? registrationFor(submittingConnectionId)
@@ -635,10 +654,11 @@ export function resolveRuntimeToolContextOptions(
   connectionId?: ListenerConnectionId,
   overrides: TurnToolSelection = {},
 ) {
-  const owner = resolveRuntimeToolOwner(runtime, scope, connectionId);
+  const inline = lease.inlineExternalTools;
+  const owner = resolveRuntimeToolOwner(runtime, scope, connectionId, inline);
   const selection = resolveTurnToolSelection(overrides, owner.toolPolicy);
   return {
-    inlineExternalTools: lease.inlineExternalTools,
+    inlineExternalTools: inline?.tools,
     externalToolOwnerConnectionId: owner.connectionId,
     externalToolAgentId: scope.agent_id,
     clientToolset: selection.clientToolset,

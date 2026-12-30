@@ -127,3 +127,94 @@ describe("queue noCoalesce batching", () => {
     expect(second?.queuedTurn.connectionId).toBe("client-b");
   });
 });
+
+const v1 = {
+  hash: "v1",
+  tools: [
+    { name: "lookup", description: "Lookup", parameters: { type: "object" } },
+  ],
+};
+const v2 = { ...v1, hash: "v2" };
+const cleared = { hash: "cleared", tools: [] };
+
+function queuedInput(
+  id: string,
+  externalTools?: IncomingMessage["externalTools"],
+) {
+  return {
+    ...bridgeMessage(id, id),
+    noCoalesce: false,
+    connectionId: "client",
+    inlineToolOwner: "session:1",
+    externalTools,
+  };
+}
+
+test("batches split on omitted, changed and explicitly cleared tool groups", () => {
+  const runtime = getOrCreateScopedRuntime(
+    createRuntime(),
+    "agent-1",
+    "conv-1",
+  );
+  const groups = [undefined, v1, v1, v2, v1, cleared, undefined];
+  for (const [index, group] of groups.entries())
+    expect(
+      enqueueInboundUserMessage(runtime, queuedInput(String(index), group)),
+    ).toBe(true);
+  for (const [index, group] of [
+    undefined,
+    v1,
+    v2,
+    v1,
+    cleared,
+    undefined,
+  ].entries()) {
+    const batch = consumeQueuedTurn(runtime)?.queuedTurn;
+    expect(batch?.messages).toHaveLength(index === 1 ? 2 : 1);
+    expect(batch?.externalTools).toEqual(group);
+  }
+  expect(consumeQueuedTurn(runtime)).toBeNull();
+});
+
+test("steering and approval continuations only drain inputs matching the active tool owner and hash", () => {
+  const runtime = getOrCreateScopedRuntime(
+    createRuntime(),
+    "agent-1",
+    "conv-1",
+  );
+  const turn = { origin: "message", workingDirectory: process.cwd() } as const;
+  const plain = runtime.turnLifecycle.begin(turn);
+  enqueueInboundUserMessage(runtime, queuedInput("first", v1));
+  expect(consumeQueuedTurn(runtime, { continuation: true })).toBeNull();
+  runtime.turnLifecycle.finish(plain, "end_turn");
+  const begin = () =>
+    runtime.turnLifecycle.begin({
+      ...turn,
+      inlineExternalTools: {
+        hash: v1.hash,
+        connectionId: "client",
+        inlineToolOwner: "session:1",
+        tools: new Map(),
+      },
+    });
+  let active = begin();
+  expect(
+    consumeQueuedTurn(runtime, { continuation: true })?.queuedTurn
+      .externalTools,
+  ).toEqual(v1);
+  for (const input of [
+    queuedInput("omitted"),
+    queuedInput("changed", v2),
+    queuedInput("clear", cleared),
+    { ...queuedInput("replacement", v1), inlineToolOwner: "session:2" },
+    { ...queuedInput("other", v1), connectionId: "other" },
+  ]) {
+    enqueueInboundUserMessage(runtime, input);
+    expect(consumeQueuedTurn(runtime)).toBeNull();
+    expect(consumeQueuedTurn(runtime, { continuation: true })).toBeNull();
+    runtime.turnLifecycle.finish(active, "end_turn");
+    expect(consumeQueuedTurn(runtime)?.queuedTurn.messages).toHaveLength(1);
+    active = begin();
+  }
+  runtime.turnLifecycle.finish(active, "end_turn");
+});

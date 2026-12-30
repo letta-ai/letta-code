@@ -17,7 +17,7 @@ export interface ExternalToolDefinition {
   parallelSafe?: boolean;
   registrationKey?: string;
   connectionId?: string;
-  inlineConnectionOrdinal?: number;
+  inlineToolOwner?: string;
   supportsCancellation?: boolean;
   runtime?: {
     agentId?: string;

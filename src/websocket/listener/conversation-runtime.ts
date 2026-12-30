@@ -1,6 +1,9 @@
 import { type QueueItem, QueueRuntime } from "@/queue/queue-runtime";
 import { debugWarn } from "@/utils/debug";
-import { getSubscribedListenerConnections } from "@/websocket/listener/connection";
+import {
+  getSubscribedListenerConnections,
+  inlineToolOwner,
+} from "@/websocket/listener/connection";
 import {
   getQueueItemScope,
   getQueueItemsScope,
@@ -363,19 +366,29 @@ export function restoreDurableQueuedInputs(
     );
     if (alreadyRestored || isQueuedInputHandoffHeld(runtime, payload.identity))
       continue;
-    const replayOwner = listener.acceptedInputDispositionLedger?.journal
-      ? getSubscribedListenerConnections(listener, {
-          agent_id: payload.scope.agentId,
-          conversation_id: payload.scope.conversationId,
-        })[0]
-      : [...listener.connections.values()].find(
-          (connection) =>
-            connection.initialized && connection.subscriptions.has(runtime.key),
-        );
+    const input = payload.incoming;
+    let connectionId: string | undefined;
+    if (input.externalTools) {
+      if (
+        input.inlineToolOwner &&
+        input.inlineToolOwner === inlineToolOwner(listener, input.connectionId)
+      )
+        connectionId = input.connectionId;
+    } else if (listener.acceptedInputDispositionLedger?.journal) {
+      connectionId = getSubscribedListenerConnections(listener, {
+        agent_id: payload.scope.agentId,
+        conversation_id: payload.scope.conversationId,
+      })[0]?.id;
+    } else {
+      connectionId = [...listener.connections.values()].find(
+        (connection) =>
+          connection.initialized && connection.subscriptions.has(runtime.key),
+      )?.id;
+    }
     const incoming = {
-      ...payload.incoming,
+      ...input,
       ...(disposition === "started" ? { noCoalesce: true } : {}),
-      connectionId: replayOwner?.id,
+      connectionId,
       durableInputIdentities: [payload.identity],
     };
     if (

@@ -13,7 +13,12 @@ export type TurnInterruptionCause = "explicit_user" | "transport";
 export type TurnLease = Readonly<{
   id: string;
   signal: AbortSignal;
-  inlineExternalTools?: ReadonlyMap<string, ExternalToolDefinition>;
+  inlineExternalTools?: Readonly<{
+    hash: string;
+    connectionId: string;
+    inlineToolOwner: string;
+    tools: ReadonlyMap<string, ExternalToolDefinition>;
+  }>;
 }>;
 
 type IdleTurnState = {

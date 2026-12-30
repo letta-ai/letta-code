@@ -312,6 +312,10 @@ function selectQueuedItems(
     return null;
   }
 
+  const lease = runtime.turnLifecycle.currentLease;
+  const first = runtime.queuedMessagesByItemId.get(firstQueuedItem.id);
+  const inline = lease ? lease.inlineExternalTools : first?.externalTools;
+  const owner = lease ? lease.inlineExternalTools : first;
   let queueLen = 0;
   let hasMessage = false;
   let hasTaskNotification = false;
@@ -332,6 +336,13 @@ function selectQueuedItems(
       break;
     }
     const incoming = runtime.queuedMessagesByItemId.get(item.id);
+    if (
+      incoming?.externalTools?.hash !== inline?.hash ||
+      (inline &&
+        (incoming?.connectionId !== owner?.connectionId ||
+          incoming?.inlineToolOwner !== owner?.inlineToolOwner))
+    )
+      break;
     if (incoming?.clientPreferences !== undefined) {
       const preferences = JSON.stringify(
         normalizeClientPreferences(incoming.clientPreferences),

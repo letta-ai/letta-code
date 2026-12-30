@@ -9,6 +9,7 @@ import {
 import type { ExternalToolCallRequestMessage } from "@/types/protocol_v2";
 import {
   closeListenerConnection,
+  inlineToolOwner,
   markListenerConnectionInitialized,
   openListenerConnection,
   suspendListenerConnection,
@@ -259,6 +260,7 @@ describe("external tool calls across a websocket reconnect", () => {
     const bind = () =>
       bindInlineExternalTools(conversation, {
         connectionId: CONNECTION_ID,
+        inlineToolOwner: inlineToolOwner(runtime, CONNECTION_ID),
         externalTools: {
           hash: "v1",
           tools: [
@@ -275,7 +277,7 @@ describe("external tool calls across a websocket reconnect", () => {
     const inlineExternalTools = bind();
     expect(bind()).toBe(inlineExternalTools);
     const { contextId } = await prepareToolExecutionContextForModel(undefined, {
-      inlineExternalTools,
+      inlineExternalTools: inlineExternalTools?.tools,
       runtimeContext: {
         agentId: conversation.agentId,
         conversationId: conversation.conversationId,
@@ -290,7 +292,7 @@ describe("external tool calls across a websocket reconnect", () => {
       throw new Error("Missing lookup executor");
     closeListenerConnection(runtime, CONNECTION_ID);
     const replacement = open();
-    expect(bind()?.get("lookup")).not.toBe(tool);
+    expect(bind()?.tools.get("lookup")).not.toBe(tool);
     await expect(
       context.externalExecutor("call-old", "lookup", {}, { tool }),
     ).rejects.toThrow("not connected");

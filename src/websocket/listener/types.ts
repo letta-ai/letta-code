@@ -108,6 +108,7 @@ export interface IncomingMessage {
   processOwnedTurn?: boolean;
   imageFailureMode?: "strict" | "drop";
   externalTools?: InlineExternalTools;
+  inlineToolOwner?: string;
   clientToolAllowlist?: string[];
   clientToolset?: ClientToolsetConfig;
   clientPreferences?: import("@/types/client-preferences").ClientPreferences;
@@ -385,12 +386,7 @@ export type ConversationRuntime = {
   currentToolset: ToolsetName | null;
   currentToolsetPreference: ToolsetPreference;
   currentLoadedTools: string[];
-  inlineToolCache?: {
-    hash: string;
-    connectionId: ListenerConnectionId;
-    ordinal: number;
-    tools: NonNullable<TurnLease["inlineExternalTools"]>;
-  };
+  inlineToolCache?: TurnLease["inlineExternalTools"];
   currentAvailableSkills: AvailableSkillSummary[];
   transientChannelRuntimeTools: boolean;
   pendingApprovalBatchByToolCallId: Map<string, string>;
