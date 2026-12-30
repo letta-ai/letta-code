@@ -1,7 +1,9 @@
 import {
+  clearSubagentsByIds,
   getSubagentByToolCallId,
   getSubagents,
   getSubagentToolCount,
+  updateSubagent,
 } from "@/agent/subagent-state";
 import type { StaticSubagent } from "@/cli/components/SubagentGroupStatic.js";
 import type { Line } from "./accumulator.js";
@@ -97,7 +99,7 @@ export function collectFinishedTaskToolCalls(
   return finished;
 }
 
-export function createSubagentGroupItem(
+export function commitSubagentGroup(
   taskToolCalls: TaskToolCallInfo[],
 ): SubagentGroupItem {
   const agents: StaticSubagent[] = [];
@@ -123,6 +125,16 @@ export function createSubagentGroupItem(
       });
     }
   }
+
+  const terminalIds: string[] = [];
+  for (const agent of agents) {
+    if (agent.status === "running") {
+      updateSubagent(agent.id, { silent: true });
+    } else {
+      terminalIds.push(agent.id);
+    }
+  }
+  clearSubagentsByIds(terminalIds);
 
   return {
     kind: "subagent_group",
