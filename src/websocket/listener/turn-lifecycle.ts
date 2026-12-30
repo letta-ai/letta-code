@@ -1,3 +1,4 @@
+import type { ExternalToolDefinition } from "@/tools/external-tool-types";
 import { releaseToolExecutionContext } from "@/tools/tool-context-retention";
 import type { LoopStatus, StopReasonType } from "@/types/protocol_v2";
 
@@ -12,6 +13,7 @@ export type TurnInterruptionCause = "explicit_user" | "transport";
 export type TurnLease = Readonly<{
   id: string;
   signal: AbortSignal;
+  inlineExternalTools?: ReadonlyMap<string, ExternalToolDefinition>;
 }>;
 
 type IdleTurnState = {
@@ -228,6 +230,7 @@ export class TurnLifecycle {
 
   begin(options: {
     recoveryOwner?: symbol;
+    inlineExternalTools?: TurnLease["inlineExternalTools"];
     origin: TurnOrigin;
     workingDirectory: string;
     initialStatus?: ActiveTurnLoopStatus;
@@ -256,6 +259,7 @@ export class TurnLifecycle {
     const lease = Object.freeze({
       id: this.#createId(),
       signal: abortController.signal,
+      inlineExternalTools: options.inlineExternalTools,
     });
     this.#state = {
       kind: "active",

@@ -105,6 +105,7 @@ export async function replaySyncStateForRuntime(
       {
         onStatusChange: opts?.onStatusChange,
         connectionId: opts?.connectionId,
+        externalTools: opts?.externalTools,
         dependencies: opts?.recoveredContinuationDependencies,
         onLeaseAcquired: () => {
           signalLeaseReady();

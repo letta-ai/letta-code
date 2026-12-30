@@ -61,6 +61,7 @@ export function createIncomingMessage(
     connectionId,
     agentId: scope.agent_id,
     conversationId: scope.conversation_id,
+    externalTools: payload.external_tools,
     clientToolAllowlist: payload.client_tool_allowlist,
     clientToolset: payload.client_toolset,
     clientPreferences: payload.client_preferences,

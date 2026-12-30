@@ -30,6 +30,7 @@ import type {
   ClientToolsetConfig,
   ControlRequest,
   ExternalToolCallResult,
+  InlineExternalTools,
   LoopStatus,
   RuntimeScope,
   StopReasonType,
@@ -90,6 +91,7 @@ export interface StartListenerOptions {
 export type SyncReplayOptions = {
   recoverApprovals?: boolean;
   resumeInterruptedTurn?: boolean;
+  externalTools?: InlineExternalTools;
   forceDeviceStatus?: boolean;
   onStatusChange?: StartListenerOptions["onStatusChange"];
   connectionId?: string;
@@ -105,6 +107,7 @@ export interface IncomingMessage {
   noCoalesce?: boolean;
   processOwnedTurn?: boolean;
   imageFailureMode?: "strict" | "drop";
+  externalTools?: InlineExternalTools;
   clientToolAllowlist?: string[];
   clientToolset?: ClientToolsetConfig;
   clientPreferences?: import("@/types/client-preferences").ClientPreferences;
@@ -382,6 +385,12 @@ export type ConversationRuntime = {
   currentToolset: ToolsetName | null;
   currentToolsetPreference: ToolsetPreference;
   currentLoadedTools: string[];
+  inlineToolCache?: {
+    hash: string;
+    connectionId: ListenerConnectionId;
+    ordinal: number;
+    tools: NonNullable<TurnLease["inlineExternalTools"]>;
+  };
   currentAvailableSkills: AvailableSkillSummary[];
   transientChannelRuntimeTools: boolean;
   pendingApprovalBatchByToolCallId: Map<string, string>;

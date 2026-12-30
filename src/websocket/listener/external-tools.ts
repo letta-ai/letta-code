@@ -19,6 +19,7 @@ import type {
   ExternalToolCallRequestMessage,
   ExternalToolCallResponseCommand,
   ExternalToolDefinitionPayload,
+  InlineExternalTools,
   RuntimeExternalToolsUpdateGroup,
   RuntimeScope,
   RuntimeStartExternalToolsGroup,
@@ -33,10 +34,12 @@ import {
 import { getConversationRuntimeKey } from "@/websocket/listener/runtime";
 import { isListenerTransportOpen } from "@/websocket/listener/transport";
 import type {
+  ConversationRuntime,
   ListenerConnectionId,
   ListenerConnectionState,
   ListenerRuntime,
 } from "@/websocket/listener/types";
+import type { TurnLease } from "./turn-lifecycle";
 import { encodeWireJson, sendWirePayload } from "./wire-payload";
 
 const EXTERNAL_TOOL_CALL_TIMEOUT_MS = 5 * 60 * 1000;
@@ -182,21 +185,29 @@ function toExternalToolDefinition(
   tool: ExternalToolDefinitionPayload,
   connectionId: ListenerConnectionId,
   runtimeScope: RuntimeScope<string | null>,
+  group: RuntimeStartExternalToolsGroup,
+  inlineConnectionOrdinal?: number,
 ): ExternalToolDefinition {
   const toolDefinition: ExternalToolDefinition = {
     name: tool.name,
     connectionId,
+    supportsCancellation:
+      group.capabilities?.external_tool_call_cancel === true,
+    ...(inlineConnectionOrdinal === undefined
+      ? {
+          registrationKey: getToolRegistrationKey(
+            connectionId,
+            runtimeScope,
+            tool.name,
+          ),
+        }
+      : { inlineConnectionOrdinal }),
     ...(tool.label !== undefined ? { label: tool.label } : {}),
     description: tool.description,
     parameters: tool.parameters,
     ...(tool.timeout_ms !== undefined ? { timeoutMs: tool.timeout_ms } : {}),
     autoBackground: tool.auto_background ?? true,
     parallelSafe: tool.parallel_safe === true,
-    registrationKey: getToolRegistrationKey(
-      connectionId,
-      runtimeScope,
-      tool.name,
-    ),
     runtime: {
       agentId: runtimeScope.agent_id ?? undefined,
       conversationId: runtimeScope.conversation_id,
@@ -209,6 +220,49 @@ function toExternalToolDefinition(
       ? { yieldMs: clampForegroundYieldMs(tool.foreground_yield_ms) }
       : {}),
   });
+}
+
+export function bindInlineExternalTools(
+  runtime: ConversationRuntime,
+  input?: {
+    connectionId?: ListenerConnectionId;
+    externalTools?: InlineExternalTools;
+  },
+): TurnLease["inlineExternalTools"] {
+  if (!input?.externalTools) return undefined;
+  const { connectionId, externalTools: group } = input;
+  if (!connectionId) return new Map();
+  const { listener, inlineToolCache: cached } = runtime;
+  const ordinal =
+    listener.connections.get(connectionId)?.ordinal ??
+    reconnectingListenerOrdinal(listener, connectionId);
+  if (ordinal === undefined) return new Map();
+  if (
+    cached?.hash === group.hash &&
+    cached.connectionId === connectionId &&
+    cached.ordinal === ordinal
+  )
+    return cached.tools;
+  const scope = {
+    agent_id: runtime.agentId,
+    conversation_id: runtime.conversationId,
+  };
+  const tools = new Map<string, ExternalToolDefinition>();
+  for (const tool of group.tools) {
+    tools.set(
+      tool.name,
+      toExternalToolDefinition(
+        listener,
+        tool,
+        connectionId,
+        scope,
+        group,
+        ordinal,
+      ),
+    );
+  }
+  runtime.inlineToolCache = { hash: group.hash, connectionId, ordinal, tools };
+  return tools;
 }
 
 export function installExternalToolBridge(
@@ -238,21 +292,25 @@ export function installExternalToolBridge(
             conversation.turnLifecycle.isCurrent(lease) && !lease.signal.aborted
         : undefined;
     const registrationKey = context?.tool.registrationKey;
-    const controllers = getConnectionIdsByRegistrationKey(runtime);
-    const connectionId = registrationKey
-      ? controllers.get(registrationKey)
-      : undefined;
+    const inlineOrdinal = context?.tool.inlineConnectionOrdinal;
+    const controller = () =>
+      registrationKey
+        ? connectionIdByRegistrationKey.get(runtime)?.get(registrationKey)
+        : inlineOrdinal !== undefined
+          ? context?.tool.connectionId
+          : undefined;
+    const connectionId = controller();
     const disconnected = () =>
       new Error(
         "External tool controller is not connected; the tool call was not sent and is safe to retry.",
       );
-    if (!registrationKey || !connectionId) throw disconnected();
+    if (!connectionId) throw disconnected();
     const assertActive = () => {
       if (
         runtime.intentionallyClosed ||
         context?.signal?.aborted ||
         (isOwningTurnCurrent && !isOwningTurnCurrent()) ||
-        controllers.get(registrationKey) !== connectionId
+        controller() !== connectionId
       )
         throw disconnected();
     };
@@ -275,6 +333,7 @@ export function installExternalToolBridge(
     const connection = runtime.connections.get(connectionId);
     if (
       !connection ||
+      (inlineOrdinal !== undefined && connection.ordinal !== inlineOrdinal) ||
       !isListenerTransportOpen(connection.writer) ||
       (ordinal !== undefined &&
         (connection.ordinal !== ordinal || !connection.initialized))
@@ -461,12 +520,12 @@ export function registerRuntimeExternalTools(
 
   const tools = resolvedGroups.flatMap((group) =>
     group.tools.map((tool) =>
-      Object.assign(
-        toExternalToolDefinition(runtime, tool, connectionId, runtimeScope),
-        {
-          supportsCancellation:
-            group.capabilities?.external_tool_call_cancel === true,
-        },
+      toExternalToolDefinition(
+        runtime,
+        tool,
+        connectionId,
+        runtimeScope,
+        group,
       ),
     ),
   );
@@ -572,12 +631,14 @@ export function resolveRuntimeToolOwner(
 export function resolveRuntimeToolContextOptions(
   runtime: ListenerRuntime,
   scope: RuntimeScope<string | null>,
+  lease: TurnLease,
   connectionId?: ListenerConnectionId,
   overrides: TurnToolSelection = {},
 ) {
   const owner = resolveRuntimeToolOwner(runtime, scope, connectionId);
   const selection = resolveTurnToolSelection(overrides, owner.toolPolicy);
   return {
+    inlineExternalTools: lease.inlineExternalTools,
     externalToolOwnerConnectionId: owner.connectionId,
     externalToolAgentId: scope.agent_id,
     clientToolset: selection.clientToolset,

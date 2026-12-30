@@ -285,7 +285,7 @@ function filterMemoryToolByMemoryFormat(
 }
 
 function filterExternalToolsByRuntimeContext(
-  externalTools: Map<string, ExternalToolDefinition>,
+  externalTools: ReadonlyMap<string, ExternalToolDefinition>,
   runtimeContext: RuntimeContextSnapshot,
   scopeAgentId: string | null = runtimeContext.agentId ?? null,
 ): Map<string, ExternalToolDefinition> {
@@ -510,9 +510,7 @@ type GlobalWithExternalTools = typeof globalThis & {
 
 function getExternalToolsRegistry(): Map<string, ExternalToolDefinition> {
   const global = globalThis as GlobalWithExternalTools;
-  if (!global[EXTERNAL_TOOLS_KEY]) {
-    global[EXTERNAL_TOOLS_KEY] = new Map();
-  }
+  global[EXTERNAL_TOOLS_KEY] ??= new Map();
   return global[EXTERNAL_TOOLS_KEY];
 }
 
@@ -605,7 +603,7 @@ export function getClientToolsFromRegistry(): ClientTool[] {
 function capturePreparedToolExecutionContext(
   snapshot: {
     toolRegistry: ToolRegistry;
-    externalTools: Map<string, ExternalToolDefinition>;
+    externalTools: ReadonlyMap<string, ExternalToolDefinition>;
     externalExecutor?: ExternalToolExecutor;
     modContext?: ModContext;
     modEvents?: ModEvents;
@@ -781,6 +779,7 @@ export async function prepareToolExecutionContextForModel(
   modelIdentifier?: string,
   options?: ModelToolsetOptions & {
     externalToolOwnerConnectionId?: string;
+    inlineExternalTools?: ReadonlyMap<string, ExternalToolDefinition>;
     externalToolAgentId?: string | null;
     workingDirectory?: string;
     permissionModeState?: PermissionModeState;
@@ -798,7 +797,7 @@ export async function prepareToolExecutionContextForModel(
   return capturePreparedToolExecutionContext(
     {
       toolRegistry: toolRegistrySnapshot,
-      externalTools: new Map(getExternalToolsRegistry()),
+      externalTools: options?.inlineExternalTools ?? getExternalToolsRegistry(),
       externalExecutor: getExternalToolExecutor(),
       modContext: options?.modContext,
       modEvents: options?.modEvents,

@@ -8,7 +8,7 @@ import { normalizeStreamErrorTypeToStopReason } from "@/agent/turn-recovery-poli
 import { createBuffers } from "@/cli/helpers/accumulator";
 import { drainStreamWithResume } from "@/cli/helpers/stream";
 import { prepareToolExecutionContextForScope } from "@/tools/toolset";
-import type { StreamDelta } from "@/types/protocol_v2";
+import type { InlineExternalTools, StreamDelta } from "@/types/protocol_v2";
 import { debugWarn } from "@/utils/debug";
 import { runJournalExecutor } from "@/websocket/listener/state/journal-executors";
 import {
@@ -25,6 +25,7 @@ import { LISTENER_STREAM_RESUME_POLICY } from "./constants";
 import { promotePreparedInputTerminals } from "./conversation-runtime";
 import { getConversationWorkingDirectory } from "./cwd";
 import {
+  bindInlineExternalTools,
   captureNotificationWait,
   isRemoteExternalTool,
   resolveRuntimeToolContextOptions,
@@ -218,11 +219,9 @@ type RecoveryDeliveryOrigin = {
   connectionIdCanResume: boolean;
 };
 type RecoveredContinuationOptions = {
-  onStatusChange?: (
-    status: "idle" | "receiving" | "processing",
-    connectionId: string,
-  ) => void;
+  onStatusChange?: StartListenerOptions["onStatusChange"];
   connectionId?: string;
+  externalTools?: InlineExternalTools;
   dependencies?: RecoveredContinuationDependencies;
   onLeaseAcquired?: () => Promise<void>;
 };
@@ -316,6 +315,7 @@ async function runRecoveredApprovalContinuation(
   }
   recoveryLease = runtime.turnLifecycle.begin({
     origin: "approval_recovery",
+    inlineExternalTools: bindInlineExternalTools(runtime, opts),
     workingDirectory,
     initialStatus: "EXECUTING_CLIENT_SIDE_TOOL",
   });
@@ -601,6 +601,7 @@ export async function executeRecoveredApprovalContinuation(params: {
         ...resolveRuntimeToolContextOptions(
           runtime.listener,
           scope,
+          recoveryLease,
           selectedDeliveryOwnerId ?? opts?.connectionId,
         ),
         connectionId: resolveTurnExecutionConnectionId(
