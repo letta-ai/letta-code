@@ -17,6 +17,7 @@ import type {
   IncomingMessage,
   ListenerConnectionId,
 } from "@/websocket/listener/types";
+import { inlineToolOwner } from "./connection";
 import {
   createIncomingMessage,
   dispatchInboundMessageWhenReady,
@@ -288,6 +289,8 @@ async function routeScopedInputFrame(
     connectionId,
     parsed,
   );
+  if (incoming.externalTools)
+    incoming.inlineToolOwner = inlineToolOwner(runtime, connectionId);
   const hasApprovalPayload = incoming.messages.some(
     (payload): payload is ApprovalCreate =>
       "type" in payload && payload.type === "approval",

@@ -73,6 +73,17 @@ export function reconnectingListenerOrdinal(
     : undefined;
 }
 
+export function inlineToolOwner(
+  runtime: ListenerRuntime,
+  connectionId: string | undefined,
+): string | undefined {
+  if (!connectionId) return;
+  const ordinal =
+    runtime.connections.get(connectionId)?.ordinal ??
+    reconnectingListenerOrdinal(runtime, connectionId);
+  return ordinal === undefined ? undefined : `${runtime.sessionId}:${ordinal}`;
+}
+
 function socketForTransport(transport: ListenerTransport): WebSocket | null {
   return "kind" in transport ? null : transport;
 }

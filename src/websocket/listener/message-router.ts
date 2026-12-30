@@ -364,9 +364,10 @@ export function createListenerMessageHandler(
           await replaySyncStateForRuntime(runtime, socket, parsed.runtime, {
             recoverApprovals: parsed.recover_approvals !== false,
             resumeInterruptedTurn: parsed.resume_interrupted_turn === true,
+            externalTools: parsed.external_tools,
             forceDeviceStatus: parsed.force_device_status === true,
             onStatusChange: opts.onStatusChange,
-            connectionId: opts.connectionId,
+            connectionId,
           });
           if (parsed.request_id) {
             safeSocketSend(

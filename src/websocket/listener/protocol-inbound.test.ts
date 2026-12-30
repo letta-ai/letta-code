@@ -51,6 +51,45 @@ describe("connect provider protocol", () => {
 });
 
 describe("input protocol-inbound validators", () => {
+  test("rejects invalid inline definitions on both input and interrupted-turn sync", () => {
+    const runtime = { agent_id: "agent-1", conversation_id: "conv-1" };
+    const parse = (command: unknown) =>
+      parseServerMessage(Buffer.from(JSON.stringify(command)));
+    for (const external_tools of [
+      { tools: [] },
+      { hash: " ", tools: [] },
+      { hash: "v1", tools: [{ name: "missing_schema" }] },
+      {
+        hash: "v1",
+        tools: [],
+        capabilities: { external_tool_call_cancel: "yes" },
+      },
+    ]) {
+      expect(
+        parse({
+          type: "input",
+          runtime,
+          payload: { kind: "create_message", messages: [], external_tools },
+        })?.type,
+      ).toBe("__invalid_input");
+      expect(
+        parse({
+          type: "sync",
+          runtime,
+          resume_interrupted_turn: true,
+          external_tools,
+        }),
+      ).toBeNull();
+    }
+    expect(
+      parse({
+        type: "sync",
+        runtime,
+        external_tools: { hash: "v1", tools: [] },
+      }),
+    ).toBeNull();
+  });
+
   test("validates request-scoped response format contracts", () => {
     expect(validateResponseFormat(undefined)).toBeNull();
     expect(validateResponseFormat("json")).toBe(

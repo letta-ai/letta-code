@@ -386,12 +386,13 @@ export async function prepareListenerTurn(params: {
   const modAdapters = agentId
     ? await ensureListenerModAdaptersForAgent(runtime.listener, agentId)
     : [ensureListenerModAdapter(runtime.listener)];
-  runtime.transientChannelRuntimeTools = agentId
-    ? await publishChannelRuntimeToolsForTurn(runtime.listener, {
-        agent_id: agentId,
-        conversation_id: conversationId,
-      })
-    : false;
+  runtime.transientChannelRuntimeTools =
+    agentId && !turnLease.inlineExternalTools
+      ? await publishChannelRuntimeToolsForTurn(runtime.listener, {
+          agent_id: agentId,
+          conversation_id: conversationId,
+        })
+      : false;
   if (isInterrupted()) {
     return { kind: "interrupted" };
   }
@@ -435,9 +436,9 @@ export async function prepareListenerTurn(params: {
   const toolRuntimeScope = resolveRuntimeToolScope(
     runtime.listener,
     runtimeScope,
-    parentAgentId,
+    turnLease.inlineExternalTools ? undefined : parentAgentId,
   );
-  if (connectionId) {
+  if (connectionId && !turnLease.inlineExternalTools) {
     recordRuntimeSubmittingConnection(
       runtime.listener,
       toolRuntimeScope,
@@ -473,8 +474,8 @@ export async function prepareListenerTurn(params: {
     ...resolveRuntimeToolContextOptions(
       runtime.listener,
       toolRuntimeScope,
+      turnLease,
       connectionId,
-      msg,
     ),
     workingDirectory,
     permissionModeState,

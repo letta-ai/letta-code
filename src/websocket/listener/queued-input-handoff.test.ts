@@ -3,6 +3,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type WebSocket from "ws";
+import {
+  getExecutionContextById,
+  prepareToolExecutionContextForModel,
+} from "@/tools/manager";
+import { releaseToolExecutionContext } from "@/tools/tool-context-retention";
 import type { InputCommand } from "@/types/protocol_v2";
 import { JournalInputLedger } from "@/websocket/listener/state/journal-input-ledger";
 import { ListenerStateStore } from "@/websocket/listener/state/listener-state-store";
@@ -10,11 +15,17 @@ import {
   closeListenerConnection,
   markListenerConnectionInitialized,
   openListenerConnection,
+  subscribeListenerConnection,
 } from "./connection";
 import {
   getOrCreateScopedRuntime,
   restoreDurableQueuedInputs,
 } from "./conversation-runtime";
+import {
+  bindInlineExternalTools,
+  registerRuntimeExternalTools,
+  resolveRuntimeToolContextOptions,
+} from "./external-tools";
 import {
   createIncomingMessage,
   dispatchInboundMessageWhenReady,
@@ -99,15 +110,15 @@ async function admitDuringHeldSync() {
     restore: () => restoreDurableQueuedInputs(listener, undefined, []),
     queued: () =>
       runtime.queueRuntime.peek().map((item) => item.clientMessageId),
-    route() {
+    route(parsed: InputCommand = frame) {
       hold = true;
       return routeInputFrame({
         runtime: listener,
         socket,
         connectionId: options.connectionId,
         opts: options,
-        parsed: frame,
-        frameBytes: Buffer.byteLength(JSON.stringify(frame)),
+        parsed,
+        frameBytes: Buffer.byteLength(JSON.stringify(parsed)),
         processQueuedTurn: async () => {},
         getOrCreateScopedRuntime,
         handleApprovalResponseInput: async () => false,
@@ -209,3 +220,106 @@ test("an admission that loses its connection during the durability wait hands th
     await fixture.close();
   }
 }, 30_000);
+
+test.each([
+  { subscriber: "original" },
+  { subscriber: "other" },
+  { subscriber: "replacement" },
+  { subscriber: "none" },
+  { subscriber: "none", clear: true },
+])(
+  "durable inline replay respects the admitting connection with %j",
+  async ({ subscriber, clear }) => {
+    const fixture = await admitDuringHeldSync();
+    const { listener, runtime } = fixture;
+    const connect = (connectionId: string) => {
+      openListenerConnection({
+        runtime: listener,
+        connectionId,
+        writer:
+          connectionId === options.connectionId
+            ? socket
+            : ({ ...socket } as WebSocket),
+        options: { ...options, connectionId },
+      });
+      markListenerConnectionInitialized(listener, connectionId);
+      subscribeListenerConnection(listener, connectionId, scope);
+    };
+    const definition = {
+      name: "lookup_inline",
+      description: "Lookup",
+      parameters: { type: "object" },
+    };
+    try {
+      if (subscriber === "original" || subscriber === "other")
+        connect("observer");
+      connect(options.connectionId);
+      if (frame.payload.kind !== "create_message")
+        throw new Error("Missing input");
+      const admitted = fixture.route({
+        ...frame,
+        payload: {
+          ...frame.payload,
+          external_tools: { hash: "v1", tools: clear ? [] : [definition] },
+        },
+      });
+      await fixture.syncing;
+      fixture.resume();
+      await admitted;
+      expect(fixture.queued()).toEqual(["cm-one"]);
+      listener.conversationRuntimes.delete(runtime.key);
+      if (subscriber !== "original")
+        closeListenerConnection(listener, options.connectionId);
+      if (subscriber === "replacement") connect(options.connectionId);
+      expect(fixture.restore()).toBe(1);
+      const restored = getOrCreateScopedRuntime(
+        listener,
+        scope.agent_id,
+        scope.conversation_id,
+      );
+      const [replay] = restored.queuedMessagesByItemId.values();
+      expect(replay?.messages).toHaveLength(1);
+      const binding = bindInlineExternalTools(restored, replay);
+      if (subscriber === "original") {
+        expect(binding?.tools.get(definition.name)?.connectionId).toBe(
+          options.connectionId,
+        );
+        return;
+      }
+      expect(replay?.connectionId).toBeUndefined();
+      if (!clear) expect(binding).toBeUndefined();
+      if (subscriber !== "none") return;
+      registerRuntimeExternalTools(listener, "recovery", scope, [
+        { tools: [{ ...definition, name: "lookup_recovery" }] },
+      ]);
+      const lease = restored.turnLifecycle.begin({
+        origin: "message",
+        workingDirectory: process.cwd(),
+        inlineExternalTools: binding,
+      });
+      const { contextId } = await prepareToolExecutionContextForModel(
+        undefined,
+        {
+          ...resolveRuntimeToolContextOptions(listener, scope, lease),
+          runtimeContext: {
+            agentId: scope.agent_id,
+            conversationId: scope.conversation_id,
+          },
+        },
+      );
+      try {
+        const tools = getExecutionContextById(contextId)?.externalTools;
+        if (clear) expect(tools?.size).toBe(0);
+        else
+          expect(tools?.get("lookup_recovery")?.connectionId).toBe("recovery");
+        expect(tools?.has(definition.name)).toBe(false);
+      } finally {
+        releaseToolExecutionContext(contextId);
+        restored.turnLifecycle.finish(lease, "end_turn");
+      }
+    } finally {
+      registerRuntimeExternalTools(listener, "recovery", scope, []);
+      await fixture.close();
+    }
+  },
+);

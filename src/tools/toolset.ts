@@ -23,6 +23,7 @@ import { OPENAI_COMPATIBLE_PROXY_UPDATE_ARG } from "@/utils/openai-endpoint";
 import { isRecord } from "@/utils/type-guards";
 import { getStoredClientPreferences } from "./client-preferences";
 import {
+  type ExternalToolDefinition,
   getExecutionContextById,
   getInternalToolName,
   isOpenAIModel,
@@ -196,6 +197,7 @@ export async function prepareToolExecutionContextForResolvedTarget(params: {
   clientToolset?: ClientToolsetConfig;
   exclude?: ToolName[];
   clientToolAllowlist?: string[];
+  inlineExternalTools?: ReadonlyMap<string, ExternalToolDefinition>;
   externalToolOwnerConnectionId?: string;
   externalToolAgentId?: string | null;
   workingDirectory?: string;
@@ -215,6 +217,7 @@ export async function prepareToolExecutionContextForResolvedTarget(params: {
     clientToolset,
     exclude,
     clientToolAllowlist: inputToolAllowlist,
+    inlineExternalTools,
     externalToolOwnerConnectionId,
     externalToolAgentId,
     workingDirectory,
@@ -272,6 +275,7 @@ export async function prepareToolExecutionContextForResolvedTarget(params: {
       exclude,
       include: includedToolNames,
       clientToolAllowlist,
+      inlineExternalTools,
       externalToolOwnerConnectionId,
       externalToolAgentId,
       workingDirectory,
@@ -310,6 +314,7 @@ export async function prepareToolExecutionContextForScope(params: {
   exclude?: ToolName[];
   clientToolset?: ClientToolsetConfig;
   clientToolAllowlist?: string[];
+  inlineExternalTools?: ReadonlyMap<string, ExternalToolDefinition>;
   externalToolOwnerConnectionId?: string;
   externalToolAgentId?: string | null;
   workingDirectory?: string;
@@ -346,6 +351,7 @@ export async function prepareToolExecutionContextForScope(params: {
     exclude,
     clientToolset: requestClientToolset,
     clientToolAllowlist,
+    inlineExternalTools,
     externalToolOwnerConnectionId,
     externalToolAgentId,
     workingDirectory,
@@ -444,6 +450,7 @@ export async function prepareToolExecutionContextForScope(params: {
     clientToolset,
     exclude,
     clientToolAllowlist,
+    inlineExternalTools,
     externalToolOwnerConnectionId,
     externalToolAgentId,
     workingDirectory,
