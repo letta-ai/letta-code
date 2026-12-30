@@ -1,8 +1,7 @@
-import { expect, jest, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
 import { ApiRequestError } from "@/backend/api/request";
 import { turnRuleDirectory } from "@/test-utils/listener-journal";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
@@ -16,6 +15,7 @@ import {
   recoveryRetryDelay,
 } from "./recovery-ownership";
 import { setActiveRuntime } from "./runtime";
+import { createRecoveryScheduler } from "./scoped-recovery.test-helpers";
 
 test("owner mismatch backs off, stops after five refused passes, and resets", async () => {
   const listener = createRuntime();
@@ -134,7 +134,7 @@ test("recorded completion stops after five grants and resumes on reconnect", asy
     scope.conversationId,
   );
   setActiveRuntime(listener);
-  jest.useFakeTimers();
+  const retries = createRecoveryScheduler();
   let grants = 0;
   let completed = false;
   const recover = () =>
@@ -142,6 +142,7 @@ test("recorded completion stops after five grants and resumes on reconnect", asy
       listener,
       {
         store,
+        scheduleRetry: retries.scheduleRetry,
         canRecover: async () => true,
         acquireClaim: (owner, lost) =>
           acquireRecoveryClaim(owner, lost, {
@@ -173,16 +174,13 @@ test("recorded completion stops after five grants and resumes on reconnect", asy
     });
     await recover();
     for (const [index, delay] of [5000, 10000, 20000, 40000].entries()) {
-      jest.advanceTimersByTime(delay - 1);
-      await nextTurn();
       await recover();
       expect(grants).toBe(index + 1);
-      jest.advanceTimersByTime(1);
-      await nextTurn();
+      expect(retries.delays).toEqual([delay]);
+      await retries.runNext();
       expect(grants).toBe(index + 2);
     }
-    jest.advanceTimersByTime(300000);
-    await nextTurn();
+    expect(retries.delays).toEqual([]);
     await recover();
     expect(grants).toBe(5);
     expect(
@@ -193,14 +191,14 @@ test("recorded completion stops after five grants and resumes on reconnect", asy
     await recover();
     expect(recoveryRetryCount(listener, runtime.key)).toBe(1);
     completed = true;
-    jest.advanceTimersByTime(5000);
-    await nextTurn();
+    expect(retries.delays).toEqual([5000]);
+    await retries.runNext();
+    expect(retries.delays).toEqual([]);
     expect(grants).toBe(7);
     expect(store.read(scope.agentId, scope.conversationId)).toBeNull();
     expect(recoveryRetryCount(listener, runtime.key)).toBe(0);
   } finally {
     listener.intentionallyClosed = true;
-    jest.useRealTimers();
     setActiveRuntime(null);
     rmSync(directory, { recursive: true, force: true });
   }

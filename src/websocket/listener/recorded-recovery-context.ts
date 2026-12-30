@@ -17,6 +17,7 @@ import type {
   ListenerRuntime,
 } from "@/websocket/listener/types";
 import { retireAcknowledgedRecoveryClaim } from "./recovery-claim-completion";
+import type { ScheduleRecoveryRetry } from "./scoped-recovery";
 export type RecoveryDependencies = Partial<{
   store: ReturnType<typeof createInterruptedTurnStore>;
   backend: ReturnType<typeof getBackend>;
@@ -28,6 +29,7 @@ export type RecoveryDependencies = Partial<{
   teleportStatus: typeof getTeleportStatus;
   terminalStore: ReturnType<typeof createTurnFinishedStore>;
   retryDelayMs: number;
+  scheduleRetry: ScheduleRecoveryRetry;
 }>;
 
 export type RecordedRecovery = {

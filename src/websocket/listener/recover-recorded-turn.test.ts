@@ -1,4 +1,4 @@
-import { expect, jest, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -95,6 +95,7 @@ import { createInterruptedTurnStore } from "./interrupted-turn-record";
 import { createRuntime } from "./lifecycle";
 import { recoverRecordedTurns } from "./recover-recorded-turn";
 import { setActiveRuntime } from "./runtime";
+import { createRecoveryScheduler } from "./scoped-recovery.test-helpers";
 import type { handleIncomingMessage } from "./turn";
 import { createTurnFinishedStore } from "./turn-finished-replay";
 import type { IncomingMessage } from "./types";
@@ -208,7 +209,7 @@ test("a detached recovered turn rejection releases its lease and retries", async
   setActiveRuntime(listener);
   let starts = 0;
   let releases = 0;
-  jest.useFakeTimers();
+  const retries = createRecoveryScheduler();
   try {
     store.write({
       agentId: "agent-1",
@@ -221,6 +222,7 @@ test("a detached recovered turn rejection releases its lease and retries", async
     });
     await recoverRecordedTurns(listener, {
       store,
+      scheduleRetry: retries.scheduleRetry,
       backend: { retrieveAgent: async () => ({ id: "agent-1" }) } as never,
       resume: (async () => ({
         pendingApprovals: [
@@ -245,12 +247,11 @@ test("a detached recovered turn rejection releases its lease and retries", async
     await nextTurn();
     for (const [index, delay] of [5000, 10000, 20000, 40000].entries()) {
       expect(starts).toBe(index + 1);
-      jest.advanceTimersByTime(delay);
-      await nextTurn();
+      expect(retries.delays).toEqual([delay]);
+      await retries.runNext();
       await nextTurn();
     }
-    jest.advanceTimersByTime(300000);
-    await nextTurn();
+    expect(retries.delays).toEqual([]);
     expect(releases).toBe(5);
     expect(starts).toBe(5);
     expect(
@@ -260,7 +261,6 @@ test("a detached recovered turn rejection releases its lease and retries", async
   } finally {
     listener.intentionallyClosed = true;
     setActiveRuntime(null);
-    jest.useRealTimers();
     rmSync(directory, { recursive: true, force: true });
   }
 });

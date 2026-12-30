@@ -152,7 +152,7 @@ export async function recoverRecordedTurns(
         }
         return null;
       },
-      initialDelay,
+      { initialDelay, scheduleRetry: deps.scheduleRetry },
     );
     async function recoverRecord(
       record: NonNullable<ReturnType<typeof store.read>>,
