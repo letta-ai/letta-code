@@ -6,6 +6,7 @@ import { __testSetBackend } from "@/backend";
 import * as agentApi from "@/backend/api/agents";
 import { FakeHeadlessBackend } from "@/backend/dev/fake-headless-backend";
 import { settingsManager } from "@/settings-manager";
+import { settleTurnOutput } from "@/test-utils/listener-journal";
 import { TestDirectory } from "@/test-utils/test-fs";
 import { handleRuntimeStartCommand } from "./commands/runtime-start";
 import {
@@ -30,6 +31,7 @@ import { acquireRecoveryClaim } from "./recovery-ownership";
 import { recoverApprovalStateForSync } from "./recovery-sync";
 import { createRestoredQueuePumpWake } from "./restored-queue-pump";
 import { evictConversationRuntimeIfIdle, setActiveRuntime } from "./runtime";
+import { createRecoveryScheduler } from "./scoped-recovery.test-helpers";
 import { safeSocketSend } from "./socket-send";
 import { drainJournalExecutors } from "./state/journal-executors";
 import { JournalInputLedger } from "./state/journal-input-ledger";
@@ -740,9 +742,12 @@ test.each(["unstarted", "settled during setup"] as const)(
   },
 );
 
-test.each(["requires_approval", "end_turn"] as const)(
+test.each(["requires_approval", "end_turn", "deferred terminal"] as const)(
   "runtime_start replay during claim acquisition preserves %s recovery",
-  async (stopReason) => {
+  async (scenario) => {
+    const deferred = scenario === "deferred terminal";
+    const stopReason = deferred ? "requires_approval" : scenario;
+    const retries = createRecoveryScheduler();
     const {
       directory,
       agentId,
@@ -799,7 +804,25 @@ test.each(["requires_approval", "end_turn"] as const)(
         pendingApprovals: pendingApproval ? [pendingApproval] : [],
         messageHistory: [],
       });
+      const identity = { domain: "input" as const, id: "recovered" };
+      if (deferred) {
+        const admission = reserveInputDisposition(runtime, identity);
+        if (admission.kind !== "reserved")
+          throw new Error("Expected reservation");
+        expect(
+          await commitAdmittedInput(runtime, admission.reservation, "started", {
+            incoming: {
+              type: "message",
+              messages: [
+                { role: "user", content: "resume", otid: identity.id },
+              ],
+            },
+          }),
+        ).toBe(true);
+      }
       store.write({
+        durableInputIdentities: deferred ? [identity] : undefined,
+        terminalConsumerIds: deferred ? ["test"] : undefined,
         agentId,
         conversationId,
         runId: "run-first",
@@ -850,6 +873,7 @@ test.each(["requires_approval", "end_turn"] as const)(
         );
       await recoverRecordedTurns(listener, {
         store,
+        scheduleRetry: retries.scheduleRetry,
         backend: recoveryBackend,
         processTurn,
         resume,
@@ -882,6 +906,18 @@ test.each(["requires_approval", "end_turn"] as const)(
           success: true,
         }),
       );
+      if (deferred) {
+        await settleTurnOutput(runtime);
+        expect(actions).toEqual(["acquire", "release"]);
+        expect(retries.delays).toEqual([5000]);
+        expect(socket.sent).toContainEqual(
+          expect.objectContaining({
+            type: "turn_finished",
+            terminal_consumer_ids: ["test"],
+          }),
+        );
+        return;
+      }
       expect(store.read(agentId, conversationId)).toBeNull();
       if (pendingApproval) {
         expect(actions).toEqual(["acquire", "complete"]);
