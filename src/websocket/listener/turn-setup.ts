@@ -53,6 +53,7 @@ import type { ConversationPermissionModeState } from "./permission-mode";
 import { retryApprovalRecoveryRead } from "./recovery-read";
 import { hasInterruptedCacheForScope, markLocalTurnScope } from "./runtime";
 import { ensureSecretsHydratedForAgent } from "./secrets-sync";
+import { inputRequestId, ListenerTurnTiming } from "./timing";
 import { emitListenerTurnStart } from "./turn-events";
 import {
   createTurnInputState,
@@ -80,6 +81,7 @@ export type ListenerTurnSetupResult =
   | { kind: "cancelled"; reason: string }
   | {
       kind: "ready";
+      onPreparationStart: (otid?: string | null) => void;
       getCachedAgent: () => AgentState | null;
       turnInput: TurnInputState;
       inboundUserTranscriptLines: Line[];
@@ -117,6 +119,7 @@ export async function prepareListenerTurn(params: {
   const isInterrupted = () =>
     turnLease.signal.aborted || !runtime.turnLifecycle.isCurrent(turnLease);
 
+  const timing = new ListenerTurnTiming(msg.receivedAt);
   const cronOccurrences = runtime.listener.cronOccurrences;
   if (msg.cronOccurrenceIds && cronOccurrences) {
     await cronOccurrences.started(msg.cronOccurrenceIds, {
@@ -129,10 +132,13 @@ export async function prepareListenerTurn(params: {
       return { kind: "interrupted" };
     }
   }
+  const warmupStartedAt = performance.now();
   let listenAgentMetadata = await ensureListenerWarmStateForTurn(
     runtime.listener,
     { agentId, conversationId },
+    timing,
   );
+  timing.warmupMs = Math.round(performance.now() - warmupStartedAt);
   if (isInterrupted()) {
     return { kind: "interrupted" };
   }
@@ -232,6 +238,7 @@ export async function prepareListenerTurn(params: {
   }
 
   if (!isApprovalMessage && agentId) {
+    let remindersStartedAt: number | undefined;
     try {
       try {
         cachedAgent = (await getBackend().retrieveAgent(agentId, {
@@ -302,6 +309,7 @@ export async function prepareListenerTurn(params: {
         runtime.reminderState.hasSentConversationBootstrap =
           !!page.messages.length;
       }
+      remindersStartedAt = performance.now();
       const { parts: reminderParts } = await runWithRuntimeContext(
         { executionSettings: runtime.executionSettings },
         () =>
@@ -343,6 +351,12 @@ export async function prepareListenerTurn(params: {
       });
       if (isDebugEnabled()) {
         console.error("[Listen] Failed to build reminder parts:", error);
+      }
+    } finally {
+      if (remindersStartedAt !== undefined) {
+        timing.remindersAndMcpMs = Math.round(
+          performance.now() - remindersStartedAt,
+        );
       }
     }
   }
@@ -468,6 +482,7 @@ export async function prepareListenerTurn(params: {
     });
     if (isInterrupted()) return { kind: "interrupted" };
   }
+  const toolContextStartedAt = performance.now();
   const preparedToolContext = await prepareToolExecutionContextForScope({
     readScopeState: (read) =>
       retryApprovalRecoveryRead(
@@ -512,6 +527,7 @@ export async function prepareListenerTurn(params: {
     ),
     modEvents: createListenerModEvents(modAdapters),
   });
+  timing.toolContextMs = Math.round(performance.now() - toolContextStartedAt);
   runtime.turnLifecycle.ownToolExecutionContext(
     turnLease,
     preparedToolContext.preparedToolContext.contextId,
@@ -586,6 +602,11 @@ export async function prepareListenerTurn(params: {
   }
   return {
     kind: "ready",
+    onPreparationStart: timing.finishSetup(
+      listenerOptions?.onLog,
+      conversationId,
+      msg[inputRequestId],
+    ),
     getCachedAgent: () => cachedAgent,
     turnInput,
     inboundUserTranscriptLines,

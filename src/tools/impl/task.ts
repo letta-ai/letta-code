@@ -672,9 +672,8 @@ async function startSubagent(
   const cloud = parseTaskCloudOptions(resolvedComputer.computer, args.cloud);
   if ("error" in cloud) return { success: false, error: cloud.error };
   const launchTool = localAgent ? "dispatch" : undefined;
-  const workerDevice = isExternalCodingAgent
-    ? args.persistenceWorkerDevice
-    : undefined;
+  const workerDevice =
+    (isExternalCodingAgent && args.persistenceWorkerDevice) || undefined;
   const openPersistence =
     args.notifyCaller && !workerDevice
       ? undefined
@@ -743,14 +742,16 @@ async function startSubagent(
           },
           {
             requestWorkerPersistence: Boolean(openPersistence),
-            spawn: ({ workerPersistsStatus, ...task }) => {
+            onOffline: openPersistence?.offline,
+            spawn: ({ workerPersistsStatus, deviceId, ...task }) => {
               release();
               return spawn({
                 ...task,
                 remoteFollower: true,
-                openPersistence: workerPersistsStatus
-                  ? undefined
-                  : openPersistence,
+                openPersistence:
+                  workerPersistsStatus || !openPersistence
+                    ? undefined
+                    : (id) => openPersistence(id, deviceId),
               });
             },
           },

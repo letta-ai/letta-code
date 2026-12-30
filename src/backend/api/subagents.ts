@@ -35,6 +35,7 @@ export interface SubagentSpawn extends SubagentLinks {
   fork_context: boolean;
   model_config: Record<string, unknown> | null;
   computer: string | null;
+  device_id?: string;
   repositories: string[] | null;
   sandbox_size: string | null;
   mcp_config: Record<string, unknown> | null;
@@ -158,20 +159,51 @@ export function queueSubagentUpdates(
   };
 }
 
+export async function recordOfflineHandoff(
+  input: Omit<SubagentSpawn, "status">,
+  deviceId: string,
+  actingUserId?: string | null,
+): Promise<void> {
+  await apiRequest(
+    "POST",
+    "/v1/subagents",
+    {
+      ...input,
+      device_id: deviceId,
+      status: "failed",
+      error_code: "computer_offline",
+    },
+    { actingUserId, signal: AbortSignal.timeout(5000) },
+  ).catch(() => {
+    debugLog("subagents", "Could not record offline handoff");
+  });
+}
+
 export function createSubagentWriter(
   input: SubagentSpawn,
   actingUserId?: string | null,
   heartbeat = false,
 ): (change: SubagentUpdate) => unknown {
-  const record = apiRequest<SubagentRecord>(
-    "POST",
-    "/v1/subagents",
-    { ...input },
-    {
-      actingUserId,
-      signal: AbortSignal.timeout(15_000),
-    },
-  );
+  const create = (body: SubagentSpawn) =>
+    apiRequest<SubagentRecord>(
+      "POST",
+      "/v1/subagents",
+      { ...body },
+      {
+        actingUserId,
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+  const record = create(input).catch((error: unknown) => {
+    if (
+      !input.device_id ||
+      !(error instanceof ApiRequestError) ||
+      (error.status !== 400 && error.status !== 422)
+    )
+      throw error;
+    const { device_id: _, ...legacy } = input;
+    return create(legacy);
+  });
   const write = subagentRunWriter(record, actingUserId, false, heartbeat);
   write({ status: input.status });
   return write;

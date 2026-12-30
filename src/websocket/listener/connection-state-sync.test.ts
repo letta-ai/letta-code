@@ -289,3 +289,62 @@ test("keeps attached App Server connections from bypassing the startup barrier",
     setActiveRuntime(null);
   }
 });
+
+test("only the first successful startup reports the boot phases", async () => {
+  const runtime = createRuntime();
+  const logs: string[] = [];
+  const options: StartListenerOptions = {
+    connectionId: "conn-boot",
+    wsUrl: "ws://test",
+    deviceId: "device-1",
+    connectionName: "test",
+    bootTiming: { registerStartedAt: 2, registeredAt: 5 },
+    onLog: (line) => logs.push(line),
+    onConnected: () => {},
+    onDisconnected: () => {},
+    onError: () => {},
+  };
+  setActiveRuntime(runtime);
+  async function connect(ready: boolean) {
+    const writer = new MockTransport();
+    openListenerConnection({
+      runtime,
+      connectionId: options.connectionId,
+      writer,
+      options,
+    });
+    await startConnectedListenerRuntime(
+      runtime,
+      writer,
+      options,
+      async () => {},
+      {
+        startHeartbeat: false,
+        startProcessServices: false,
+        updateReconnectState: true,
+        activateIngress: async () => ready,
+      },
+    );
+    closeListenerConnection(runtime, options.connectionId);
+  }
+  try {
+    await connect(false);
+    expect(logs).toHaveLength(0);
+    await connect(true);
+    await connect(true);
+    expect(logs).toHaveLength(1);
+    const boot = JSON.parse(logs[0] ?? "");
+    expect(boot.event).toBe("listener_boot");
+    expect(boot.connection_id).toBe(options.connectionId);
+    expect(boot.process_to_register_ms).toBe(2);
+    expect(boot.register_ms).toBe(3);
+    expect(boot.ws_open_ms).toBeGreaterThanOrEqual(0);
+    expect(boot.startup_recovery_ms).toBeGreaterThanOrEqual(0);
+    expect(boot.total_boot_ms).toBe(
+      5 + boot.ws_open_ms + boot.startup_recovery_ms,
+    );
+  } finally {
+    stopRuntime(runtime, true);
+    setActiveRuntime(null);
+  }
+});

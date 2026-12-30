@@ -36,9 +36,7 @@ export function parseBlockedCommands(value: unknown): BlockedCommand[] | null {
   return [...entries.values()];
 }
 
-let active:
-  | { dir: string; entries: BlockedCommand[]; present: boolean }
-  | undefined;
+let active: { dir: string; entries: BlockedCommand[] } | undefined;
 
 export function getCommandPolicyPath(
   dir: string = resolveGlobalConfigDir(),
@@ -91,29 +89,19 @@ function readPolicyFile(file: string): BlockedCommand[] | undefined {
   return readPolicy(file, parseBlockedCommands, "command");
 }
 
-function loadCommandPolicy(dir: string): {
-  entries: BlockedCommand[];
-  present: boolean;
-} {
-  const current = readPolicyFile(getCommandPolicyPath(dir));
-  if (current) return { entries: current, present: true };
-  const legacy = readPolicyFile(getLegacyCommandPolicyPath(dir));
-  if (legacy) return { entries: legacy, present: true };
-  return { entries: [], present: false };
-}
-
 export function getBlockedCommands(): readonly BlockedCommand[] {
   const dir = resolveGlobalConfigDir();
   if (active?.dir === dir) return active.entries;
-  const loaded = loadCommandPolicy(dir);
-  active = { dir, ...loaded };
-  return loaded.entries;
+  const entries =
+    readPolicyFile(getCommandPolicyPath(dir)) ??
+    readPolicyFile(getLegacyCommandPolicyPath(dir)) ??
+    [];
+  active = { dir, entries };
+  return entries;
 }
 
 export function isCommandPolicyProtectionActive(): boolean {
-  const dir = resolveGlobalConfigDir();
-  if (active?.dir !== dir) getBlockedCommands();
-  return Boolean(active?.present || active?.entries.length);
+  return getBlockedCommands().length > 0;
 }
 
 export async function updateCommandPolicy(
@@ -122,7 +110,7 @@ export async function updateCommandPolicy(
   const dir = resolveGlobalConfigDir();
   const entries = parseBlockedCommands(value);
   if (!entries) throw new Error("Invalid organization command policy");
-  active = { dir, entries, present: true };
+  active = { dir, entries };
   await persistPolicy(
     getCommandPolicyPath(dir),
     entries,

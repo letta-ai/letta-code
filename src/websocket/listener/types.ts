@@ -44,6 +44,7 @@ import type {
 import type { GroupedMap } from "@/utils/grouped-map";
 import type { StatuslineModelContext } from "./commands/statusline";
 import type { ListenerMemorySyncNotices } from "./memory-sync-notices";
+import type { inputRequestId } from "./timing";
 import type { ListenerTransport } from "./transport";
 import type { TurnLease, TurnLifecycle } from "./turn-lifecycle";
 
@@ -55,6 +56,11 @@ export interface CronTurnStart {
 
 export interface StartListenerOptions {
   keepRuntimeOnDisconnect?: boolean;
+  bootTiming?: {
+    registerStartedAt: number;
+    registeredAt: number;
+    reported?: boolean;
+  };
   originatorIntentLog?: OriginatorIntentLog;
   cronOccurrenceLog?: CronOccurrenceLog<CronTurnStart>;
   connectionId: string;
@@ -104,6 +110,7 @@ export type SyncReplayOptions = {
 export interface IncomingMessage extends TurnToolSelection {
   cronOccurrenceIds?: string[];
   receivedAt?: number;
+  [inputRequestId]?: string;
   type: "message";
   connectionId?: ListenerConnectionId;
   agentId?: string | null;
@@ -581,6 +588,7 @@ export type { DequeuedBatch, QueueBlockedReason, QueueItem };
 export type ConnectedListenerOptions = Pick<
   StartListenerOptions,
   | "connectionId"
+  | "bootTiming"
   | "originatorIntentLog"
   | "cronOccurrenceLog"
   | "onConnected"

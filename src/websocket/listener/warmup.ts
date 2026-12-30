@@ -12,6 +12,7 @@ import {
   emitMemorySyncWarning,
 } from "./protocol-outbound";
 import { ensureSecretsHydratedForAgent } from "./secrets-sync";
+import type { ListenerTurnTiming } from "./timing";
 import { isListenerTransportOpen } from "./transport";
 import type { ListenerRuntime } from "./types";
 
@@ -78,6 +79,7 @@ function ensureAgentMetadata(
 export async function ensureListenerWarmStateForTurn(
   listener: ListenerRuntime,
   scope: ListenerWarmupScope,
+  timing?: ListenerTurnTiming,
 ): Promise<ListenerAgentMetadata | null> {
   const { agentId } = scope;
   if (!agentId) {
@@ -87,9 +89,19 @@ export async function ensureListenerWarmStateForTurn(
   const agentMetadataPromise = ensureAgentMetadata(listener, agentId);
 
   try {
-    void warmupDeps.ensureMemfsSyncedForAgent(listener, agentId, (message) =>
-      emitMemorySyncWarning(listener, agentId, scope.conversationId, message),
+    const syncStartedAt = performance.now();
+    const sync = warmupDeps.ensureMemfsSyncedForAgent(
+      listener,
+      agentId,
+      (message) =>
+        emitMemorySyncWarning(listener, agentId, scope.conversationId, message),
     );
+    if (timing) {
+      const recordSync = () => {
+        timing.memfsSyncMs = Math.round(performance.now() - syncStartedAt);
+      };
+      void sync.then(recordSync, recordSync);
+    }
     await Promise.all([
       warmupDeps.ensureSecretsHydratedForAgent(listener, agentId, {
         backgroundIfCached: true,

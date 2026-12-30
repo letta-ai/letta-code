@@ -56,7 +56,6 @@ export function getFilePolicyPath(dir = resolveGlobalConfigDir()): string {
 interface FilePolicy {
   dir: string;
   entries: BlockedPath[];
-  present: boolean;
 }
 
 let active: FilePolicy | undefined;
@@ -65,7 +64,7 @@ function policy(): FilePolicy {
   const dir = resolveGlobalConfigDir();
   if (active?.dir === dir) return active;
   const entries = readPolicy(getFilePolicyPath(dir), parseBlockedPaths, "file");
-  active = { dir, entries: entries ?? [], present: entries !== undefined };
+  active = { dir, entries: entries ?? [] };
   return active;
 }
 
@@ -74,14 +73,14 @@ export function getBlockedPaths(): readonly BlockedPath[] {
 }
 
 export function isFilePolicyProtectionActive(): boolean {
-  return policy().present;
+  return getBlockedPaths().length > 0;
 }
 
 export async function updateFilePolicy(value: BlockedPath[]): Promise<void> {
   const dir = resolveGlobalConfigDir();
   const entries = parseBlockedPaths(value);
   if (!entries) throw new Error("Invalid organization file policy");
-  active = { dir, entries, present: true };
+  active = { dir, entries };
   await persistPolicy(getFilePolicyPath(dir), entries);
 }
 
@@ -190,17 +189,14 @@ export function fileSandboxRules(
   configDir = resolveGlobalConfigDir(),
   home?: string,
 ):
-  | (Pick<SandboxSpec, "blockedPaths" | "blockedPathGlobs" | "fileBlocker"> & {
-      hasRules: boolean;
-    })
+  | Pick<SandboxSpec, "blockedPaths" | "blockedPathGlobs" | "fileBlocker">
   | undefined {
   const current = policy();
   const child =
     configDir !== current.dir
       ? readPolicy(getFilePolicyPath(configDir), parseBlockedPaths, "file")
       : undefined;
-  if (!current.present && !child) return undefined;
-  const hasRules = current.entries.length > 0 || Boolean(child?.length);
+  if (!current.entries.length && !child?.length) return undefined;
   const rules = filePolicyRules();
   if (child) rules.push(...filePolicyRules(false, child, home));
   const blockedPaths = rules
@@ -208,13 +204,12 @@ export function fileSandboxRules(
     .map((rule) => rule.pattern);
   if (backend === "seatbelt")
     return {
-      hasRules,
       blockedPaths,
       blockedPathGlobs: rules
         .filter((rule) => !rule.concrete)
         .map((rule) => rule.pattern),
     };
-  if (!blockedPaths.length) return { hasRules };
+  if (!blockedPaths.length) return {};
   const roots = [...new Set(blockedPaths.map(canonicalizeRoot))];
   const outer = roots.filter(
     (path) =>
@@ -224,10 +219,9 @@ export function fileSandboxRules(
       ),
   );
   return {
-    hasRules,
     blockedPaths: outer,
     fileBlocker: join(
-      current.present ? current.dir : configDir,
+      current.entries.length ? current.dir : configDir,
       "policy",
       "blocked-file",
     ),

@@ -952,6 +952,18 @@ test.skipIf(process.platform === "win32")(
         env.LETTA_CONFIG_DIR,
       );
     }
+
+    await updateFilePolicy([]);
+    process.env.LETTA_CONFIG_DIR = dir;
+    const cleared = await outerLaunchers({
+      backend: "seatbelt",
+      reason: "test",
+    });
+    for (const launcher of Object.values(cleared.launchers)) {
+      expect(getSeatbeltDefineValues(launcher, "READONLY_")).not.toContain(
+        join(env.LETTA_CONFIG_DIR, "policy"),
+      );
+    }
   },
 );
 

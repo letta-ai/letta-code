@@ -1,16 +1,13 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import type { Stream } from "@letta-ai/letta-client/core/streaming";
+import { Stream } from "@letta-ai/letta-client/core/streaming";
 import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
-import WebSocket from "ws";
+import { AppServerClient } from "@/app-server-client";
 import {
-  AppServerClient,
-  type AppServerSocketConstructor,
-} from "@/app-server-client";
-import { __testSetBackend, type AgentCreateBody } from "@/backend";
-import {
-  createAssistantMessageStream,
-  type HeadlessTurnExecutorInput,
-} from "@/backend/dev/headless-turn-executor";
+  __testSetBackend,
+  type AgentCreateBody,
+  type ConversationMessageCreateBody,
+} from "@/backend";
+import { createAssistantMessageStream } from "@/backend/dev/headless-turn-executor";
 import { LocalBackend } from "@/backend/local";
 import { settingsManager } from "@/settings-manager";
 import { TestDirectory } from "@/test-utils/test-fs";
@@ -45,7 +42,15 @@ let backend: LocalBackend;
 let agentId: string;
 let beforeToolResult: (() => Promise<void>) | undefined;
 const previous = new Map<string, string | undefined>();
-const requests: HeadlessTurnExecutorInput[] = [];
+const requests: {
+  conversationId: string;
+  body:
+    | Pick<
+        ConversationMessageCreateBody,
+        "agent_id" | "client_tools" | "messages"
+      >
+    | undefined;
+}[] = [];
 const calls: ExternalToolCallRequestMessage[] = [];
 const issue = new Map<string, string>();
 
@@ -72,23 +77,22 @@ beforeEach(async () => {
         const name = issue.get(input.conversationId);
         if (!name) return createAssistantMessageStream();
         issue.delete(input.conversationId);
-        return {
-          controller: new AbortController(),
-          async *[Symbol.asyncIterator]() {
-            yield {
-              message_type: "approval_request_message",
-              tool_call: {
-                tool_call_id: `call-${name}`,
-                name,
-                arguments: "{}",
-              },
-            };
-            yield {
-              message_type: "stop_reason",
-              stop_reason: "requires_approval",
-            };
-          },
-        } as unknown as Stream<LettaStreamingResponse>;
+        return new Stream<LettaStreamingResponse>(async function* () {
+          yield {
+            message_type: "approval_request_message",
+            id: crypto.randomUUID(),
+            date: new Date().toISOString(),
+            tool_call: {
+              tool_call_id: `call-${name}`,
+              name,
+              arguments: "{}",
+            },
+          };
+          yield {
+            message_type: "stop_reason",
+            stop_reason: "requires_approval",
+          };
+        }, new AbortController());
       },
     },
   });
@@ -103,7 +107,6 @@ beforeEach(async () => {
   server = await startAppServer({ listen: "ws://127.0.0.1:0" });
   client = await new AppServerClient({
     url: server.controlUrl,
-    WebSocket: WebSocket as unknown as AppServerSocketConstructor,
   }).connect();
   client.onExternalToolCall(async (call) => {
     await beforeToolResult?.();
@@ -177,7 +180,7 @@ function sentTools(runtime: RuntimeScope) {
   return requests
     .filter((input) => input.conversationId === runtime.conversation_id)
     .map(({ body }) =>
-      (body && "client_tools" in body ? (body.client_tools ?? []) : [])
+      (body?.client_tools ?? [])
         .map((tool) => tool.name)
         .filter((name) => name.startsWith("lookup_")),
     );
@@ -291,7 +294,7 @@ test("resuming an interrupted approval uses the inline tool and carries it into 
   ]);
   expect(sentTools(runtime)).toEqual([[], ["lookup_resume"]]);
   const body = requests.at(-1)?.body;
-  expect(body && "messages" in body && body.messages).toMatchObject([
+  expect(body?.messages).toMatchObject([
     { type: "approval", approvals: [{ tool_return: "result-lookup_resume" }] },
   ]);
 });
@@ -300,7 +303,6 @@ test("another connection's runtime policy cannot restrict an inline turn", async
   const runtime = await conversation();
   const other = await new AppServerClient({
     url: server.controlUrl,
-    WebSocket: WebSocket as unknown as AppServerSocketConstructor,
   }).connect();
   try {
     const registration = {
@@ -400,7 +402,6 @@ test.each(["registered", "inline"])(
     if (start === "registered") await registerLookup(runtime);
     const other = await new AppServerClient({
       url: server.controlUrl,
-      WebSocket: WebSocket as unknown as AppServerSocketConstructor,
     }).connect();
     try {
       issue.set(runtime.conversation_id, activeTool);
@@ -417,7 +418,7 @@ test.each(["registered", "inline"])(
       };
       await submit(runtime, start === "inline" ? inline : undefined);
       const body = requests[1]?.body;
-      expect(body && "messages" in body && body.messages).toMatchObject([
+      expect(body?.messages).toMatchObject([
         {
           type: "approval",
           approvals: [{ tool_return: `result-${activeTool}` }],

@@ -247,6 +247,7 @@ export function getStreamRequestContext(
 }
 
 export type SendMessageStreamOptions = {
+  onPreparationStart?: (otid?: string | null) => void;
   streamTokens?: boolean;
   background?: boolean;
   agentId?: string;
@@ -342,6 +343,7 @@ export async function sendMessageStreamWithBackend(
     maxRetries: 0,
   },
 ): Promise<Stream<LettaStreamingResponse>> {
+  opts.onPreparationStart?.(messages[0]?.otid);
   const preparationStartedAt = performance.now();
   const requestStartTime = isTimingsEnabled()
     ? preparationStartedAt

@@ -1,4 +1,5 @@
-import { expect, spyOn, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { setConversationId, setCurrentAgentId } from "@/agent/context";
 import { getBackend } from "@/backend";
 import { getMcpScopeAgentId } from "@/mcp-scope";
 import { runWithRuntimeContext } from "@/runtime-context";
@@ -30,6 +31,11 @@ import {
   ensureSecretsHydratedForAgent,
 } from "./secrets-sync";
 import { prepareListenerTurn } from "./turn-setup";
+
+afterEach(() => {
+  setCurrentAgentId(null);
+  setConversationId(null);
+});
 
 test("a detached listener child uses its persisted parent for vaults, MCP, and shell identity", async () => {
   const agentId = "agent-detached-parent";
