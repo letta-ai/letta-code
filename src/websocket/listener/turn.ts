@@ -154,6 +154,11 @@ async function handleIncomingMessageInner(
     existingTurnLease ??
     runtime.turnLifecycle.begin({
       origin: "message",
+      toolSelection: {
+        clientToolAllowlist: msg.clientToolAllowlist,
+        clientToolset: msg.clientToolset,
+        excludeInteractiveTools: msg.excludeInteractiveTools,
+      },
       inlineExternalTools: bindInlineExternalTools(runtime, msg),
       workingDirectory: turnWorkingDirectory,
     });

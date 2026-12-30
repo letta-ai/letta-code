@@ -21,13 +21,13 @@ import type {
 import type { SharedReminderState } from "@/reminders/state";
 import type { RuntimeWorkspaceSandbox } from "@/runtime-context";
 import type { RuntimeExecutionSettings } from "@/runtime-execution-settings";
+import type { TurnToolSelection } from "@/tools/tool-policy";
 import type { ToolsetName, ToolsetPreference } from "@/tools/toolset";
 import type { AppServerProtocolCommand } from "@/types/app-server-protocol";
 import type { UsageStatistics } from "@/types/protocol";
 import type {
   ApprovalResponseBody,
   AvailableSkillSummary,
-  ClientToolsetConfig,
   ControlRequest,
   ExternalToolCallResult,
   InlineExternalTools,
@@ -97,7 +97,7 @@ export type SyncReplayOptions = {
   connectionId?: string;
 };
 
-export interface IncomingMessage {
+export interface IncomingMessage extends TurnToolSelection {
   cronOccurrenceIds?: string[];
   receivedAt?: number;
   type: "message";
@@ -109,10 +109,7 @@ export interface IncomingMessage {
   imageFailureMode?: "strict" | "drop";
   externalTools?: InlineExternalTools;
   inlineToolOwner?: string;
-  clientToolAllowlist?: string[];
-  clientToolset?: ClientToolsetConfig;
   clientPreferences?: import("@/types/client-preferences").ClientPreferences;
-  excludeInteractiveTools?: boolean;
   responseFormat?: Record<string, unknown>;
   messages: Array<
     (AttributedMessageCreate & { client_message_id?: string }) | ApprovalCreate

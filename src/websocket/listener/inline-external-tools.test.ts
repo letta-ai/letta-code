@@ -355,26 +355,33 @@ test("inline sync declines when autonomous recovery already owns the turn", asyn
   }
 });
 
-test("a tool change arriving during a call waits for a separate turn", async () => {
-  const runtime = await conversation();
-  issue.set(runtime.conversation_id, "lookup_first");
-  beforeToolResult = async () => {
-    const ack = await client.submitInput({
-      runtime,
-      payload: {
-        kind: "create_message",
-        external_tools: tools("lookup_next", "v2"),
-        messages: [{ role: "user", content: "Next record" }],
-      },
-    });
-    expect(ack.accepted).toBe(true);
-  };
-  const done = finished(runtime, 2);
-  await submit(runtime, tools("lookup_first"));
-  await done;
-  expect(sentTools(runtime)).toEqual([
-    ["lookup_first"],
-    ["lookup_first"],
-    ["lookup_next"],
-  ]);
-});
+test.each(["hash", "allowlist"])(
+  "a changed tool %s during a call waits for a separate turn",
+  async (change) => {
+    const runtime = await conversation();
+    issue.set(runtime.conversation_id, "lookup_first");
+    beforeToolResult = async () => {
+      const ack = await client.submitInput({
+        runtime,
+        payload: {
+          kind: "create_message",
+          external_tools:
+            change === "hash"
+              ? tools("lookup_next", "v2")
+              : tools("lookup_first"),
+          client_tool_allowlist: change === "allowlist" ? [] : undefined,
+          messages: [{ role: "user", content: "Next record" }],
+        },
+      });
+      expect(ack.accepted).toBe(true);
+    };
+    const done = finished(runtime, 2);
+    await submit(runtime, tools("lookup_first"));
+    await done;
+    expect(sentTools(runtime)).toEqual([
+      ["lookup_first"],
+      ["lookup_first"],
+      change === "hash" ? ["lookup_next"] : [],
+    ]);
+  },
+);

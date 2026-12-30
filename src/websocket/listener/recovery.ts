@@ -307,7 +307,7 @@ async function runRecoveredApprovalContinuation(
     return false;
   }
   const inlineExternalTools = bindInlineExternalTools(runtime, opts);
-  if (opts?.externalTools && !inlineExternalTools) {
+  if (opts?.externalTools && !inlineExternalTools?.connectionId) {
     await recoveryClaim?.release();
     return false;
   }

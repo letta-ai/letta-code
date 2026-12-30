@@ -476,7 +476,6 @@ export async function prepareListenerTurn(params: {
       toolRuntimeScope,
       turnLease,
       connectionId,
-      msg,
     ),
     workingDirectory,
     permissionModeState,

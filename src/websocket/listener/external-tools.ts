@@ -10,10 +10,7 @@ import {
   setExternalToolExecutor,
   unregisterExternalTools,
 } from "@/tools/manager";
-import {
-  resolveTurnToolSelection,
-  type TurnToolSelection,
-} from "@/tools/tool-policy";
+import { resolveTurnToolSelection } from "@/tools/tool-policy";
 import type {
   ExternalToolCallCancelMessage,
   ExternalToolCallRequestMessage,
@@ -239,8 +236,11 @@ export function bindInlineExternalTools(
     !connectionId ||
     !owner ||
     owner !== inlineToolOwner(listener, connectionId)
-  )
-    return;
+  ) {
+    return group.tools.length === 0
+      ? { hash: group.hash, tools: new Map<string, never>() }
+      : undefined;
+  }
   if (
     cached?.hash === group.hash &&
     cached.connectionId === connectionId &&
@@ -602,6 +602,7 @@ export function resolveRuntimeToolOwner(
     registeredTools?.get(createConnectionRequestKey(connectionId, runtimeKey));
   if (inline) {
     const { connectionId } = inline;
+    if (!connectionId) return {};
     const registration =
       inline.inlineToolOwner === inlineToolOwner(runtime, connectionId)
         ? registrationFor(connectionId)
@@ -652,11 +653,13 @@ export function resolveRuntimeToolContextOptions(
   scope: RuntimeScope<string | null>,
   lease: TurnLease,
   connectionId?: ListenerConnectionId,
-  overrides: TurnToolSelection = {},
 ) {
   const inline = lease.inlineExternalTools;
   const owner = resolveRuntimeToolOwner(runtime, scope, connectionId, inline);
-  const selection = resolveTurnToolSelection(overrides, owner.toolPolicy);
+  const selection = resolveTurnToolSelection(
+    lease.toolSelection ?? {},
+    owner.toolPolicy,
+  );
   return {
     inlineExternalTools: inline?.tools,
     externalToolOwnerConnectionId: owner.connectionId,

@@ -221,9 +221,15 @@ test("an admission that loses its connection during the durability wait hands th
   }
 }, 30_000);
 
-test.each(["original", "other", "replacement", "none"])(
-  "durable inline replay respects the admitting connection with %s subscriber",
-  async (subscriber) => {
+test.each([
+  { subscriber: "original" },
+  { subscriber: "other" },
+  { subscriber: "replacement" },
+  { subscriber: "none" },
+  { subscriber: "none", clear: true },
+])(
+  "durable inline replay respects the admitting connection with %j",
+  async ({ subscriber, clear }) => {
     const fixture = await admitDuringHeldSync();
     const { listener, runtime } = fixture;
     const connect = (connectionId: string) => {
@@ -254,7 +260,7 @@ test.each(["original", "other", "replacement", "none"])(
         ...frame,
         payload: {
           ...frame.payload,
-          external_tools: { hash: "v1", tools: [definition] },
+          external_tools: { hash: "v1", tools: clear ? [] : [definition] },
         },
       });
       await fixture.syncing;
@@ -281,7 +287,7 @@ test.each(["original", "other", "replacement", "none"])(
         return;
       }
       expect(replay?.connectionId).toBeUndefined();
-      expect(binding).toBeUndefined();
+      if (!clear) expect(binding).toBeUndefined();
       if (subscriber !== "none") return;
       registerRuntimeExternalTools(listener, "recovery", scope, [
         { tools: [{ ...definition, name: "lookup_recovery" }] },
@@ -303,7 +309,9 @@ test.each(["original", "other", "replacement", "none"])(
       );
       try {
         const tools = getExecutionContextById(contextId)?.externalTools;
-        expect(tools?.get("lookup_recovery")?.connectionId).toBe("recovery");
+        if (clear) expect(tools?.size).toBe(0);
+        else
+          expect(tools?.get("lookup_recovery")?.connectionId).toBe("recovery");
         expect(tools?.has(definition.name)).toBe(false);
       } finally {
         releaseToolExecutionContext(contextId);

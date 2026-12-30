@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import type { TurnToolSelection } from "@/tools/tool-policy";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { enqueueInboundUserMessage } from "./inbound-queue";
 import { createRuntime } from "./lifecycle";
 import { consumeQueuedTurn } from "./queue";
-import type { IncomingMessage } from "./types";
+import type { ConversationRuntime, IncomingMessage } from "./types";
 
 function bridgeMessage(text: string, otid: string): IncomingMessage {
   return {
@@ -187,17 +188,7 @@ test("steering and approval continuations only drain inputs matching the active 
   enqueueInboundUserMessage(runtime, queuedInput("first", v1));
   expect(consumeQueuedTurn(runtime, { continuation: true })).toBeNull();
   runtime.turnLifecycle.finish(plain, "end_turn");
-  const begin = () =>
-    runtime.turnLifecycle.begin({
-      ...turn,
-      inlineExternalTools: {
-        hash: v1.hash,
-        connectionId: "client",
-        inlineToolOwner: "session:1",
-        tools: new Map(),
-      },
-    });
-  let active = begin();
+  let active = beginInlineTurn(runtime);
   expect(
     consumeQueuedTurn(runtime, { continuation: true })?.queuedTurn
       .externalTools,
@@ -214,7 +205,91 @@ test("steering and approval continuations only drain inputs matching the active 
     expect(consumeQueuedTurn(runtime, { continuation: true })).toBeNull();
     runtime.turnLifecycle.finish(active, "end_turn");
     expect(consumeQueuedTurn(runtime)?.queuedTurn.messages).toHaveLength(1);
-    active = begin();
+    active = beginInlineTurn(runtime);
   }
   runtime.turnLifecycle.finish(active, "end_turn");
 });
+
+function beginInlineTurn(
+  runtime: ConversationRuntime,
+  toolSelection: TurnToolSelection = {},
+) {
+  return runtime.turnLifecycle.begin({
+    origin: "message",
+    workingDirectory: process.cwd(),
+    inlineExternalTools: {
+      hash: v1.hash,
+      connectionId: "client",
+      inlineToolOwner: "session:1",
+      tools: new Map(),
+    },
+    toolSelection,
+  });
+}
+
+test("a notification ahead of a matching user message can steer an inline turn", () => {
+  const runtime = getOrCreateScopedRuntime(
+    createRuntime(),
+    "agent-1",
+    "conv-1",
+  );
+  const active = beginInlineTurn(runtime);
+  runtime.queueRuntime.enqueue({
+    kind: "task_notification",
+    source: "task_notification",
+    text: "completed",
+    agentId: "agent-1",
+    conversationId: "conv-1",
+  });
+  enqueueInboundUserMessage(runtime, queuedInput("STOP", v1));
+  const batch = consumeQueuedTurn(runtime, { continuation: true });
+  expect(batch?.queuedTurn.messages).toMatchObject([
+    { content: "completed" },
+    { otid: "STOP" },
+  ]);
+  expect(runtime.queueRuntime.length).toBe(0);
+  runtime.turnLifecycle.finish(active, "end_turn");
+});
+
+const selections: TurnToolSelection[] = [
+  { clientToolAllowlist: [] },
+  { clientToolset: { base: "none" } },
+  { clientToolset: { include: ["Read"] } },
+  { excludeInteractiveTools: true },
+  { excludeInteractiveTools: false },
+];
+test.each(selections)(
+  "same-hash inputs respect %j during batching and steering",
+  (selection) => {
+    const runtime = getOrCreateScopedRuntime(
+      createRuntime(),
+      "agent-1",
+      "conv-1",
+    );
+    enqueueInboundUserMessage(runtime, queuedInput("plain", v1));
+    enqueueInboundUserMessage(runtime, {
+      ...queuedInput("restricted", v1),
+      ...selection,
+    });
+    expect(consumeQueuedTurn(runtime)?.queuedTurn.messages).toHaveLength(1);
+    const plain = beginInlineTurn(runtime);
+    expect(consumeQueuedTurn(runtime, { continuation: true })).toBeNull();
+    runtime.turnLifecycle.finish(plain, "end_turn");
+    const restricted = beginInlineTurn(runtime, structuredClone(selection));
+    enqueueInboundUserMessage(runtime, {
+      ...queuedInput("matching", v1),
+      ...structuredClone(selection),
+    });
+    enqueueInboundUserMessage(runtime, queuedInput("next", v1));
+    const batch = consumeQueuedTurn(runtime, { continuation: true });
+    expect(batch?.queuedTurn).toMatchObject({
+      ...selection,
+      messages: [{ otid: "restricted" }, { otid: "matching" }],
+    });
+    expect(consumeQueuedTurn(runtime)).toBeNull();
+    runtime.turnLifecycle.finish(restricted, "end_turn");
+    expect(consumeQueuedTurn(runtime)?.queuedTurn.messages).toMatchObject([
+      { otid: "next" },
+    ]);
+  },
+);

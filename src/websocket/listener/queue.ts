@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { retireMcpOriginatorTokenOnMixedMerge } from "@/agent/mcp-originator-tokens";
 import {
   type AttributedMessageCreate,
@@ -313,9 +314,7 @@ function selectQueuedItems(
   }
 
   const lease = runtime.turnLifecycle.currentLease;
-  const first = runtime.queuedMessagesByItemId.get(firstQueuedItem.id);
-  const inline = lease ? lease.inlineExternalTools : first?.externalTools;
-  const owner = lease ? lease.inlineExternalTools : first;
+  let firstMessage: IncomingMessage | undefined;
   let queueLen = 0;
   let hasMessage = false;
   let hasTaskNotification = false;
@@ -336,13 +335,6 @@ function selectQueuedItems(
       break;
     }
     const incoming = runtime.queuedMessagesByItemId.get(item.id);
-    if (
-      incoming?.externalTools?.hash !== inline?.hash ||
-      (inline &&
-        (incoming?.connectionId !== owner?.connectionId ||
-          incoming?.inlineToolOwner !== owner?.inlineToolOwner))
-    )
-      break;
     if (incoming?.clientPreferences !== undefined) {
       const preferences = JSON.stringify(
         normalizeClientPreferences(incoming.clientPreferences),
@@ -359,9 +351,27 @@ function selectQueuedItems(
     }
 
     if (item.kind === "message") {
-      const itemConnectionId = runtime.queuedMessagesByItemId.get(
-        item.id,
-      )?.connectionId;
+      if (!hasMessage) firstMessage = incoming;
+      const inline = lease
+        ? lease.inlineExternalTools
+        : firstMessage?.externalTools;
+      const owner = lease ? lease.inlineExternalTools : firstMessage;
+      const selection = lease ? lease.toolSelection : firstMessage;
+      if (
+        incoming?.externalTools?.hash !== inline?.hash ||
+        (inline &&
+          (incoming?.connectionId !== owner?.connectionId ||
+            incoming?.inlineToolOwner !== owner?.inlineToolOwner)) ||
+        incoming?.excludeInteractiveTools !==
+          selection?.excludeInteractiveTools ||
+        !isDeepStrictEqual(
+          incoming?.clientToolAllowlist,
+          selection?.clientToolAllowlist,
+        ) ||
+        !isDeepStrictEqual(incoming?.clientToolset, selection?.clientToolset)
+      )
+        break;
+      const itemConnectionId = incoming?.connectionId;
       if (
         batchConnectionId !== undefined &&
         itemConnectionId !== undefined &&
