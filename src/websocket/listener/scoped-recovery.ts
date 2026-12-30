@@ -10,6 +10,7 @@ export function runScopedRecovery(
   backoff: boolean,
   retryDelay: number,
   work: () => Promise<number | null>,
+  initialDelay?: number,
 ): Promise<void> {
   let scopes = schedules.get(listener);
   if (!scopes) {
@@ -49,6 +50,11 @@ export function runScopedRecovery(
     }, delay);
     slot.timer.unref?.();
   };
+  if (initialDelay !== undefined) {
+    retry(initialDelay);
+    if (!slot.timer) scopes.delete(key);
+    return Promise.resolve();
+  }
   slot.flight = work()
     .then(
       (delay) => {

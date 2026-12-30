@@ -174,37 +174,26 @@ function cancelWorktreeWatcherIdleStop(
   }
 }
 
-const recoveryPins = new WeakMap<
-  ConversationRuntime,
-  { count: number; evictionRequested: boolean }
->();
-
-export async function withRecoveryPin<T>(
+export async function withRecordedRecovery(
   runtime: ConversationRuntime,
-  recover: () => Promise<T>,
-): Promise<T> {
-  const pin = recoveryPins.get(runtime) ?? {
-    count: 0,
-    evictionRequested: false,
-  };
-  recoveryPins.set(runtime, pin);
-  pin.count++;
+  recover: (owner: symbol) => Promise<boolean>,
+): Promise<boolean> {
+  const owner = runtime.turnLifecycle.beginRecovery();
+  if (!owner) return true;
   try {
-    return await recover();
+    return await recover(owner);
   } finally {
-    pin.count--;
-    if (pin.count === 0) {
-      recoveryPins.delete(runtime);
-      if (pin.evictionRequested) evictConversationRuntimeIfIdle(runtime);
+    if (runtime.turnLifecycle.finishRecovery(owner) === "evict") {
+      evictConversationRuntimeIfIdle(runtime);
     }
   }
 }
 
-export function evictConversationRuntimeIfIdle(
-  runtime: ConversationRuntime,
-): boolean {
+const idle = Symbol();
+type IdleRuntime = { readonly [idle]: ConversationRuntime };
+
+function requestIdleRuntime(runtime: ConversationRuntime): IdleRuntime | null {
   if (
-    runtime.turnLifecycle.kind !== "idle" ||
     (runtime.expectedTeleportId !== null &&
       (runtime.expectedTeleportExpiresAt === null ||
         runtime.expectedTeleportExpiresAt > Date.now())) ||
@@ -225,19 +214,26 @@ export function evictConversationRuntimeIfIdle(
       runtime.listener.connectionIdsByRuntimeKey.has(runtime.key)) ||
     hasRunningBackgroundWork(runtime.agentId, runtime.conversationId)
   ) {
-    return false;
+    return null;
   }
+  if (
+    runtime.listener.conversationRuntimes.get(runtime.key) !== runtime ||
+    !runtime.turnLifecycle.requestIdleEviction()
+  )
+    return null;
+  return { [idle]: runtime };
+}
 
-  if (runtime.listener.conversationRuntimes.get(runtime.key) !== runtime) {
-    return false;
-  }
+export function evictConversationRuntimeIfIdle(
+  runtime: ConversationRuntime,
+): boolean {
+  const token = requestIdleRuntime(runtime);
+  if (!token) return false;
+  evictConversationRuntime(token);
+  return true;
+}
 
-  const pin = recoveryPins.get(runtime);
-  if (pin) {
-    pin.evictionRequested = true;
-    return false;
-  }
-
+function evictConversationRuntime({ [idle]: runtime }: IdleRuntime): void {
   connectionOwners(runtime.listener).active.delete(runtime);
   runtime.listener.conversationRuntimes.delete(runtime.key);
   scheduleWorktreeWatcherIdleStop(runtime.listener, runtime);
@@ -249,7 +245,6 @@ export function evictConversationRuntimeIfIdle(
   ) {
     runtime.listener.pendingQueueEmitScope = undefined;
   }
-  return true;
 }
 
 export function getListenerStatus(

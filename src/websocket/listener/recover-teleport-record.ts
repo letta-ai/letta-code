@@ -26,7 +26,6 @@ export async function recoverTeleportRecord(context: RecordedRecovery) {
     recoverySnapshot,
     terminalAuthority,
     unchanged,
-    retry,
     attempt,
   } = context;
   let deferred = false;
@@ -115,11 +114,9 @@ export async function recoverTeleportRecord(context: RecordedRecovery) {
       }
       attempt.claim = await (deps.acquireClaim ?? acquireRecoveryClaim)(
         runtime,
-        () => retry(),
       );
       if (!attempt.claim?.owned || !unchanged()) {
         await attempt.claim?.release();
-        attempt.claim = undefined;
         return true;
       }
       const terminalReady =
@@ -135,7 +132,6 @@ export async function recoverTeleportRecord(context: RecordedRecovery) {
         );
       if (!terminalReady || !attempt.claim.owned || !unchanged()) {
         await attempt.claim.release();
-        attempt.claim = undefined;
         return true;
       }
       try {
@@ -180,7 +176,6 @@ export async function recoverTeleportRecord(context: RecordedRecovery) {
         deferred = true;
       }
       await attempt.claim.release();
-      attempt.claim = undefined;
     } else {
       deferred = true;
     }

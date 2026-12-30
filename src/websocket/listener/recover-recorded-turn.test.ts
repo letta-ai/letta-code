@@ -1,7 +1,8 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { turnRuleDirectory } from "@/test-utils/listener-journal";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 
@@ -207,7 +208,7 @@ test("a detached recovered turn rejection releases its lease and retries", async
   setActiveRuntime(listener);
   let starts = 0;
   let releases = 0;
-  const pendingTurns: Array<() => void> = [];
+  jest.useFakeTimers();
   try {
     store.write({
       agentId: "agent-1",
@@ -238,18 +239,28 @@ test("a detached recovered turn rejection releases its lease and retries", async
       setCwd: () => {},
       processTurn: async () => {
         starts += 1;
-        if (starts === 1) throw new Error("detached continuation failed");
-        await new Promise<void>((resolve) => pendingTurns.push(resolve));
+        throw new Error("detached continuation failed");
       },
     });
-    for (let attempt = 0; attempt < 100 && starts < 2; attempt += 1) {
-      await Bun.sleep(1);
+    await nextTurn();
+    for (const [index, delay] of [5000, 10000, 20000, 40000].entries()) {
+      expect(starts).toBe(index + 1);
+      jest.advanceTimersByTime(delay);
+      await nextTurn();
+      await nextTurn();
     }
-    expect(releases).toBeGreaterThanOrEqual(1);
-    expect(starts).toBe(2);
+    jest.advanceTimersByTime(300000);
+    await nextTurn();
+    expect(releases).toBe(5);
+    expect(starts).toBe(5);
+    expect(
+      getOrCreateScopedRuntime(listener, "agent-1", "conv-1").turnLifecycle
+        .kind,
+    ).toBe("idle");
   } finally {
     listener.intentionallyClosed = true;
-    for (const resolve of pendingTurns) resolve();
+    setActiveRuntime(null);
+    jest.useRealTimers();
     rmSync(directory, { recursive: true, force: true });
   }
 });

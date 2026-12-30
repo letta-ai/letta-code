@@ -1,12 +1,10 @@
 import {
   completeRecordedClaim,
   type RecordedRecovery,
+  retireRecordedClaim,
 } from "@/websocket/listener/recorded-recovery-context";
 import { hasRecordedTerminalEvidence } from "@/websocket/listener/recorded-turn-terminal";
-import {
-  markRecoveryClaimCompletionPending,
-  retireAcknowledgedRecoveryClaim,
-} from "@/websocket/listener/recovery-claim-completion";
+import { markRecoveryClaimCompletionPending } from "@/websocket/listener/recovery-claim-completion";
 import {
   acquireRecoveryClaim,
   resolveRecoveryEligibility,
@@ -22,7 +20,6 @@ export async function recoverPendingCompletion(context: RecordedRecovery) {
     runningCompletion,
     recoverySnapshot,
     unchanged,
-    retry,
     attempt,
   } = context;
   let deferred = false;
@@ -37,31 +34,24 @@ export async function recoverPendingCompletion(context: RecordedRecovery) {
     if (!unchanged()) {
       return true;
     }
-    attempt.claim = await (deps.acquireClaim ?? acquireRecoveryClaim)(
-      runtime,
-      () => retry(),
-    );
+    attempt.claim = await (deps.acquireClaim ?? acquireRecoveryClaim)(runtime);
     if (!attempt.claim) {
       return true;
     }
     if (!unchanged()) {
       await attempt.claim.release();
-      attempt.claim = undefined;
       return true;
     }
     if (!(await completeRecordedClaim(context, attempt.claim))) {
       attempt.claim.abandon();
-      attempt.claim = undefined;
       return true;
     }
-    attempt.claim = undefined;
     const retirement = record.revision
-      ? retireAcknowledgedRecoveryClaim(store, {
-          agentId: record.agentId,
-          conversationId: record.conversationId,
-          lineageId: record.recoveryClaimCompletion.lineageId,
-          pendingRevision: record.revision,
-        })
+      ? retireRecordedClaim(
+          context,
+          record.recoveryClaimCompletion.lineageId,
+          record.revision,
+        )
       : "failed";
     if (retirement === "failed" || retirement === "preserved") {
       deferred = true;
@@ -91,13 +81,9 @@ export async function recoverPendingCompletion(context: RecordedRecovery) {
     if (eligibility !== "owned" || !unchanged()) {
       return true;
     }
-    attempt.claim = await (deps.acquireClaim ?? acquireRecoveryClaim)(
-      runtime,
-      () => retry(),
-    );
+    attempt.claim = await (deps.acquireClaim ?? acquireRecoveryClaim)(runtime);
     if (!attempt.claim?.owned || !unchanged()) {
       await attempt.claim?.release();
-      attempt.claim = undefined;
       return true;
     }
     const pendingCompletion = markRecoveryClaimCompletionPending(
@@ -111,16 +97,13 @@ export async function recoverPendingCompletion(context: RecordedRecovery) {
       !(await completeRecordedClaim(context, attempt.claim))
     ) {
       attempt.claim.abandon();
-      attempt.claim = undefined;
       return true;
     }
-    attempt.claim = undefined;
-    const retirement = retireAcknowledgedRecoveryClaim(store, {
-      agentId: record.agentId,
-      conversationId: record.conversationId,
-      lineageId: runningCompletion.lineageId,
-      pendingRevision: pendingCompletion.revision,
-    });
+    const retirement = retireRecordedClaim(
+      context,
+      runningCompletion.lineageId,
+      pendingCompletion.revision,
+    );
     if (retirement !== "removed" && retirement !== "stale") {
       deferred = true;
     }
