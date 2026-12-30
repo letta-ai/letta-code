@@ -76,6 +76,7 @@ function parseWorkerLog(text: string) {
           event: string;
           resume?: string;
           prompt?: string;
+          priority?: string;
         },
     );
 }
@@ -117,7 +118,8 @@ input.on("line", (line) => {
     return;
   }
   const prompt = value.message?.content?.[0]?.text;
-  log({ event: "prompt", prompt });
+  log({ event: "prompt", prompt, priority: value.priority });
+  output({ ...value, isReplay: true });
   if (prompt === "steer the active run" || prompt === "finish resumed run") {
     setTimeout(() => {
       start();
@@ -426,7 +428,7 @@ test.skipIf(process.platform === "win32")(
       message: "steer the active run",
       tool_call_id: "steer-call",
     });
-    expect(steered).toMatchObject({ success: true, delivery: "steered" });
+    expect(steered).toMatchObject({ success: true, delivery: "queued" });
     await waitFor(
       () =>
         snapshots.find(
@@ -439,10 +441,12 @@ test.skipIf(process.platform === "win32")(
     );
     const steeredLog = await waitFor(async () => {
       const records = parseWorkerLog(await readFile(logPath, "utf8"));
-      return records.some((entry) => entry.event === "interrupt") &&
+      return !records.some((entry) => entry.event === "interrupt") &&
         records.some(
           (entry) =>
-            entry.event === "prompt" && entry.prompt === "steer the active run",
+            entry.event === "prompt" &&
+            entry.prompt === "steer the active run" &&
+            entry.priority === "next",
         )
         ? records
         : undefined;
@@ -520,7 +524,7 @@ test.skipIf(process.platform === "win32")(
         agent_id: bareAgentId,
         message: "finish resumed run",
       }),
-    ).toMatchObject({ success: true, delivery: "steered" });
+    ).toMatchObject({ success: true, delivery: "queued" });
     await waitFor(
       () =>
         [...backgroundTasks.values()].find(

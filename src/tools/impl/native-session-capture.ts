@@ -37,7 +37,7 @@ interface Segment {
   uploadedOffset?: number;
 }
 interface CaptureState {
-  scope: NativeSessionScope;
+  scope: NativeSessionOwner;
   path: string;
   ackedOffset: number;
   sealedOffset: number;
@@ -480,9 +480,25 @@ async function seal(
     let before = await input.stat();
     if (!before.isFile())
       throw new Error("Native session capture source is not a file");
+    const identity = `${before.dev}:${before.ino}`;
+    const { restoredByteOffset, restoredChunkIndex } = state.scope;
+    if (
+      !state.fileIdentity &&
+      restoredByteOffset !== undefined &&
+      restoredChunkIndex !== undefined &&
+      before.size >= restoredByteOffset
+    ) {
+      state.prefixHash = await hashNativeSessionPrefix(
+        input,
+        restoredByteOffset,
+      );
+      state.ackedOffset = restoredByteOffset;
+      state.sealedOffset = restoredByteOffset;
+      state.chunkIndex = restoredChunkIndex;
+      state.fileIdentity = identity;
+    }
     if (before.size < state.sealedOffset)
       throw new Error("Native session file was truncated before capture");
-    const identity = `${before.dev}:${before.ino}`;
     if (state.fileIdentity && state.fileIdentity !== identity)
       throw new Error("Native session capture changed file identity");
     if (state.pendingGrowthProof) {
@@ -769,8 +785,20 @@ export function captureNativeSession(
     !UUID.test(sessionId)
   )
     return Promise.resolve();
-  const state = states.get(key(source, sessionId));
-  if (!state || !sameScope(state.scope, scope)) return Promise.resolve();
+  const id = key(source, sessionId);
+  let state = states.get(id);
+  if (!state) {
+    const owner = getNativeSessionOwner(source, sessionId);
+    if (
+      owner?.restoredByteOffset === undefined ||
+      owner.restoredChunkIndex === undefined ||
+      !sameScope(owner, scope)
+    )
+      return Promise.resolve();
+    state = createCaptureState(owner);
+    states.set(id, state);
+  }
+  if (!sameScope(state.scope, scope)) return Promise.resolve();
   const frozenScope = { ...scope };
   const frozenOptions = {
     baseUrl: requestOptions.baseUrl,
@@ -833,17 +861,21 @@ export function rememberNativeSession(
     }
   }
   if (!states.has(id) && UUID.test(sessionId) && isCloudServerUrl(cloudUrl))
-    states.set(id, {
-      scope: { ...scope },
-      path: "",
-      ackedOffset: 0,
-      sealedOffset: 0,
-      chunkIndex: 0,
-      sealing: Promise.resolve(),
-      retryDelayMs: INITIAL_DRAIN_RETRY_MS,
-      segments: [],
-      prefixHash: createHash("sha256"),
-    });
+    states.set(id, createCaptureState(owners.get(id) ?? scope));
+}
+
+function createCaptureState(scope: NativeSessionOwner): CaptureState {
+  return {
+    scope: { ...scope },
+    path: "",
+    ackedOffset: 0,
+    sealedOffset: 0,
+    chunkIndex: 0,
+    sealing: Promise.resolve(),
+    retryDelayMs: INITIAL_DRAIN_RETRY_MS,
+    segments: [],
+    prefixHash: createHash("sha256"),
+  };
 }
 
 export async function clearNativeSessionCaptureForTests(): Promise<void> {

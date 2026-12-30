@@ -23,6 +23,26 @@ describe("parseFrontmatter", () => {
     expect(body).toBe("Prompt body");
   });
 
+  test("parses unindented and indented lists before subsequent top-level keys", () => {
+    const { frontmatter } = parseFrontmatter(`---
+allowed-tools:
+- Read
+- Grep
+-priority: high
+tags:
+  - search
+  - files
+name: finder
+---`);
+
+    expect(frontmatter).toEqual({
+      "allowed-tools": ["Read", "Grep"],
+      "-priority": "high",
+      tags: ["search", "files"],
+      name: "finder",
+    });
+  });
+
   test("does not flatten nested YAML fields over top-level fields", () => {
     const { frontmatter } = parseFrontmatter(`---
 name: cua-driver

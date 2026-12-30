@@ -101,6 +101,14 @@ await Bun.build({
 });
 
 await Bun.build({
+  entrypoints: ["./src/tools/workflow/script-worker.ts"],
+  outdir: ".",
+  target: "node",
+  format: "esm",
+  naming: { entry: "script-worker.js" },
+});
+
+await Bun.build({
   entrypoints: ["./src/utils/image-resize-worker.ts"],
   outdir: ".",
   target: "node",

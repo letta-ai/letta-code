@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { isPathBlocked } from "@/permissions/org-file-policy";
 import { LIMITS, truncateByChars } from "./truncation.js";
 
 export interface ProjectInstructions {
@@ -11,9 +12,9 @@ export async function readProjectInstructions(
   worktreePath: string,
 ): Promise<ProjectInstructions | null> {
   try {
-    const content = (
-      await readFile(path.join(worktreePath, "AGENTS.md"), "utf8")
-    ).trim();
+    const instructions = path.join(worktreePath, "AGENTS.md");
+    if (isPathBlocked(instructions)) return null;
+    const content = (await readFile(instructions, "utf8")).trim();
     if (!content) return null;
     const truncated = truncateByChars(
       content,

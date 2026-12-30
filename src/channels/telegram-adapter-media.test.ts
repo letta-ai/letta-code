@@ -1,7 +1,14 @@
 import { expect, mock, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { InboundChannelMessage } from "@/channels/types";
 import {
+  FILE_POLICY_DENIAL,
+  updateFilePolicy,
+} from "@/permissions/org-file-policy";
+import {
+  channelRoot,
   consoleWarnSpy,
   createTelegramAdapter,
   FakeBot,
@@ -13,6 +20,47 @@ import {
 } from "./telegram/adapter-test-harness";
 
 installTelegramAdapterTestHooks();
+
+test("telegram rejects media linked into a blocked directory at upload time", async () => {
+  const adapter = createTelegramAdapter({
+    ...telegramAccountDefaults,
+    channel: "telegram",
+    enabled: true,
+    token: "test-token",
+    dmPolicy: "pairing",
+    allowedUsers: [],
+  });
+  const blocked = join(channelRoot, "private");
+  const alias = join(channelRoot, "alias");
+  await mkdir(blocked);
+  await writeFile(join(blocked, "photo.jpg"), "photo");
+  await symlink(
+    blocked,
+    alias,
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  const message = {
+    channel: "telegram",
+    chatId: "123",
+    text: "",
+    mediaPath: join(alias, "photo.jpg"),
+  };
+  const saved = process.env.LETTA_CONFIG_DIR;
+  process.env.LETTA_CONFIG_DIR = channelRoot;
+  try {
+    await updateFilePolicy([{ path: blocked, description: null }]);
+    await expect(adapter.sendMessage(message)).rejects.toThrow(
+      FILE_POLICY_DENIAL,
+    );
+    await updateFilePolicy([]);
+    await expect(adapter.sendMessage(message)).resolves.toHaveProperty(
+      "messageId",
+    );
+  } finally {
+    if (saved === undefined) delete process.env.LETTA_CONFIG_DIR;
+    else process.env.LETTA_CONFIG_DIR = saved;
+  }
+});
 
 test("telegram adapter batches media groups and downloads inbound images", async () => {
   globalThis.fetch = mock(async (url: string | URL | Request) => {

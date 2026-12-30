@@ -6,6 +6,11 @@ import { getCurrentAgentId } from "@/agent/context";
 import { detectMemoryFormat } from "@/agent/memory-format";
 import { getActiveMemoryDirectory } from "@/agent/memory-runtime";
 import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
+import {
+  assertPathAllowed,
+  filePolicyRules,
+  isPathBlocked,
+} from "@/permissions/org-file-policy";
 import { parseFrontmatter } from "@/utils/frontmatter";
 import { isMemoryUnavailable } from "@/utils/memory-access";
 import {
@@ -42,6 +47,7 @@ const PREVIEW_BYTES = LIMITS.READ_OUTPUT_CHARS * 4;
 export const MEMORY_STALENESS_REMINDER = `\n\n${SYSTEM_REMINDER_OPEN}\nMemory notes can go stale, and older summaries often lag newer entries or recent activity. Before acting on or repeating anything from memory that can be verified (especially fast-moving state like status, ownership, configs, code, or tickets), check newer entries and verify against the live source.\n${SYSTEM_REMINDER_CLOSE}`;
 
 async function readPreview(root: string, path: string, relPath?: string) {
+  assertPathAllowed(path);
   const target = await realpath(path);
   if (!target.startsWith(root + sep))
     throw new Error(`Invalid memory path: ${relPath ?? path}`);
@@ -110,6 +116,7 @@ async function findByBasename(
   signal: AbortSignal,
   root = dir,
   found: string[] = [],
+  rules = filePolicyRules(),
 ): Promise<string[]> {
   for await (const entry of await opendir(dir)) {
     signal.throwIfAborted();
@@ -118,8 +125,9 @@ async function findByBasename(
       continue;
     }
     const path = join(dir, entry.name);
+    if (isPathBlocked(path, rules)) continue;
     if (entry.isDirectory())
-      await findByBasename(path, name, signal, root, found);
+      await findByBasename(path, name, signal, root, found, rules);
     else if (entry.isFile() && entry.name === name && dir !== root) {
       found.push(
         path
@@ -225,12 +233,14 @@ async function renderDirectory(
   root: string,
   signal: AbortSignal,
 ): Promise<string> {
+  const rules = filePolicyRules();
   const entries: Dirent[] = [];
   const unseen = new Set<string>();
   for await (const entry of await opendir(fullPath)) {
     signal.throwIfAborted();
     if (
       isHidden(entry.name) ||
+      (rules.length && isPathBlocked(join(fullPath, entry.name), rules)) ||
       !(entry.isDirectory() || (entry.isFile() && entry.name !== INDEX))
     )
       continue;
@@ -384,6 +394,7 @@ export async function memory(args: MemoryArgs): Promise<{ content: string }> {
   }
 
   const fullPath = join(memoryDir, ...segments);
+  assertPathAllowed(fullPath);
   const signal = AbortSignal.timeout(30_000);
   const realRoot = await realpath(memoryDir);
   const realTarget = await realpath(fullPath).catch((error) => {
@@ -393,6 +404,7 @@ export async function memory(args: MemoryArgs): Promise<{ content: string }> {
   if (!realTarget) {
     const candidates =
       !relPath.endsWith(".md") &&
+      !isPathBlocked(`${fullPath}.md`) &&
       (await access(`${fullPath}.md`).then(
         () => true,
         () => false,

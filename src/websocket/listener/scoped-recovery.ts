@@ -2,7 +2,18 @@ import { debugWarn } from "@/utils/debug";
 import { getActiveRuntime } from "./runtime";
 import type { ListenerRuntime } from "./types";
 
-type Work = { flight?: Promise<void>; timer?: ReturnType<typeof setTimeout> };
+export type ScheduleRecoveryRetry = (
+  run: () => Promise<void>,
+  delay: number,
+) => () => void;
+
+function scheduleTimer(run: () => Promise<void>, delay: number) {
+  const timer = setTimeout(run, delay);
+  timer.unref?.();
+  return () => clearTimeout(timer);
+}
+
+type Work = { flight?: Promise<void>; cancelRetry?: () => void };
 const schedules = new WeakMap<ListenerRuntime, Map<string, Work>>();
 export function runScopedRecovery(
   listener: ListenerRuntime,
@@ -10,6 +21,10 @@ export function runScopedRecovery(
   backoff: boolean,
   retryDelay: number,
   work: () => Promise<number | null>,
+  {
+    initialDelay,
+    scheduleRetry = scheduleTimer,
+  }: { initialDelay?: number; scheduleRetry?: ScheduleRecoveryRetry } = {},
 ): Promise<void> {
   let scopes = schedules.get(listener);
   if (!scopes) {
@@ -18,10 +33,10 @@ export function runScopedRecovery(
   }
   let slot = scopes.get(key);
   if (slot?.flight) return slot.flight;
-  if (slot?.timer) {
+  if (slot?.cancelRetry) {
     if (backoff) return Promise.resolve();
-    clearTimeout(slot.timer);
-    slot.timer = undefined;
+    slot.cancelRetry();
+    slot.cancelRetry = undefined;
   }
   if (!slot) {
     slot = {};
@@ -35,20 +50,25 @@ export function runScopedRecovery(
       listener.connectionGeneration !== generation
     )
       return;
-    slot.timer = setTimeout(() => {
+    slot.cancelRetry = scheduleRetry(async () => {
       scopes.delete(key);
       if (
         getActiveRuntime() === listener &&
         !listener.intentionallyClosed &&
         listener.connectionGeneration === generation
       )
-        void runScopedRecovery(listener, key, false, retryDelay, work).catch(
-          (error) =>
-            debugWarn("recovery", "Scoped recovery retry failed", error),
+        await runScopedRecovery(listener, key, false, retryDelay, work, {
+          scheduleRetry,
+        }).catch((error) =>
+          debugWarn("recovery", "Scoped recovery retry failed", error),
         );
     }, delay);
-    slot.timer.unref?.();
   };
+  if (initialDelay !== undefined) {
+    retry(initialDelay);
+    if (!slot.cancelRetry) scopes.delete(key);
+    return Promise.resolve();
+  }
   slot.flight = work()
     .then(
       (delay) => {
@@ -61,7 +81,7 @@ export function runScopedRecovery(
     )
     .finally(() => {
       slot.flight = undefined;
-      if (!slot.timer) scopes.delete(key);
+      if (!slot.cancelRetry) scopes.delete(key);
     });
   return slot.flight;
 }

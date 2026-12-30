@@ -11,6 +11,7 @@ import {
   SESSION_ID,
   teardownFixture,
   teardownOpenFixtures,
+  trackedFixture,
   transportFixture,
 } from "./claude-stream-session.test-helpers";
 
@@ -20,9 +21,12 @@ afterEach(() => {
 });
 
 describe("Claude stream sessions", () => {
-  test("awaits the matching interrupt response before accepting a steer", async () => {
-    const fixture = transportFixture();
-    void runClaudeTurn(
+  test("writes the follow-up as next-priority input without interrupting live work", async () => {
+    const fixture = trackedFixture();
+    const initialWrite = new Promise<void>((resolve) =>
+      fixture.stdin.once("data", () => resolve()),
+    );
+    const running = runClaudeTurn(
       {
         ...base,
         prompt: "original",
@@ -41,7 +45,7 @@ describe("Claude stream sessions", () => {
         },
       },
     );
-    await Bun.sleep(0);
+    await initialWrite;
     expect(parseWrite(fixture, 0).message).toMatchObject({
       content: [
         {
@@ -51,27 +55,26 @@ describe("Claude stream sessions", () => {
       ],
     });
     fixture.emit({ type: "stream_event", event: { type: "message_start" } });
-    let accepted = false;
+    const written = new Promise<void>((resolve) =>
+      fixture.stdin.once("data", () => resolve()),
+    );
     const sending = sendClaudeMessage({
       ...base,
       prompt: "steered",
       sessionId: SESSION_ID,
-    }).then((receipt) => {
-      accepted = true;
-      return receipt;
     });
-    await Bun.sleep(0);
-    expect(accepted).toBe(false);
-    const control = parseWrite(fixture, 1);
-    fixture.emit({
-      type: "control_response",
-      response: {
-        subtype: "error",
-        request_id: control.request_id,
-        error: "no",
-      },
+    await written;
+    expect(parseWrite(fixture, 1)).toMatchObject({
+      type: "user",
+      priority: "next",
+      message: { role: "user", content: [{ type: "text", text: "steered" }] },
     });
-    expect(sending).rejects.toThrow("no");
+    expect(await sending).toMatchObject({ mode: "steered", queued: true });
+    fixture.emit({ type: "stream_event", event: { type: "message_start" } });
+    fixture.emit({ type: "result", result: "original" });
+    expect(fixture.ended()).toBe(false);
+    fixture.emit({ type: "result", result: "steered" });
+    expect(await running).toMatchObject({ success: true, report: "steered" });
   });
 
   test(
@@ -179,53 +182,37 @@ describe("Claude stream sessions", () => {
       { ...base, prompt: "two", images: [image], sessionId: SESSION_ID },
       deps,
     );
-    expect((await first).mode).toBe("resumed");
-    fixture.emit({ type: "stream_event", event: { type: "message_start" } });
-    await Bun.sleep(0);
-    const control = parseWrite(fixture, 1);
-    fixture.emit({
-      type: "control_response",
-      response: {
-        subtype: "success",
-        request_id: control.request_id,
-        response: {},
-      },
-    });
-    expect((await second).mode).toBe("steered");
-    for (const index of [0, 2]) {
+    const receipt = await first;
+    expect(receipt.mode).toBe("resumed");
+    expect(await second).toMatchObject({ mode: "steered", queued: true });
+    for (const index of [0, 1]) {
       expect(parseWrite(fixture, index).message).toMatchObject({
         content: [{ type: "text", text: index === 0 ? "one" : "two" }, image],
       });
     }
     expect(creates).toBe(1);
-    fixture.emit({
-      type: "result",
-      is_error: true,
-      terminal_reason: "aborted_streaming",
-      subtype: "error_during_execution",
-    });
+    fixture.echo(1);
     fixture.emit({ type: "result", is_error: false, result: "two" });
+    expect(await receipt.completion).toMatchObject({
+      success: true,
+      report: "two",
+    });
   });
 
-  test("process close rejects an unacknowledged interrupt and permits one resume", async () => {
-    const failed = transportFixture();
+  test("process close before the queued result fails the turn and permits one resume", async () => {
+    const failed = trackedFixture();
     const running = runClaudeTurn(
       { ...base, prompt: "one", sessionId: SESSION_ID },
       { createTransport: () => failed.transport },
     );
-    await Bun.sleep(0);
-    failed.emit({ type: "stream_event", event: { type: "message_start" } });
-    const steering = sendClaudeMessage({
+    const followUp = await sendClaudeMessage({
       ...base,
       prompt: "two",
       sessionId: SESSION_ID,
     });
-    const steeringFailure = steering.catch((error: unknown) => error);
-    await Bun.sleep(0);
+    expect(followUp.queued).toBe(true);
     failed.stderr.write("boom");
     failed.finish({ exitCode: 1, exitSignal: null });
-    await Bun.sleep(0);
-    expect(await steeringFailure).toBeInstanceOf(Error);
     expect(await running).toMatchObject({
       success: false,
       error: expect.stringContaining("boom"),
@@ -237,40 +224,6 @@ describe("Claude stream sessions", () => {
     );
     expect(next.mode).toBe("resumed");
     resumed.emit({ type: "result", is_error: false, result: "three" });
-  });
-
-  test("waits for a replacement result when the old turn wins the interrupt race", async () => {
-    const fixture = transportFixture();
-    let completed = false;
-    const running = runClaudeTurn(
-      { ...base, prompt: "old", sessionId: SESSION_ID },
-      { createTransport: () => fixture.transport },
-    ).then((result) => {
-      completed = true;
-      return result;
-    });
-    await Bun.sleep(0);
-    fixture.emit({ type: "stream_event", event: { type: "message_start" } });
-    const steering = sendClaudeMessage({
-      ...base,
-      prompt: "new",
-      sessionId: SESSION_ID,
-    });
-    await Bun.sleep(0);
-    const control = parseWrite(fixture, 1);
-    fixture.emit({ type: "result", is_error: false, result: "old" });
-    expect(completed).toBe(false);
-    fixture.emit({
-      type: "control_response",
-      response: {
-        subtype: "success",
-        request_id: control.request_id,
-        response: {},
-      },
-    });
-    expect((await steering).mode).toBe("steered");
-    fixture.emit({ type: "result", is_error: false, result: "new" });
-    expect(await running).toMatchObject({ success: true, report: "new" });
   });
 
   test("startup write failure aborts and awaits the child process", async () => {
@@ -307,62 +260,28 @@ describe("Claude stream sessions", () => {
     expect(aborted).toBe(true);
   });
 
-  test("replacement write failure aborts after an acknowledged interrupt", async () => {
-    const fixture = transportFixture();
-    const originalWrite = fixture.stdin.write;
-    let failWrites = false;
-    fixture.stdin.write = function (
-      this: typeof fixture.stdin,
-      ...args: Parameters<typeof fixture.stdin.write>
-    ) {
-      if (!failWrites) return Reflect.apply(originalWrite, this, args);
-      const callback = [...args]
-        .reverse()
-        .find((value) => typeof value === "function") as
-        | ((error?: Error | null) => void)
-        | undefined;
-      queueMicrotask(() => callback?.(new Error("replacement write failed")));
-      return false;
-    } as typeof fixture.stdin.write;
-    let aborted = false;
-    const running = runClaudeTurn(
-      { ...base, prompt: "old", sessionId: SESSION_ID },
-      {
-        createTransport: (options) => {
-          options.signal?.addEventListener(
-            "abort",
-            () => {
-              aborted = true;
-              fixture.transport.wasAborted = () => true;
-              fixture.finish({ exitCode: null, exitSignal: "SIGTERM" });
-            },
-            { once: true },
-          );
-          return fixture.transport;
-        },
-      },
+  test("failed follow-up writes preserve the original turn and its input acknowledgement", async () => {
+    const fixture = trackedFixture();
+    const receipt = await sendClaudeMessage(
+      { ...base, prompt: "original", sessionId: SESSION_ID },
+      { createTransport: () => fixture.transport },
     );
-    await Bun.sleep(0);
-    fixture.emit({ type: "stream_event", event: { type: "message_start" } });
-    const steering = sendClaudeMessage({
-      ...base,
-      prompt: "new",
-      sessionId: SESSION_ID,
+    fixture.echo(0);
+    fixture.stdin.write = ((
+      _chunk: unknown,
+      callback?: (error?: Error | null) => void,
+    ) => {
+      fixture.emit({ type: "result", result: "original" });
+      queueMicrotask(() => callback?.(new Error("write failed")));
+      return false;
+    }) as typeof fixture.stdin.write;
+    await expect(
+      sendClaudeMessage({ ...base, prompt: "next", sessionId: SESSION_ID }),
+    ).rejects.toThrow("write failed");
+    expect(await receipt.completion).toMatchObject({
+      success: true,
+      report: "original",
     });
-    await Bun.sleep(0);
-    const control = parseWrite(fixture, 1);
-    failWrites = true;
-    fixture.emit({
-      type: "control_response",
-      response: {
-        subtype: "success",
-        request_id: control.request_id,
-        response: {},
-      },
-    });
-    expect(steering).rejects.toThrow();
-    expect(await running).toMatchObject({ success: false });
-    expect(aborted).toBe(true);
   });
 
   test("cancellation settles failed and evicts the session", async () => {

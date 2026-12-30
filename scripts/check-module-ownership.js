@@ -100,9 +100,69 @@ const ruleModules = new Set(rulesByModule.keys());
 const files = findTypeScriptFiles("src");
 const failures = [];
 
+const evictionSites = new Map(
+  Object.entries(
+    JSON.parse(readFileSync("scripts/listener-eviction-baseline.json", "utf8")),
+  ),
+);
+
+function checkEvictionSites(file, source) {
+  const relative = file.replace(/^src\/websocket\/listener\//, "");
+  function visit(node, owner, parent) {
+    if (
+      (ts.isFunctionDeclaration(node) ||
+        ts.isPropertyAssignment(node) ||
+        ts.isVariableDeclaration(node)) &&
+      node.name
+    ) {
+      owner = [...owner, node.name.getText(source)];
+    }
+    const site = owner.length ? `${relative}:${owner.join(".")}` : relative;
+    if (
+      (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) &&
+      node.text === "evictConversationRuntimeIfIdle" &&
+      !(ts.isImportSpecifier(parent) && !parent.propertyName) &&
+      !(ts.isFunctionDeclaration(parent) && parent.name === node)
+    ) {
+      const remaining = evictionSites.get(site) ?? 0;
+      if (remaining === 0) {
+        failures.push(
+          `${site}: no new idle eviction sites. Use the existing queue, turn or recovery finalizer.`,
+        );
+      } else {
+        evictionSites.set(site, remaining - 1);
+      }
+    }
+    const method = ts.isPropertyAccessExpression(node)
+      ? node.name.text
+      : ts.isElementAccessExpression(node)
+        ? node.argumentExpression.text
+        : undefined;
+    if (
+      (method === "delete" || method === "clear") &&
+      /(?:^|\.)conversationRuntimes$/.test(node.expression.getText(source)) &&
+      ((method === "delete" &&
+        site !== "runtime.ts:evictConversationRuntime") ||
+        (method === "clear" && site !== "listener-shutdown.ts:stopRuntime"))
+    ) {
+      failures.push(
+        `${site}: runtime removal requires an IdleRuntime token in runtime.ts`,
+      );
+    }
+    ts.forEachChild(node, (child) => visit(child, owner, node));
+  }
+  visit(source, []);
+}
+
 for (const importer of files) {
   const source = readFileSync(importer, "utf8");
   const sourceFile = parseTypeScript(importer, source);
+  if (
+    !/\.test\.tsx?$/.test(importer) &&
+    /evictConversationRuntimeIfIdle|conversationRuntimes/.test(source)
+  ) {
+    checkEvictionSites(importer, sourceFile);
+  }
   for (const specifier of collectModuleSpecifiers(sourceFile)) {
     const module = resolveModule(importer, specifier);
     if (!module) continue;
@@ -117,6 +177,13 @@ for (const importer of files) {
       );
     }
   }
+}
+
+for (const [site, remaining] of evictionSites) {
+  if (remaining)
+    failures.push(
+      `Lower the idle eviction allowance for ${site} by ${remaining}`,
+    );
 }
 
 for (const rule of RULES) {

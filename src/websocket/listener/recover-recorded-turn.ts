@@ -21,13 +21,19 @@ import { hasPreparedInputTerminalRevision } from "./input-terminal-journal";
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
 import {
   canRecoverConversation,
-  recoveryRefusalCount,
+  finishRecoveryRetries,
+  MAX_RECOVERY_FAILURES,
+  recoveryRetryCount,
   recoveryRetryDelay,
 } from "./recovery-ownership";
-import { getActiveRuntime, getConversationRuntimeKey } from "./runtime";
+import {
+  getActiveRuntime,
+  getConversationRuntimeKey,
+  withRecordedRecovery,
+} from "./runtime";
 import { runScopedRecovery, visitRecoveryScopes } from "./scoped-recovery";
 import { createTurnFinishedStore } from "./turn-finished-replay";
-import type { ListenerRuntime } from "./types";
+import type { ConversationRuntime, ListenerRuntime } from "./types";
 export function scheduleRecordedTurnRecovery(
   listener: ListenerRuntime,
   recover = recoverRecordedTurns,
@@ -92,24 +98,33 @@ export async function recoverRecordedTurns(
   const store = deps.store ?? createInterruptedTurnStore();
   const terminalStore = deps.terminalStore ?? createTurnFinishedStore();
   const canRecover = deps.canRecover ?? canRecoverConversation;
-  const visit = async (target: {
-    agentId: string | null;
-    conversationId: string;
-  }) => {
+  const baseDelay = deps.retryDelayMs ?? 5000;
+  const visit = async (
+    target: {
+      agentId: string | null;
+      conversationId: string;
+    },
+    initialDelay?: number,
+  ) => {
     const { agentId, conversationId } = target;
     const key = getConversationRuntimeKey(agentId, conversationId);
-    const refusals = recoveryRefusalCount(listener, key);
-    if (refusals >= 5) return;
+    const failures = recoveryRetryCount(listener, key);
+    if (failures >= MAX_RECOVERY_FAILURES) return;
+    const terminal = () => {
+      if (listener.connectionGeneration === generation)
+        finishRecoveryRetries(listener, key);
+    };
     await runScopedRecovery(
       listener,
       JSON.stringify([generation, key]),
-      refusals > 0,
-      deps.retryDelayMs ?? 5000,
+      failures > 0,
+      baseDelay,
       async () => {
         if (
           listener.connectionGeneration !== generation ||
           listener.intentionallyClosed ||
-          !agentId
+          !agentId ||
+          recoveryRetryCount(listener, key) >= MAX_RECOVERY_FAILURES
         )
           return null;
         const readable = prepareScopeRead(listener, target, true);
@@ -120,25 +135,29 @@ export async function recoverRecordedTurns(
         )
           return null;
         const record = store.read(agentId, conversationId);
-        if (!record) return null;
+        if (!record) {
+          terminal();
+          return null;
+        }
+        const attempt: RecordedRecovery["attempt"] = {};
         const deferred = await runJournalExecutor(listener, () =>
-          recoverRecord(record),
+          recoverRecord(record, attempt),
         );
-        if (
-          !deferred &&
-          listener.connectionGeneration === generation &&
-          !store.read(agentId, conversationId)
-        )
+        if (listener.connectionGeneration !== generation) return null;
+        if (deferred)
+          return recoveryRetryDelay(listener, key, baseDelay, attempt.claim);
+        if (!attempt.detached && !store.read(agentId, conversationId)) {
+          terminal();
           listener.scheduleRestoredQueuePumps?.(key);
-        return deferred && listener.connectionGeneration === generation
-          ? recoveryRetryDelay(listener, key, deps.retryDelayMs ?? 5000)
-          : null;
+        }
+        return null;
       },
+      { initialDelay, scheduleRetry: deps.scheduleRetry },
     );
     async function recoverRecord(
       record: NonNullable<ReturnType<typeof store.read>>,
+      attempt: RecordedRecovery["attempt"],
     ): Promise<boolean> {
-      let deferred = false;
       if (record.revision) {
         const scope = {
           agentId: record.agentId,
@@ -171,16 +190,11 @@ export async function recoverRecordedTurns(
                   terminal.owner.interruptedRevision === record.revision,
               ))
         ) {
-          if (
-            !store.remove(
-              record.agentId,
-              record.conversationId,
-              record.revision,
-            )
-          ) {
-            deferred = true;
-          }
-          return deferred;
+          return !store.remove(
+            record.agentId,
+            record.conversationId,
+            record.revision,
+          );
         }
       }
       const runtime = getOrCreateScopedRuntime(
@@ -188,6 +202,16 @@ export async function recoverRecordedTurns(
         record.agentId,
         record.conversationId,
       );
+      return withRecordedRecovery(runtime, (owner) =>
+        recoverOnRuntime(runtime, record, owner, attempt),
+      );
+    }
+    async function recoverOnRuntime(
+      runtime: ConversationRuntime,
+      record: NonNullable<ReturnType<typeof store.read>>,
+      recoveryOwner: symbol,
+      attempt: RecordedRecovery["attempt"],
+    ): Promise<boolean> {
       const runningCompletion = record.recoveryClaimCompletion;
       const recoverySnapshot = runningCompletion?.independentSuccessor
         ? store.readRecoverySnapshot(
@@ -209,15 +233,12 @@ export async function recoverRecordedTurns(
           : undefined;
       const recordKey = journalTurnScope(record.agentId, record.conversationId);
       const original = store.journal?.state.read("turns", recordKey);
-      const activity = runtime.turnLifecycle.activityRevision;
       const scopeCurrent = () =>
-        runtime.turnLifecycle.kind === "idle" &&
+        runtime.turnLifecycle.isRecovering(recoveryOwner) &&
         !listener.intentionallyClosed &&
         listener.connectionGeneration === generation &&
-        (!store.journal ||
-          (store.journal.state.lease.isHeld &&
-            listener.conversationRuntimes.get(runtime.key) === runtime &&
-            runtime.turnLifecycle.activityRevision === activity));
+        listener.conversationRuntimes.get(runtime.key) === runtime &&
+        (!store.journal || store.journal.state.lease.isHeld);
       const unchanged = () =>
         scopeCurrent() &&
         (original
@@ -230,28 +251,32 @@ export async function recoverRecordedTurns(
             record.conversationId,
             runningCompletion?.lineageId ?? "",
           )?.revisionToken === recoverySnapshot.revisionToken);
-      if (runtime.turnLifecycle.kind !== "idle") {
-        return true;
-      }
       if (!(await canRecover(runtime)) || !unchanged()) {
         return true;
       }
-      const attempt: RecordedRecovery["attempt"] = {};
-      const retry = () =>
+      let retryQueued = false;
+      const retry = () => {
+        if (!attempt.detached || retryQueued) return;
+        retryQueued = true;
         setImmediate(() => {
           if (
-            getActiveRuntime() === listener &&
-            !listener.intentionallyClosed &&
-            listener.connectionGeneration === generation
+            getActiveRuntime() !== listener ||
+            listener.intentionallyClosed ||
+            listener.connectionGeneration !== generation
           )
-            void visit(target).catch((error) =>
-              debugWarn(
-                "recovery",
-                "Scoped recorded turn recovery failed",
-                error,
-              ),
-            );
+            return;
+          const delay = attempt.claim
+            ? recoveryRetryDelay(listener, key, baseDelay, attempt.claim)
+            : undefined;
+          void visit(target, delay).catch((error) =>
+            debugWarn(
+              "recovery",
+              "Scoped recorded turn recovery failed",
+              error,
+            ),
+          );
         });
+      };
       const context: RecordedRecovery = {
         listener,
         deps,
@@ -260,12 +285,14 @@ export async function recoverRecordedTurns(
         terminalStore,
         record,
         recoveryRecord,
+        recoveryOwner,
         runningCompletion,
         recoverySnapshot,
         terminalAuthority,
         unchanged,
         scopeCurrent,
         retry,
+        terminal,
         attempt,
       };
       try {
@@ -280,7 +307,7 @@ export async function recoverRecordedTurns(
           if (outcome === "deferred") return true;
           if (outcome === "changed") {
             const fresh = store.read(record.agentId, record.conversationId);
-            return fresh ? recoverRecord(fresh) : false;
+            return fresh ? recoverRecord(fresh, attempt) : false;
           }
         }
         const pending = await recoverPendingCompletion(context);
@@ -294,14 +321,13 @@ export async function recoverRecordedTurns(
         if (attempt.claim && !attempt.detached) {
           await attempt.claim.release();
         }
-        deferred = true;
         debugWarn(
           "recovery",
           "Recorded turn recovery failed; retaining local work",
           error,
         );
+        return true;
       }
-      return deferred;
     }
   };
   if (scope) return visit(scope);

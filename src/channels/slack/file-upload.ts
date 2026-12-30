@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { basename, extname } from "node:path";
 import type { OutboundChannelMessage } from "@/channels/types";
+import { assertPathAllowed } from "@/permissions/org-file-policy";
 import type { SlackWriteClient } from "./internal-types";
 import { resolveSlackOutboundThreadTs } from "./utils";
 
@@ -34,6 +35,7 @@ export async function uploadSlackFile(
     throw new Error("mediaPath is required for Slack file uploads.");
   }
 
+  assertPathAllowed(msg.mediaPath);
   const buffer = await readFile(msg.mediaPath);
   const uploadFileName = msg.fileName ?? basename(msg.mediaPath);
   const uploadTitle = msg.title ?? uploadFileName;

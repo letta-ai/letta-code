@@ -1,47 +1,57 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { telemetry } from "@/telemetry";
+import type { CodexAppServerClient } from "./codex-app-server-client";
+import type { textInput } from "./codex-app-server-payloads";
 
-const CODEX_STEER_GRACE_MS = 10_000;
+export type TurnInput = ReturnType<typeof textInput>;
 
-interface SteerDelivery<T> {
-  queued: boolean;
-  startWaiting: (receipt: T) => void;
-  stopWaiting: () => void;
+interface SteerReceipt {
+  mode: "steered";
+  threadId: string;
+  turnId: string;
+  queued?: boolean;
 }
 
-export function withCodexSteerReceipt<T>(
-  operation: (delivery: SteerDelivery<T>) => Promise<T>,
-): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let queuedReceipt: T;
-    const delivery: SteerDelivery<T> = {
-      queued: false,
-      startWaiting(receipt) {
-        queuedReceipt = receipt;
-        timer ??= setTimeout(() => {
-          delivery.queued = true;
-          resolve(queuedReceipt);
-        }, CODEX_STEER_GRACE_MS);
-      },
-      stopWaiting() {
+export function steerTurn(
+  session: {
+    threadId: string;
+    activeTurnId?: string;
+    client: CodexAppServerClient;
+  },
+  waiter: { turnId: string; queued: Set<TurnInput>; steered: boolean },
+  input: TurnInput,
+): Promise<SteerReceipt | undefined> {
+  const { threadId, client } = session;
+  const { turnId } = waiter;
+  const receipt: SteerReceipt = { mode: "steered", threadId, turnId };
+  const delivery = Promise.withResolvers<SteerReceipt | undefined>();
+  const timer = setTimeout(() => {
+    waiter.queued.add(input);
+    delivery.resolve({ ...receipt, queued: true });
+  }, 10_000);
+  void client
+    .request("turn/steer", { threadId, expectedTurnId: turnId, input }, () => {
+      waiter.steered = true;
+      waiter.queued.delete(input);
+    })
+    .then(
+      () => {
         clearTimeout(timer);
-        timer = undefined;
+        delivery.resolve(receipt);
       },
-    };
-    operation(delivery)
-      .finally(delivery.stopWaiting)
-      .then(resolve, (error: unknown) => {
-        if (delivery.queued) {
-          telemetry.trackError(
-            "codex_queued_steer_failed",
-            error instanceof Error ? error.message : String(error),
-          );
-        } else {
-          reject(error);
+      async (error: unknown) => {
+        clearTimeout(timer);
+        if (waiter.queued.has(input)) return;
+        try {
+          if (client.closeError) throw client.closeError;
+          await waitForRejectedCodexSteer(session, turnId, error);
+          if (client.closeError) throw client.closeError;
+          delivery.resolve(undefined);
+        } catch (failure) {
+          delivery.reject(failure);
         }
-      });
-  });
+      },
+    );
+  return delivery.promise;
 }
 
 export async function withSessionLock<T>(
@@ -61,7 +71,7 @@ export async function withSessionLock<T>(
   }
 }
 
-export async function waitForRejectedCodexSteer(
+async function waitForRejectedCodexSteer(
   session: { activeTurnId?: string },
   turnId: string,
   error: unknown,
