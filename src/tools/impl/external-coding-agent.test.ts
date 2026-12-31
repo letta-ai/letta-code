@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, jest, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,11 @@ import {
   activateOrgCredentials,
 } from "@/auth/org-credentials-session";
 import { getServerUrl } from "@/backend/api/server-url";
+import {
+  buildMcpServersReminderText,
+  listMcpServersForAgent,
+} from "@/reminders/engine";
+import { createSharedReminderState } from "@/reminders/state";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { settingsManager } from "@/settings-manager";
 import {
@@ -17,6 +22,7 @@ import {
   buildExternalWorkerResumeEnv,
   classifyExternalCodingAgentStartupError,
   EXTERNAL_CODING_AGENT_TYPES,
+  resolveExternalCodingAgentMcpReminder,
   runExternalCodingAgent,
   scrubWorkerListeners,
 } from "./external-coding-agent";
@@ -27,6 +33,72 @@ const SESSION_ID = "11111111-1111-4111-8111-111111111111";
 
 beforeAll(() => settingsManager.initialize());
 afterEach(() => clearNativeSessionCaptureForTests());
+
+test("agent servers load alongside the cloud catalog and keep precedence", async () => {
+  const listing = Promise.withResolvers<void>();
+  const { entries } = await listMcpServersForAgent(
+    "parent",
+    createSharedReminderState(),
+    {
+      cloudToolsClient: {
+        get: async () => null,
+        post: async () => {
+          await listing.promise;
+          return {
+            serverName: "example",
+            instructions: "",
+            tools: [{ name: "test", inputSchema: { type: "object" } }],
+          };
+        },
+      },
+      listServerSideServers: async () => {
+        listing.resolve();
+        return [
+          { name: "other", toolCount: 2 },
+          { name: "example", toolCount: 3 },
+        ];
+      },
+    },
+  );
+  expect(entries.slice(-2)).toEqual([
+    { name: "example", toolCount: 3 },
+    { name: "other", toolCount: 2 },
+  ]);
+});
+
+test.each(["timeout", "cancel"])(
+  "stalled worker inventory handles %s",
+  async (action) => {
+    const pending = Promise.withResolvers<null>();
+    const started = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    jest.useFakeTimers();
+    try {
+      const reminder = resolveExternalCodingAgentMcpReminder(
+        "parent",
+        undefined,
+        {
+          signal: controller.signal,
+          lookupParentAgent: async () => undefined,
+          getLocalServerNames: () => [],
+          listServerSideServers: () => {
+            started.resolve();
+            return pending.promise;
+          },
+        },
+      );
+      await started.promise;
+      if (action === "cancel") controller.abort(new Error("cancelled"));
+      else jest.advanceTimersByTime(5_000);
+      pending.resolve(null);
+      if (action === "cancel")
+        await expect(reminder).rejects.toBe(controller.signal.reason);
+      else expect(await reminder).toBe(buildMcpServersReminderText(null));
+    } finally {
+      jest.useRealTimers();
+    }
+  },
+);
 
 describe("external worker session credentials", () => {
   const token = "connected-computer-session-token";

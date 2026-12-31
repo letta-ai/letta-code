@@ -773,12 +773,10 @@ async function startSubagent(
       mcpReminder = await resolveExternalCodingAgentMcpReminder(
         parentAgentId,
         args.mcp,
+        { signal },
       );
     } catch (error) {
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : String(error),
-      };
+      return { success: false, error: getErrorMessage(error) };
     }
 
     const { prompt: launchPrompt, ...imageInput } = await externalFileInput(

@@ -1,6 +1,7 @@
 import type { MessageCreate } from "@letta-ai/letta-client/resources/agents/agents";
 import type { SkillSource } from "@/agent/skills";
-import { getCloudToolsClient, listCloudTools } from "@/backend/api/cloud-tools";
+import { discoverCloudTools } from "@/backend/api/cloud-tools";
+import type { UnifiedMcpClient } from "@/backend/api/unified-mcp";
 import { buildAgentInfo } from "@/cli/helpers/agent-info";
 import { buildConversationBootstrapReminder } from "@/cli/helpers/conversation-bootstrap";
 import {
@@ -175,6 +176,7 @@ export interface McpServerReminderEntry {
 
 export interface McpServersReminderDependencies {
   lookupParentAgent?: ParentAgentLookup;
+  cloudToolsClient?: UnifiedMcpClient;
   getLocalServerNames?: (agentId: string) => string[];
   listServerSideServers?: (
     agentId: string,
@@ -255,21 +257,22 @@ export async function listMcpServersForAgent(
     name,
     toolCount: null,
   }));
-  if (!deps.getLocalServerNames) {
-    const browser = await discoverBrowserBridgeConfig();
-    if (browser) entries.push({ name: browser.name, toolCount: null });
-    try {
-      const catalog = await listCloudTools(await getCloudToolsClient());
-      if (catalog.tools.length)
-        entries.push({
-          name: catalog.serverName,
-          toolCount: catalog.tools.length,
-        });
-    } catch {}
-  }
-  const serverSideEntries = await (
-    deps.listServerSideServers ?? defaultListServerSideServers
-  )(agentId, timeoutMs);
+  const [browser, catalog, serverSideEntries] = await Promise.all([
+    deps.getLocalServerNames ? null : discoverBrowserBridgeConfig(),
+    deps.getLocalServerNames
+      ? null
+      : discoverCloudTools(undefined, deps.cloudToolsClient),
+    (deps.listServerSideServers ?? defaultListServerSideServers)(
+      agentId,
+      timeoutMs,
+    ),
+  ]);
+  if (browser) entries.push({ name: browser.name, toolCount: null });
+  if (catalog?.tools.length)
+    entries.push({
+      name: catalog.serverName,
+      toolCount: catalog.tools.length,
+    });
   if (serverSideEntries) entries.push(...serverSideEntries);
   return {
     entries: [...new Map(entries.map((entry) => [entry.name, entry])).values()],
