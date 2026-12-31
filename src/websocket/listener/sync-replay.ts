@@ -1,4 +1,3 @@
-import type WebSocket from "ws";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
 import type { RuntimeScope } from "@/types/protocol_v2";
 import { isDebugEnabled } from "@/utils/debug";
@@ -6,13 +5,16 @@ import { prepareScopeRead } from "@/websocket/listener/state/scoped-journal-read
 import { getOrCreateProcessTransport, inlineToolOwner } from "./connection";
 import { replaySubscribedConnectionState } from "./connection-state-sync";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
+import { usesSyncTurnRecovery } from "./identity";
 import {
   type RecoveredContinuationDependencies,
   startRecoveredApprovalContinuation,
 } from "./recovery";
+import { syncRecoveryAuthority } from "./recovery-ownership";
 import { recoverApprovalStateForSync } from "./recovery-sync";
 import { isSidebandOnlyScope } from "./runtime";
 import { SingleFlight } from "./single-flight";
+import type { ListenerTransport } from "./transport";
 import { handleIncomingMessage } from "./turn";
 import type { ListenerRuntime, SyncReplayOptions } from "./types";
 import { scheduleListenerWarmupsAfterSync } from "./warmup";
@@ -21,7 +23,7 @@ const approvalRecovery = new SingleFlight<unknown>();
 
 export async function replaySyncStateForRuntime(
   listenerRuntime: ListenerRuntime,
-  socket: WebSocket,
+  socket: ListenerTransport,
   scope: RuntimeScope<string | null>,
   opts?: SyncReplayOptions & {
     recoverApprovalStateForSync?: (
@@ -38,11 +40,14 @@ export async function replaySyncStateForRuntime(
   const connection = opts?.connectionId
     ? listenerRuntime.connections.get(opts.connectionId)
     : undefined;
+  const managed = usesSyncTurnRecovery(listenerRuntime);
+  const generation = listenerRuntime.connectionGeneration;
   const declined = "Inline external tools were not applied to a recovery lease";
   const isCurrent = () => {
     const current =
       connection &&
       connection.writer === socket &&
+      (!managed || listenerRuntime.connectionGeneration === generation) &&
       listenerRuntime.connections.get(connection.id) === connection &&
       !connection.cancellation.signal.aborted;
     if (opts?.externalTools && !current) throw new Error(declined);
@@ -63,15 +68,23 @@ export async function replaySyncStateForRuntime(
   }
   const recoverFn =
     opts?.recoverApprovalStateForSync ?? recoverApprovalStateForSync;
-  const canRecover = !isSidebandOnlyScope(
-    listenerRuntime,
-    syncScopedRuntime.key,
-  );
+  const resumeInterruptedTurn = opts?.resumeInterruptedTurn === true;
+  const syncAuthority =
+    managed &&
+    connection &&
+    connection.id === listenerRuntime.connectionId &&
+    generation &&
+    resumeInterruptedTurn &&
+    opts?.externalTools &&
+    opts.recoverApprovals !== false
+      ? syncRecoveryAuthority(connection, generation)
+      : undefined;
+  let canRecover =
+    (!managed || !!syncAuthority) &&
+    !isSidebandOnlyScope(listenerRuntime, syncScopedRuntime.key);
   if (canRecover && (opts?.recoverApprovals ?? true)) {
     try {
-      const resumeInterruptedTurn = opts?.resumeInterruptedTurn === true;
-      const generation = listenerRuntime.connectionGeneration;
-      await approvalRecovery.run(
+      const result = await approvalRecovery.run(
         syncScopedRuntime,
         JSON.stringify([generation, resumeInterruptedTurn]),
         () =>
@@ -79,7 +92,9 @@ export async function replaySyncStateForRuntime(
             resumeInterruptedTurn,
           }),
       );
+      if (managed && result === "deferred") canRecover = false;
     } catch (error) {
+      if (managed) canRecover = false;
       trackBoundaryError({
         errorType: "listener_sync_recovery_failed",
         error,
@@ -109,6 +124,7 @@ export async function replaySyncStateForRuntime(
         externalTools: opts?.externalTools,
         inlineToolOwner: inlineToolOwner(listenerRuntime, opts?.connectionId),
         dependencies: opts?.recoveredContinuationDependencies,
+        syncAuthority,
         onLeaseAcquired: () => {
           leaseReady.resolve(true);
           return leaseBarrier.promise;

@@ -2,7 +2,11 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { AgentState } from "@letta-ai/letta-client/resources/agents/agents";
 import * as messageApi from "@/agent/message";
+import { APIBackend } from "@/backend";
+import * as agents from "@/backend/api/agents";
+import { getAppServerInfoResponse } from "@/websocket/listener/commands/app-server-info";
 import {
   markListenerConnectionInitialized,
   openListenerConnection,
@@ -11,6 +15,10 @@ import {
   getOrCreateScopedRuntime,
   restoreDurableQueuedInputs,
 } from "@/websocket/listener/conversation-runtime";
+import {
+  __listenerIdentityTestUtils,
+  getSpawnerListenerInstanceId,
+} from "@/websocket/listener/identity";
 import { enqueueInboundUserMessage } from "@/websocket/listener/inbound-queue";
 import {
   commitAdmittedInput,
@@ -22,12 +30,15 @@ import { createInterruptedTurnStore } from "@/websocket/listener/interrupted-tur
 import { createRuntime } from "@/websocket/listener/lifecycle";
 import { prepareCommittedQueuedTurn } from "@/websocket/listener/queue";
 import { recoverRecordedTurns } from "@/websocket/listener/recover-recorded-turn";
+import { recoverApprovalStateForSync } from "@/websocket/listener/recovery-sync";
 import {
   getActiveRuntime,
   setActiveRuntime,
 } from "@/websocket/listener/runtime";
 import { sendApprovalContinuationWithRetry } from "@/websocket/listener/send";
+import { restoreConnectionStartup } from "@/websocket/listener/startup-recovery";
 import { journalCronLog } from "@/websocket/listener/state/journal-cron";
+import { drainJournalExecutors } from "@/websocket/listener/state/journal-executors";
 import { JournalInputLedger } from "@/websocket/listener/state/journal-input-ledger";
 import {
   bindTurnJournal,
@@ -39,6 +50,7 @@ import {
   defaultInterruptedTurnDirectory,
   defaultTurnFinishedDirectory,
 } from "@/websocket/listener/state/turn-directories";
+import { replaySyncStateForRuntime } from "@/websocket/listener/sync-replay";
 import { handleTeleportFailure } from "@/websocket/listener/teleport";
 import { handleApprovalStop } from "@/websocket/listener/turn-approval";
 import { createTurnCheckpoint } from "@/websocket/listener/turn-checkpoint";
@@ -534,3 +546,183 @@ test("recorded recovery cannot retire evidence after a replacement lease finishe
     written.revision,
   );
 });
+
+test.each(["desktop:test", "sandbox:test"])(
+  "restart recovery on %s preserves saved results for the designated owner",
+  async (instanceId) => {
+    const saved = {
+      type: "tool" as const,
+      status: "success" as const,
+      tool_call_id: "lookup",
+      tool_return: "already done",
+    };
+    f.turns.write({ ...original, toolCallIds: ["lookup"], results: [saved] });
+    await reopen();
+    const { listener, runtime } = f;
+    listener.connectionGeneration = "generation-1";
+    const socket = {
+      kind: "local" as const,
+      bufferedAmount: 0,
+      isOpen: () => true,
+      send() {},
+    };
+    const options = {
+      connectionId: "conn-test",
+      connectionName: "test",
+      wsUrl: "ws://localhost",
+      deviceId: "test",
+      onError() {},
+      onConnected() {},
+      onDisconnected() {},
+    };
+    const connection = openListenerConnection({
+      runtime: listener,
+      connectionId: options.connectionId,
+      writer: socket,
+      options,
+    });
+    const previous = {
+      LETTA_LISTENER_INSTANCE_ID: process.env.LETTA_LISTENER_INSTANCE_ID,
+      LETTA_MANAGED_CLOUD_RUNTIME: process.env.LETTA_MANAGED_CLOUD_RUNTIME,
+      LETTA_LISTENER_TURN_RECOVERY: process.env.LETTA_LISTENER_TURN_RECOVERY,
+    };
+    const status = spyOn(agents, "getAgentRuntimeStatus").mockResolvedValue({
+      agent_id: "agent",
+      snapshot_at: 0,
+      statuses: [
+        {
+          conversation_id: "conv",
+          state: "IDLE",
+          loop_state: null,
+          active_run_ids: [],
+          last_activity_at: 0,
+        },
+      ],
+    });
+    try {
+      __listenerIdentityTestUtils.resetCachedSpawnerIdentity();
+      process.env.LETTA_LISTENER_INSTANCE_ID = instanceId;
+      process.env.LETTA_LISTENER_TURN_RECOVERY = "sync";
+      getSpawnerListenerInstanceId();
+      let attempts = 0;
+      await restoreConnectionStartup(listener, connection, options, {
+        startHeartbeat: false,
+        emitInitialState: false,
+        recoverRecordedWork: async () => {
+          attempts++;
+        },
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      if (instanceId === "desktop:test") {
+        expect(attempts).toBe(1);
+        expect(
+          getAppServerInfoResponse("info").capabilities.sync_turn_recovery,
+        ).toBeUndefined();
+        return;
+      }
+      listener.scheduleRecordedRecovery?.(scope);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(attempts).toBe(0);
+      expect(
+        getAppServerInfoResponse("info").capabilities.sync_turn_recovery,
+      ).toBe(true);
+      expect(f.turns.read("agent", "conv")?.results).toEqual([saved]);
+      const backend = new APIBackend();
+      backend.retrieveAgent = async () => ({ id: "agent" }) as AgentState;
+      const target = { agent_id: "agent", conversation_id: "conv" };
+      const approval = {
+        toolName: "Lookup",
+        toolCallId: "lookup",
+        toolArgs: "{}",
+      };
+      const sent: IncomingMessage[] = [];
+      const executed: string[] = [];
+      const resume = () =>
+        replaySyncStateForRuntime(listener, socket, target, {
+          connectionId: connection.id,
+          resumeInterruptedTurn: true,
+          externalTools: { hash: "current", tools: [] },
+          recoverApprovalStateForSync: (owner, addressed, _, opts) =>
+            recoverApprovalStateForSync(
+              owner,
+              addressed,
+              {
+                getBackend: () => backend,
+                getResumeDataFromBackend: async () => ({
+                  pendingApproval: approval,
+                  pendingApprovals: [approval],
+                  messageHistory: [],
+                }),
+              },
+              opts,
+            ),
+          recoveredContinuationDependencies: {
+            acquireRecoveryClaim: async () => {
+              attempts++;
+              return null;
+            },
+            ensureSecretsHydrated: async () => {},
+            ensureModAdapters: async () => {
+              listener.connectionGeneration = "generation-2";
+              return [];
+            },
+            prepareToolExecutionContext: async () => ({
+              preparedToolContext: {
+                contextId: "test",
+                loadedToolNames: [],
+                clientTools: [],
+              },
+              toolset: "default",
+              toolsetPreference: "auto",
+              agent: null,
+              effectiveModel: null,
+            }),
+            executeTool: async (name) => {
+              executed.push(name);
+              return { status: "success", toolReturn: "repeated" };
+            },
+          },
+          processIncomingMessage: async (
+            message,
+            _,
+            owner,
+            _status,
+            _connection,
+            _batch,
+            lease,
+          ) => {
+            if (!lease) throw new Error("Missing lease");
+            sent.push(message);
+            owner.turnLifecycle.finish(lease, "end_turn");
+          },
+          scheduleWarmupsAfterSync: () => {},
+        });
+      await resume();
+      await drainJournalExecutors(listener);
+      expect(sent).toEqual([]);
+      expect(runtime.turnLifecycle.kind).toBe("idle");
+      expect(f.turns.read("agent", "conv")?.results).toEqual([saved]);
+      await replaySyncStateForRuntime(listener, socket, target, {
+        connectionId: connection.id,
+        scheduleWarmupsAfterSync: () => {},
+      });
+      expect(runtime.turnLifecycle.kind).toBe("idle");
+      await resume();
+      await drainJournalExecutors(listener);
+      expect(attempts).toBe(0);
+      expect(executed).toEqual([]);
+      expect(sent).toMatchObject([
+        { messages: [{ type: "approval", approvals: [saved] }] },
+      ]);
+      expect(runtime.turnLifecycle.kind).toBe("idle");
+      expect(f.turns.read("agent", "conv")).toBeNull();
+    } finally {
+      status.mockRestore();
+      __listenerIdentityTestUtils.resetCachedSpawnerIdentity();
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  },
+);
