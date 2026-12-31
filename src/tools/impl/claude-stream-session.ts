@@ -163,20 +163,23 @@ function readRecord(value: unknown): Record<string, unknown> | undefined {
 
 function reportText(
   session: ClaudeSession,
-  messageId: unknown,
+  message: { id?: unknown; stop_reason?: unknown } | undefined,
   type: "thinking" | "text",
   text: unknown,
 ): void {
   if (typeof text !== "string" || !text.trim()) return;
+  const messageId = message?.id;
   if (typeof messageId === "string") {
     const key = `${messageId}\u0000${type}\u0000${createHash("sha256").update(text).digest("hex")}`;
     if (session.seenTextBlocks.has(key)) return;
     session.seenTextBlocks.add(key);
   }
-  emitProgress(
-    type === "thinking" ? session.onReasoning : session.onText,
-    text,
-  );
+  if (type === "thinking") emitProgress(session.onReasoning, text);
+  else if (message?.stop_reason === "end_turn")
+    emitProgress(session.onText, text, "final_answer");
+  else if (message?.stop_reason === "tool_use")
+    emitProgress(session.onText, text, "commentary");
+  else emitProgress(session.onText, text);
 }
 
 function handleStreamEvent(
@@ -194,16 +197,17 @@ function handleStreamEvent(
     session.streams.delete(parent);
     const message = readRecord(event.message);
     if (typeof message?.id === "string" && message.model !== "<synthetic>")
-      session.streams.set(parent, { messageId: message.id, blocks: new Map() });
+      session.streams.set(parent, { id: message.id, blocks: new Map() });
     return;
   }
   const stream = session.streams.get(parent);
+  if (event.type === "message_delta" && stream)
+    stream.stop_reason ??= readRecord(event.delta)?.stop_reason;
   if (event.type === "message_stop") {
     session.streams.delete(parent);
     if (stream)
       for (const block of stream.blocks.values())
-        if (block.complete)
-          reportText(session, stream.messageId, block.type, block.text);
+        if (block.complete) reportText(session, stream, block.type, block.text);
     return;
   }
   const { index } = event;
@@ -254,7 +258,7 @@ function handleAssistant(
     const block = readRecord(entry);
     if (!block) continue;
     if (block.type === "text" || block.type === "thinking") {
-      reportText(session, message?.id, block.type, block[block.type]);
+      reportText(session, message, block.type, block[block.type]);
       continue;
     }
     if (typeof block.type === "string" && block.type.endsWith("_tool_result")) {

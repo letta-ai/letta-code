@@ -7,7 +7,10 @@ import type {
   QueueItemSource,
 } from "@/types/protocol";
 import { isDebugEnabled } from "@/utils/debug";
-import { supersededProgressIndex } from "@/utils/message-queue-bridge";
+import {
+  mergeQueuedProgress,
+  supersededProgressIndex,
+} from "@/utils/message-queue-bridge";
 
 export type { QueueBlockedReason, QueueClearedReason, QueueItemKind };
 
@@ -135,7 +138,7 @@ export class QueueRuntime {
     const stale = this.store[index];
     if (stale) {
       if (!this.mutationAllowed("beforeRemoved", stale)) return null;
-      const item = this.makeItem(input);
+      const item = this.makeItem(mergeQueuedProgress(stale, input));
       this.store.splice(index, 1);
       this.store.push(item);
       this.safeCallback("onRemoved", stale, this.store.length);

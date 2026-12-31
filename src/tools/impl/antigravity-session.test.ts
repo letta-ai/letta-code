@@ -89,11 +89,13 @@ test.skipIf(process.platform === "win32")(
   async () =>
     withFakeAgy(async (cwd, env) => {
       const results: string[] = [];
+      const messages: string[] = [];
       const result = await runAntigravityTurn(
         {
           cwd,
           parentAgentId: "owner",
           prompt: "background",
+          onText: (text, phase) => messages.push(`${phase} ${text}`),
           onToolResult: ({ output }) => results.push(output),
         },
         env,
@@ -101,6 +103,7 @@ test.skipIf(process.platform === "win32")(
       );
       expect(result).toMatchObject({ success: true, report: "partial" });
       expect(results).toEqual(["done"]);
+      expect(messages).toEqual(["final_answer partial"]);
     }),
 );
 
@@ -795,3 +798,27 @@ for (const { authMethod, apiKey, modelOptions } of [
       }),
   );
 }
+
+test.skipIf(process.platform === "win32")(
+  "emits complete ACP segments across tools, split secrets and message IDs",
+  async () =>
+    withFakeAgy(async (cwd, env) => {
+      const seen: string[] = [];
+      const result = await runAntigravityTurn(
+        {
+          cwd,
+          parentAgentId: "owner",
+          prompt: "chunks",
+          onText: (text, phase) => seen.push(`${phase} ${text}`),
+        },
+        env,
+        { KEY: "split-secret" },
+      );
+      expect(result.success).toBe(true);
+      expect(seen).toEqual([
+        "commentary ~~~js\nok\n~~~",
+        "commentary a KEY=<REDACTED>",
+        "final_answer last",
+      ]);
+    }),
+);

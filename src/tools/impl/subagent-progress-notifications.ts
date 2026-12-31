@@ -5,7 +5,7 @@ import {
 } from "@/agent/subagent-state";
 import type { SubagentLifecycle } from "@/agent/subagents/lifecycle";
 import { heartbeatClock, startTaskHeartbeat } from "./task-heartbeat";
-import { getLastTaskEventAt } from "./task-transcript";
+import { getLastTaskEventAt, type TaskEvent } from "./task-transcript";
 
 export function startProgressNotifications(
   { subagentId, startTime }: { subagentId: string; startTime: Date },
@@ -16,7 +16,7 @@ export function startProgressNotifications(
   const startedAt = startTime.getTime();
   let lastEventAt = startedAt;
   let previous = getSubagentById(subagentId);
-  let flushed = 0;
+  let pending: { text: string; cancel: () => void } | undefined;
   const cancel = startTaskHeartbeat(startedAt, deliver, clock);
   let stopped = false;
 
@@ -24,6 +24,8 @@ export function startProgressNotifications(
     if (stopped) return;
     stopped = true;
     cancel();
+    pending?.cancel();
+    pending = undefined;
     unsubscribe();
     signal.removeEventListener("abort", stop);
   }
@@ -50,18 +52,25 @@ export function startProgressNotifications(
     return state;
   }
 
-  function deliver(now: number) {
+  function onEvent(event: TaskEvent) {
+    if (stopped || lifecycle.waiting) return;
+    flush();
+    if (event.type !== "text" || event.phase === "final_answer") return;
+    if (event.phase) deliver(clock.now(), event.text);
+    else pending = { text: event.text, cancel: clock.schedule(flush, 0) };
+  }
+
+  function flush() {
+    if (!pending) return;
+    const { text, cancel } = pending;
+    pending = undefined;
+    cancel();
+    deliver(clock.now(), text);
+  }
+
+  function deliver(now: number, text?: string) {
     const state = check();
     if (!state) return;
-    const count = state.progressTextCount ?? 0;
-    const text =
-      count > flushed
-        ? state.progressTexts
-            ?.slice(flushed - count)
-            .map((entry) => entry.text)
-            .join("\n")
-        : undefined;
-    flushed = count;
     const latest = state.toolCalls.at(-1)?.name;
     const durationMs = now - startedAt;
     const fallback = latest
@@ -75,6 +84,7 @@ export function startProgressNotifications(
         toolUses: getSubagentToolCount(state),
       },
       Math.max(0, now - eventAt),
+      text ? "assistant" : "heartbeat",
     );
   }
 
@@ -82,5 +92,5 @@ export function startProgressNotifications(
   signal.addEventListener("abort", stop, { once: true });
   lifecycle.onTerminal(stop);
   check();
-  return stop;
+  return { stop, onEvent };
 }

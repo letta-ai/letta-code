@@ -77,7 +77,8 @@ export interface ClaudeSession {
   streams: Map<
     string,
     {
-      messageId: string;
+      id: string;
+      stop_reason?: unknown;
       blocks: Map<
         number,
         { type: "text" | "thinking"; text: string; complete: boolean }

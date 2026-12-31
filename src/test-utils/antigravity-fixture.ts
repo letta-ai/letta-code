@@ -8,8 +8,8 @@ const fs = require("node:fs");
 const lines = require("node:readline").createInterface({input: process.stdin});
 const send = (message) => console.log(JSON.stringify({jsonrpc: "2.0", ...message}));
 const result = (id, value = {}) => send({id, result: value});
-const update = (text) => send({method: "session/update", params: {sessionId, update: {
-  sessionUpdate: "agent_message_chunk", content: {type: "text", text}
+const update = (text, messageId) => send({method: "session/update", params: {sessionId, update: {
+  sessionUpdate: "agent_message_chunk", messageId, content: {type: "text", text}
 }}});
 let active;
 const event = (update, _meta) => send({method:"session/update", params: {sessionId, update, _meta}});
@@ -140,6 +140,17 @@ lines.on("line", (line) => {
         }
         update(report);
         result(id, {stopReason: stopReason ?? "end_turn"});
+      } else if (prompt === "chunks") {
+        const tool = toolCallId => event({sessionUpdate:"tool_call", toolCallId, status:"completed"});
+        update("~~~js\\n");
+        tool("a");
+        update("ok\\n~~~");
+        tool("b");
+        update("a ");
+        update("split-", "one");
+        update("secret", "one");
+        update("last", "two");
+        result(id, {stopReason:"end_turn"});
       } else if (prompt === "report effort") {
         update(effort);
         result(id, {stopReason: "end_turn"});
@@ -172,6 +183,7 @@ lines.on("line", (line) => {
       } else if (prompt === "hold" || prompt === "cancel") {
         active = id;
         update("ready");
+        event({sessionUpdate:"plan", entries:[]});
         if (process.env.TEST_AGY_VERSION === "1.4.9" && prompt === "hold") {
           setTimeout(() => {result(id, {stopReason: "end_turn"}); active = undefined;}, 30);
         }

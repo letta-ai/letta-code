@@ -57,7 +57,7 @@ export interface SubagentOutcome {
 
 type LifecycleNotification = Pick<
   TaskNotification,
-  "status" | "summary" | "result" | "waitingOn" | "usage"
+  "status" | "summary" | "result" | "waitingOn" | "usage" | "progress"
 >;
 
 type LifecycleDelivery = Pick<
@@ -262,11 +262,13 @@ export class SubagentLifecycle {
     result: string,
     usage: { durationMs: number; toolUses: number },
     lastEventMs: number,
+    progress: NonNullable<TaskNotification["progress"]>,
   ): void {
     if (this.outcome || this.waiting) return;
     const label = this.delivery.label ?? "Agent";
     this.emit({
       status: "running",
+      progress,
       summary: `${label} "${this.options.description}" still running (${Math.floor(usage.durationMs / 1000)}s elapsed, last event ${Math.floor(lastEventMs / 1000)}s ago)`,
       result,
       usage,
