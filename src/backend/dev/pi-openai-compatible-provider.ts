@@ -32,6 +32,11 @@ function parseOpenAICompatibleModels(
       max_output_tokens?: unknown;
       max_completion_tokens?: unknown;
       reasoning?: unknown;
+      architecture?: { input_modalities?: unknown };
+      input_modalities?: unknown;
+      modalities?: unknown;
+      capabilities?: { vision?: unknown };
+      vision?: unknown;
     };
     if (typeof record.id !== "string" || record.id.length === 0) continue;
     const servedContextLength =
@@ -48,7 +53,16 @@ function parseOpenAICompatibleModels(
         record.reasoning !== null &&
         (record.reasoning as { default_enabled?: unknown }).default_enabled ===
           true);
+    const vision =
+      record.vision === true ||
+      record.capabilities?.vision === true ||
+      [
+        record.architecture?.input_modalities,
+        record.input_modalities,
+        record.modalities,
+      ].some((value) => Array.isArray(value) && value.includes("image"));
     models.push({
+      vision,
       id: record.id,
       ...(thinking ? { thinking: true } : {}),
       ...(servedContextLength !== undefined ? { servedContextLength } : {}),
