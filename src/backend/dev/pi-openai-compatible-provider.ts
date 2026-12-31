@@ -14,6 +14,13 @@ export interface OpenAICompatiblePiProviderOptions {
   discoveryTimeoutMs?: number;
 }
 
+function includesImage(value: unknown): boolean {
+  return (
+    Array.isArray(value) &&
+    value.some((v) => typeof v === "string" && v.toLowerCase() === "image")
+  );
+}
+
 function parseOpenAICompatibleModels(
   data: unknown,
 ): LocalEndpointModelMetadata[] {
@@ -34,7 +41,7 @@ function parseOpenAICompatibleModels(
       reasoning?: unknown;
       architecture?: { input_modalities?: unknown };
       input_modalities?: unknown;
-      modalities?: unknown;
+      modalities?: unknown[] | { vision?: unknown; input?: unknown };
       capabilities?: { vision?: unknown };
       vision?: unknown;
     };
@@ -53,17 +60,18 @@ function parseOpenAICompatibleModels(
         record.reasoning !== null &&
         (record.reasoning as { default_enabled?: unknown }).default_enabled ===
           true);
+    const { modalities } = record;
     const vision =
       record.vision === true ||
       record.capabilities?.vision === true ||
-      [
-        record.architecture?.input_modalities,
-        record.input_modalities,
-        record.modalities,
-      ].some((value) => Array.isArray(value) && value.includes("image"));
+      includesImage(record.architecture?.input_modalities) ||
+      includesImage(record.input_modalities) ||
+      (Array.isArray(modalities)
+        ? includesImage(modalities)
+        : modalities?.vision === true || includesImage(modalities?.input));
     models.push({
-      vision,
       id: record.id,
+      ...(vision ? { vision: true } : {}),
       ...(thinking ? { thinking: true } : {}),
       ...(servedContextLength !== undefined ? { servedContextLength } : {}),
       ...(maxTokens !== undefined ? { maxTokens } : {}),

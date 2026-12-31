@@ -467,6 +467,14 @@ describe("LocalPiModelsRuntime + Ollama provider", () => {
 
   test("env-configured OpenAI-compatible discovery preserves advertised limits and image support with bearer auth", async () => {
     const authorizations: Array<string | null> = [];
+    const visionModels = [
+      { id: "inputs", input_modalities: ["IMAGE"] },
+      { id: "modalities", modalities: ["text", "image"] },
+      { id: "nested-flag", modalities: { vision: true } },
+      { id: "nested-input", modalities: { input: [null, "Image"] } },
+      { id: "capability", capabilities: { vision: true } },
+      { id: "flag", vision: true },
+    ];
     let chatBody = "";
     const server = Bun.serve({
       port: 0,
@@ -488,10 +496,7 @@ describe("LocalPiModelsRuntime + Ollama provider", () => {
                 max_model_len: 196608,
                 reasoning: true,
               },
-              { id: "inputs", input_modalities: ["image"] },
-              { id: "modalities", modalities: ["text", "image"] },
-              { id: "capability", capabilities: { vision: true } },
-              { id: "flag", vision: true },
+              ...visionModels,
               {
                 id: "text-only",
                 input_modalities: ["text"],
@@ -499,9 +504,7 @@ describe("LocalPiModelsRuntime + Ollama provider", () => {
                 capabilities: { vision: "true" },
                 vision: false,
               },
-              {
-                id: "minimal-model",
-              },
+              { id: "minimal-model" },
             ],
           });
         }
@@ -578,7 +581,7 @@ describe("LocalPiModelsRuntime + Ollama provider", () => {
         .result();
       expect(result.stopReason).toBe("stop");
       expect(chatBody).toContain("data:image/png;base64,AQID");
-      for (const id of ["inputs", "modalities", "capability", "flag"]) {
+      for (const { id } of visionModels) {
         expect(runtime.getModel("openai-compatible", id)?.input).toEqual([
           "text",
           "image",
