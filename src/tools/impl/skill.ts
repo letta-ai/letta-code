@@ -23,6 +23,7 @@ import {
   readSkillFile,
   SKILLS_DIR,
 } from "@/agent/skills";
+import { resolveEffectiveAgentId } from "@/agent/subagents/ephemeral-subagent";
 import { SKILL_CONTENT_TAG } from "@/constants";
 import { filePolicyRules, isPathBlocked } from "@/permissions/org-file-policy";
 import {
@@ -358,7 +359,7 @@ export async function skill(
   }
 
   try {
-    const agentId = getResolvedAgentId(args);
+    const agentId = resolveEffectiveAgentId(getResolvedAgentId(args));
     const skillsDir = await getResolvedSkillsDir();
 
     const fullContent = await loadRenderedSkillContent(skillName, {
