@@ -6,6 +6,8 @@ import {
   type AppServerInfoResponseMessage,
 } from "@/types/app-server-info";
 import { getVersion } from "@/version";
+import { usesSyncTurnRecovery } from "@/websocket/listener/identity";
+import { getActiveRuntime } from "@/websocket/listener/runtime";
 
 export interface AppServerInfoCommandContext {
   socket: WebSocket;
@@ -41,6 +43,9 @@ export function buildAppServerInfoResponse(
       runtime_workspace_sandbox: true,
       runtime_external_tools_update: true,
       input_external_tools: true,
+      ...(usesSyncTurnRecovery(getActiveRuntime()) && {
+        sync_turn_recovery: true,
+      }),
       runtime_tool_policy: true,
       runtime_tool_policy_foreground_yield: true,
       external_tool_foreground_yield: true,

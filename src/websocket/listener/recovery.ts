@@ -92,8 +92,9 @@ import {
 import {
   acquireRecoveryClaim,
   type canRecoverConversation,
-  type RecoveryClaim,
+  type RecoveryAuthority,
   resolveRecoveryEligibility,
+  type syncRecoveryAuthority,
 } from "./recovery-ownership";
 import {
   clearRecoveredApprovalState,
@@ -224,6 +225,7 @@ type RecoveredContinuationOptions = {
   externalTools?: InlineExternalTools;
   inlineToolOwner?: string;
   dependencies?: RecoveredContinuationDependencies;
+  syncAuthority?: ReturnType<typeof syncRecoveryAuthority>;
   onLeaseAcquired?: () => Promise<void>;
 };
 export function startRecoveredApprovalContinuation(
@@ -293,9 +295,11 @@ async function runRecoveredApprovalContinuation(
   let retryAfterClaimLoss = false;
   let sideEffectMayHaveRun = false;
   const acquireClaim =
-    opts?.dependencies?.acquireRecoveryClaim ?? acquireRecoveryClaim;
+    opts?.syncAuthority ??
+    opts?.dependencies?.acquireRecoveryClaim ??
+    acquireRecoveryClaim;
   const recoveryClaim = await acquireClaim(runtime, () => {
-    retryAfterClaimLoss = true;
+    retryAfterClaimLoss = !opts?.syncAuthority;
     fenceLostRecoveryClaim(runtime, recoveryLease, sideEffectMayHaveRun);
   });
   if (
@@ -365,7 +369,7 @@ async function runRecoveredApprovalContinuation(
 
 export async function executeRecoveredApprovalContinuation(params: {
   recorded?: { requestOtid: string };
-  recoveryClaim: RecoveryClaim | null;
+  recoveryClaim: RecoveryAuthority | null;
   runtime: ConversationRuntime;
   socket: ListenerTransport;
   recovered: NonNullable<ConversationRuntime["recoveredApprovalState"]>;

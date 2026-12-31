@@ -10,6 +10,7 @@ import {
   resendPendingExternalToolCallsForConnection,
 } from "./external-tools";
 import { startListenerPongHeartbeat } from "./heartbeat";
+import { usesSyncTurnRecovery } from "./identity";
 import { trackListenerError } from "./listener-task";
 import {
   recoverRecordedTurns,
@@ -38,6 +39,19 @@ function startConnectionRecovery(
   restore: () => void,
   report: (error: unknown) => void,
 ): void {
+  const restoreInputs = () => {
+    const journal = runtime.acceptedInputDispositionLedger?.journal;
+    if (journal && coldRestored.has(runtime)) return;
+    for (const scope of journal?.preparedScopes ?? [])
+      runtime.promotePreparedInputTerminals?.(scope);
+    restore();
+    if (journal) coldRestored.add(runtime);
+  };
+  if (usesSyncTurnRecovery(runtime)) {
+    runtime.scheduleRecordedRecovery = undefined;
+    restoreInputs();
+    return;
+  }
   runtime.scheduleRecordedRecovery = (scope) => {
     if (!scope || !runtime.acceptedInputDispositionLedger?.journal) {
       scheduleRecordedTurnRecovery(runtime, recover);
@@ -78,17 +92,7 @@ function startConnectionRecovery(
       .finally(() => {
         started.flight = undefined;
       });
-    if (
-      !runtime.acceptedInputDispositionLedger?.journal ||
-      !coldRestored.has(runtime)
-    ) {
-      for (const scope of runtime.acceptedInputDispositionLedger?.journal
-        ?.preparedScopes ?? [])
-        runtime.promotePreparedInputTerminals?.(scope);
-      restore();
-      if (runtime.acceptedInputDispositionLedger?.journal)
-        coldRestored.add(runtime);
-    }
+    restoreInputs();
   }
   const background = state.flight;
   if (!background) return;
