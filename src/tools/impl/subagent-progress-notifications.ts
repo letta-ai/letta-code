@@ -7,6 +7,8 @@ import type { SubagentLifecycle } from "@/agent/subagents/lifecycle";
 import { heartbeatClock, startTaskHeartbeat } from "./task-heartbeat";
 import { getLastTaskEventAt, type TaskEvent } from "./task-transcript";
 
+const UNPHASED_SETTLE_MS = 250;
+
 export function startProgressNotifications(
   { subagentId, startTime }: { subagentId: string; startTime: Date },
   lifecycle: SubagentLifecycle,
@@ -20,12 +22,17 @@ export function startProgressNotifications(
   const cancel = startTaskHeartbeat(startedAt, deliver, clock);
   let stopped = false;
 
+  function cancelPending() {
+    pending?.cancel();
+    pending = undefined;
+  }
+
   function stop() {
     if (stopped) return;
     stopped = true;
     cancel();
-    pending?.cancel();
-    pending = undefined;
+    cancelPending();
+    unsubscribeWaiting();
     unsubscribe();
     signal.removeEventListener("abort", stop);
   }
@@ -53,22 +60,26 @@ export function startProgressNotifications(
   }
 
   function onEvent(event: TaskEvent) {
-    if (stopped || lifecycle.waiting) return;
+    if (stopped || lifecycle.waiting || event.type === "notification") return;
     flush();
     if (event.type !== "text" || event.phase === "final_answer") return;
     if (event.phase) deliver(clock.now(), event.text);
-    else pending = { text: event.text, cancel: clock.schedule(flush, 0) };
+    else
+      pending = {
+        text: event.text,
+        cancel: clock.schedule(flush, UNPHASED_SETTLE_MS),
+      };
   }
 
   function flush() {
     if (!pending) return;
-    const { text, cancel } = pending;
-    pending = undefined;
-    cancel();
+    const { text } = pending;
+    cancelPending();
     deliver(clock.now(), text);
   }
 
   function deliver(now: number, text?: string) {
+    if (pending) return;
     const state = check();
     if (!state) return;
     const latest = state.toolCalls.at(-1)?.name;
@@ -89,6 +100,7 @@ export function startProgressNotifications(
   }
 
   const unsubscribe = subscribe(check);
+  const unsubscribeWaiting = lifecycle.onWaiting(cancelPending);
   signal.addEventListener("abort", stop, { once: true });
   lifecycle.onTerminal(stop);
   check();

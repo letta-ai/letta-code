@@ -18,6 +18,7 @@ import {
   recordRemoteTaskEvent,
   recordTaskEvent,
   recordTaskProgressRemoteText,
+  stopTaskProgressNotifications,
 } from "./task-transcript";
 
 const id = "progress-worker";
@@ -148,7 +149,9 @@ test("a silent worker reports elapsed time and flushes later text only once", ()
   expect(messages[0]).toContain("duration_ms: 90000");
   advance(120_000);
   recordTaskEvent(id, { type: "text", text: "first" });
-  advance(120_001);
+  advance(120_249);
+  expect(messages).toHaveLength(1);
+  advance(120_250);
   expect(messages).toHaveLength(2);
   expect(pending()).toBe(270_000);
   advance(270_000);
@@ -156,6 +159,64 @@ test("a silent worker reports elapsed time and flushes later text only once", ()
   advance(570_000);
   expect(messages[2]).not.toContain("first");
   expect(messages[3]).toContain("last event 450s ago");
+});
+
+test("unphased final text followed by completion 50ms later wakes the parent once", () => {
+  const { advance, lifecycle, messages } = start();
+  recordTaskEvent(id, { type: "text", text: "done" });
+  advance(50);
+  lifecycle.handle({ type: "turn_ended", text: "done" });
+  lifecycle.deliverTerminal();
+  advance(300);
+  expect(messages).toHaveLength(1);
+  expect(messages[0]).toContain("<status>completed</status>");
+});
+
+test("a remote final snapshot cancels unphased text across a heartbeat deadline", () => {
+  const { advance, messages, pending } = start();
+  advance(89_975);
+  recordRemoteTaskEvent(id, {
+    seq: 1,
+    at: new Date(89_975).toISOString(),
+    type: "text",
+    text: "done",
+  });
+  advance(90_025);
+  stopTaskProgressNotifications(id);
+  expect(pending()).toBeUndefined();
+  advance(90_300);
+  expect(messages).toHaveLength(0);
+});
+
+test("a tool call immediately flushes unphased text and cancels its timer", () => {
+  const { advance, messages, pending } = start();
+  const { onText, onToolCall } = externalWorkerProgressListeners(id);
+  onText("checking");
+  advance(50);
+  expect(messages).toHaveLength(0);
+  onToolCall({ id: "read", name: "Read", args: "{}" });
+  expect(messages).toHaveLength(1);
+  expect(messages[0]).toContain("checking");
+  expect(pending()).toBe(90_000);
+  advance(300);
+  expect(messages).toHaveLength(1);
+});
+
+test("waiting cancels pending text even if the worker wakes before the deadline", () => {
+  const { advance, lifecycle, messages, pending } = start();
+  recordTaskEvent(id, { type: "text", text: "report" });
+  lifecycle.handle({
+    type: "background_changed",
+    jobs: [{ id: "1", label: "build" }],
+  });
+  lifecycle.handle({ type: "turn_ended", text: "report" });
+  lifecycle.handle({ type: "woke" });
+  expect(pending()).toBe(90_000);
+  advance(300);
+  expect(messages).toHaveLength(1);
+  expect(messages[0]).toContain("<status>waiting</status>");
+  recordTaskEvent(id, { type: "text", text: "new turn", phase: "commentary" });
+  expect(messages[1]).toContain("new turn");
 });
 
 test.each(["completed", "failed", "stopped", "aborted"])(
