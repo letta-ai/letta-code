@@ -1,6 +1,6 @@
 {
   "name": "@letta-ai/letta-code",
-  "version": "0.34.140",
+  "version": "0.34.141",
   "lockfileVersion": 3,
   "packages": {
     "node_modules/@alcalzone/ansi-tokenize": {
@@ -4022,9 +4022,9 @@
       }
     },
     "node_modules/property-information": {
-      "version": "7.2.0",
-      "resolved": "https://registry.npmjs.org/property-information/-/property-information-7.2.0.tgz",
-      "integrity": "sha512-IAtzIB6sUiWaJYrX9smp3V46pBGbBeLFRGdh25kg1334VcBlD8HzhPeNIWQH9zhGmo2itIe25EHt9dQP7G5hmg==",
+      "version": "7.3.0",
+      "resolved": "https://registry.npmjs.org/property-information/-/property-information-7.3.0.tgz",
+      "integrity": "sha512-FgqdWU/LaAnECmjJoPmT9wlQ1llKqFQzVFMh76GguyZogky9bVX3U0Fj3V3YKR7REr06MxAgtKBl9WMVLPu6rQ==",
       "license": "MIT",
       "funding": {
         "type": "github",
@@ -5115,7 +5115,7 @@
     },
     "": {
       "name": "@letta-ai/letta-code",
-      "version": "0.34.140",
+      "version": "0.34.141",
       "dependencies": {
         "@cursor/sdk": "1.1.0",
         "@earendil-works/pi-ai": "^1.12.0",
