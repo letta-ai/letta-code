@@ -45,8 +45,6 @@ export function createBackend({
   const agents = new Set(scopes.map((scope) => scope.agent_id));
   let peak = 0;
   let floodChunks = 0;
-  let fence = 0;
-  const claims = new Map();
   async function stream(scope, body, res) {
     const results =
       body.messages?.flatMap((message) => message.approvals ?? []) ?? [];
@@ -248,33 +246,6 @@ export function createBackend({
           )
             return reply([]);
           if (operation === "secrets") return reply([]);
-        }
-        if (operation === "recovery-claims" && method === "POST") {
-          const owner = body.connection_generation;
-          const scopeId = body.conversation_id;
-          let claim = claims.get(scopeId);
-          if (
-            body.action === "acquire" &&
-            (!claim || claim.expires_at < Date.now())
-          ) {
-            claim = { owner, token: `claim-${++fence}`, fence };
-            claims.set(scopeId, claim);
-          }
-          if (
-            claim?.owner !== owner ||
-            (body.action !== "acquire" && body.token !== claim.token)
-          ) {
-            response.statusCode = 409;
-            return reply({ error: "owner_mismatch" });
-          }
-          claim.expires_at = Date.now() + 15_000;
-          if (body.action === "release" || body.action === "complete")
-            claims.delete(scopeId);
-          return reply({
-            ...claim,
-            completed: body.action === "complete",
-            released: body.action === "release",
-          });
         }
       }
       const path = `${method} ${route}`;

@@ -16,8 +16,8 @@ import { createRuntime } from "./lifecycle";
 import { getConversationPermissionModeState } from "./permission-mode";
 import { scheduleQueuePump } from "./queue";
 import { setActiveRuntime } from "./runtime";
-import { createTurnDurabilityOwnership } from "./turn-durability-ownership";
 import { createQueuedTurnConsumer } from "./turn-finalizer";
+import { createTurnOwnership } from "./turn-ownership";
 import { prepareListenerTurn } from "./turn-setup";
 import type { CronTurnStart, IncomingMessage } from "./types";
 
@@ -313,8 +313,7 @@ test.each(["before start", "initial turn", "continuation"] as const)(
             parkedInput: message,
             turnToolContextId: null,
             runtime,
-            ownership: createTurnDurabilityOwnership(),
-            interruptedRevisionRef: { current: undefined },
+            ownership: createTurnOwnership(),
           }).onConsumeQueuedTurn(message);
     await entered.promise;
     const successor = replaceLease();

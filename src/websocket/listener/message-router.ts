@@ -14,12 +14,6 @@ import { getErrorMessage } from "@/utils/error";
 import { sealStartupLogs } from "@/utils/startup-log-boundary";
 import { rawDataByteLength } from "@/websocket/listener/startup-frame-buffer";
 import {
-  bindJournalExecutor,
-  runJournalExecutor,
-} from "@/websocket/listener/state/journal-executors";
-import { journalTurns } from "@/websocket/listener/state/journal-turn-store";
-import { journalTurnScope } from "@/websocket/listener/state/turn-scope";
-import {
   handleTerminalInput,
   handleTerminalKill,
   handleTerminalResize,
@@ -95,7 +89,7 @@ export function createListenerMessageHandler(
     trackListenerError,
     processIncomingMessage = handleIncomingMessage,
   } = params;
-  const runDetachedListenerTask = bindJournalExecutor(runtime, detach);
+  const runDetachedListenerTask = detach;
   const connectionId = explicitConnectionId ?? opts.connectionId;
   const lineageId =
     explicitLineageId ??
@@ -274,23 +268,6 @@ export function createListenerMessageHandler(
       }
 
       if (parsed.type === "teleport_request") {
-        const journal = runtime.acceptedInputDispositionLedger?.journal;
-        if (journal) {
-          const owner = runtime.connections.get(connectionId);
-          const loading = journalTurns(journal.store).materialize(
-            journalTurnScope(
-              parsed.runtime.agent_id,
-              parsed.runtime.conversation_id,
-            ),
-          );
-          if (loading) await loading;
-          if (
-            runtime.intentionallyClosed ||
-            owner !== runtime.connections.get(connectionId) ||
-            owner?.cancellation.signal.aborted
-          )
-            return;
-        }
         handleTeleportRequest({
           listener: runtime,
           command: parsed,
@@ -364,6 +341,7 @@ export function createListenerMessageHandler(
           await replaySyncStateForRuntime(runtime, socket, parsed.runtime, {
             recoverApprovals: parsed.recover_approvals !== false,
             resumeInterruptedTurn: parsed.resume_interrupted_turn === true,
+            terminalConsumerId: parsed.terminal_consumer_id,
             externalTools: parsed.external_tools,
             forceDeviceStatus: parsed.force_device_status === true,
             onStatusChange: opts.onStatusChange,
@@ -764,5 +742,5 @@ export function createListenerMessageHandler(
       });
     }
   }
-  return (data) => runJournalExecutor(runtime, () => handle(data));
+  return handle;
 }

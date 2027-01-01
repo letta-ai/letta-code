@@ -15,7 +15,7 @@
     },
     "agent_id": {
       "type": "string",
-      "description": "The agent to start a new conversation with. An agent shares its identity and memory across conversations. Omit when targeting an existing conv-... thread; required with conversation_id: default. For external workers, pass the full harness-prefixed Agent ID from the launch receipt to address the native session."
+      "description": "The agent to start a new conversation with. An agent shares its identity and memory across conversations. Omit when targeting an existing conv-... thread; required with conversation_id: default. For external workers, pass the full harness-prefixed Agent ID from the launch receipt, completion notice, or ListAgents to address the native session."
     },
     "conversation_id": {
       "type": "string",

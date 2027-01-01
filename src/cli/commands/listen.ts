@@ -5,7 +5,6 @@ import { settingsManager } from "@/settings-manager";
 import { getErrorMessage } from "@/utils/error";
 import { registerWithCloudRetry } from "@/websocket/listen-register";
 import { resolveListenerRegistrationOptions } from "@/websocket/listener/auth";
-import { adoptListenerStateScope } from "@/websocket/listener/state/listener-state-migration";
 
 function uid(prefix: string) {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -197,7 +196,6 @@ export async function handleListen(
       });
 
     const registerOptions = await resolveRegisterOptions();
-    await adoptListenerStateScope(registerOptions.listenerInstanceId);
     const {
       connectionId,
       wsUrl,

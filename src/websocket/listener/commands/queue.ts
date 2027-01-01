@@ -3,10 +3,7 @@ import type { RemoveQueueItemCommand } from "@/types/protocol_v2";
 import type { ResumeQueueCommand } from "@/types/queue-update-protocol";
 import { scheduleQueuePump } from "@/websocket/listener/queue";
 import { emitQueueUpdateIfOpen } from "@/websocket/listener/queue-update-outbound";
-import {
-  afterInputCommit,
-  inputConnectionGuard,
-} from "@/websocket/listener/state/input-output";
+import { inputConnectionGuard } from "@/websocket/listener/state/input-output";
 import type {
   ListenerRuntime,
   ProcessQueuedTurn,
@@ -31,36 +28,24 @@ export async function handleQueueCommand(
     command.runtime.conversation_id || "default",
   );
   if (command.type === "remove_queue_item") {
-    const journal = deps.listener.acceptedInputDispositionLedger?.journal;
-    const current = journal
-      ? inputConnectionGuard(deps.listener, deps.opts.connectionId)
-      : undefined;
+    const current = inputConnectionGuard(deps.listener, deps.opts.connectionId);
     const cancelled = scopedRuntime.queueRuntime.cancelItems([command.item_id]);
-    const ticket = journal?.store.scopeTicket(scopedRuntime.key);
     const removed = await cancelled.catch(() => 0);
-    if (deps.listener.acceptedInputDispositionLedger?.journal !== journal)
-      return;
-    return afterInputCommit(
-      deps.listener,
-      scopedRuntime.key,
-      () => {
-        deps.safeSocketSend(
-          deps.socket,
-          {
-            type: "remove_queue_item_response",
-            request_id: command.request_id,
-            success: removed > 0,
-            item_id: command.item_id,
-          },
-          "remove_queue_item_response",
-          "remove_queue_item",
-          current,
-        );
-        emitQueueUpdateIfOpen(deps.listener, command.runtime);
+    if (!current()) return;
+    deps.safeSocketSend(
+      deps.socket,
+      {
+        type: "remove_queue_item_response",
+        request_id: command.request_id,
+        success: removed > 0,
+        item_id: command.item_id,
       },
+      "remove_queue_item_response",
+      "remove_queue_item",
       current,
-      ticket,
     );
+    emitQueueUpdateIfOpen(deps.listener, command.runtime);
+    return;
   }
 
   const resumed = scopedRuntime.queueRuntime.resume();

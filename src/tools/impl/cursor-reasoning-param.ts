@@ -34,6 +34,10 @@ export function resolveCursorReasoningParamFromModels(
     !allowed.has(reasoningEffort) && alias && allowed.has(alias)
       ? alias
       : reasoningEffort;
+  if (allowed.size && !allowed.has(value))
+    throw new Error(
+      `Unsupported Cursor reasoning effort for ${modelId}: ${reasoningEffort}`,
+    );
   return { id: param.id, value };
 }
 
@@ -45,6 +49,10 @@ export async function resolveCursorReasoningParams(
   if (reasoningEffort === undefined) return undefined;
   const separator = reasoningEffort.indexOf("=");
   if (separator >= 0) {
+    if (!separator || separator === reasoningEffort.length - 1)
+      throw new Error(
+        "Cursor model parameters require a non-empty key and value",
+      );
     return [
       {
         id: reasoningEffort.slice(0, separator),
@@ -52,12 +60,8 @@ export async function resolveCursorReasoningParams(
       },
     ];
   }
-  try {
-    const models = await listModels();
-    return [
-      resolveCursorReasoningParamFromModels(modelId, reasoningEffort, models),
-    ];
-  } catch {
-    return [{ id: "effort", value: reasoningEffort }];
-  }
+  const models = await listModels().catch(() => []);
+  return [
+    resolveCursorReasoningParamFromModels(modelId, reasoningEffort, models),
+  ];
 }

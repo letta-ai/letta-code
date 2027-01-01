@@ -3,12 +3,10 @@ import { evaluateFilePolicyGuard } from "@/permissions/file-policy-guard";
 import { permissionMode } from "@/permissions/mode";
 import { matchCommandInput } from "@/permissions/org-command-policy";
 import { getRuntimeContext } from "@/runtime-context";
-import {
-  createSecretStreamScrubber,
-  scrubSecretsFromString,
-} from "@/tools/secret-substitution";
+import { scrubSecretsFromString } from "@/tools/secret-substitution";
 import { confirmProcessExit } from "@/utils/confirm-process-exit";
 import { getErrorMessage } from "@/utils/error";
+import type { Base64ImageContentPart } from "@/utils/message-image-normalization";
 import { isRecord } from "@/utils/type-guards";
 import {
   AntigravityRpcError,
@@ -18,7 +16,9 @@ import {
   openAntigravitySession,
   withAntigravityAcp,
 } from "./antigravity-acp";
+import { createTurnProgress } from "./antigravity-progress";
 import {
+  antigravitySteerConsumed,
   antigravityTurnError,
   snapshotAntigravityTurn,
 } from "./antigravity-turn-outcome";
@@ -29,8 +29,6 @@ import { resolveExternalCodingAgentSkillRoots } from "./external-skill-workspace
 import {
   type ExternalWorkerListeners,
   emitProgress,
-  formatExternalToolCallArgs,
-  toolOutputText,
 } from "./external-tool-call";
 import { withExternalWorkerSessionId } from "./external-worker-session-prompt";
 import {
@@ -40,6 +38,7 @@ import {
 
 interface Followup {
   prompt: string;
+  images?: Base64ImageContentPart[];
   resolve: (result: SubagentResult) => void;
 }
 
@@ -63,6 +62,7 @@ interface Options extends ExternalWorkerListeners {
   parentAgentId: string;
   parentConversationId?: string;
   prompt: string;
+  images?: Base64ImageContentPart[];
   model?: string;
   reasoningEffort?: string;
   resumeSessionId?: string;
@@ -78,63 +78,6 @@ function requireOwner(id: string, agentId: string) {
   if (owner?.agentId !== agentId)
     throw new Error("Antigravity session does not belong to this agent");
   return owner;
-}
-
-function createTurnProgress(options: Options, secrets: Record<string, string>) {
-  const text = createSecretStreamScrubber(secrets);
-  const scrub = (value: string) => scrubSecretsFromString(value, secrets);
-  const tools = new Map<string, string>();
-  const completedTools = new Set<string>();
-  let report = "";
-  return {
-    update(update: Record<string, unknown>) {
-      if (
-        update.sessionUpdate === "agent_message_chunk" &&
-        isRecord(update.content) &&
-        update.content.type === "text" &&
-        typeof update.content.text === "string"
-      ) {
-        report += update.content.text;
-        const delta = text.push(update.content.text);
-        if (delta) emitProgress(options.onText, delta);
-      }
-      const id = update.toolCallId;
-      if (typeof id !== "string") return;
-      if (update.sessionUpdate === "tool_call" && !tools.has(id)) {
-        const label = update.name ?? update.title;
-        const name =
-          typeof label === "string" ? scrub(label) : "Antigravity tool";
-        tools.set(id, name);
-        emitProgress(options.onToolCall, {
-          id,
-          name,
-          args: scrub(formatExternalToolCallArgs(update.rawInput)),
-        });
-      }
-      if (
-        (update.status === "completed" || update.status === "failed") &&
-        !completedTools.has(id) &&
-        tools.has(id)
-      ) {
-        completedTools.add(id);
-        emitProgress(options.onToolResult, {
-          id,
-          name: tools.get(id),
-          isError:
-            update.status === "failed" ||
-            (isRecord(update.rawOutput) &&
-              typeof update.rawOutput.exit_code === "number" &&
-              update.rawOutput.exit_code !== 0),
-          output: scrub(toolOutputText(update.rawOutput ?? update.content)),
-        });
-      }
-    },
-    finish() {
-      const tail = text.flush();
-      if (tail) emitProgress(options.onText, tail);
-      return scrub(report);
-    },
-  };
 }
 
 export async function runAntigravityTurn(
@@ -163,11 +106,12 @@ export async function runAntigravityTurn(
     state.closing = true;
   };
   signal.addEventListener("abort", markClosing, { once: true });
+  let selectedModel = options.model;
   const reports: string[] = [];
   const scrubError = (error: unknown) =>
     scrubSecretsFromString(getErrorMessage(error), secrets);
   const failed = (error: unknown): SubagentResult => ({
-    model: options.model,
+    model: selectedModel,
     report: reports.join("\n\n"),
     agentId: sessionId ? `antigravity_${sessionId}` : options.parentAgentId,
     runtimeSessionId: sessionId,
@@ -201,6 +145,11 @@ export async function runAntigravityTurn(
         cloudSkillRepositories:
           owner.cloudSkillRepositories ?? options.cloudSkillRepositories,
         model: options.model ?? owner.model,
+        reasoningEffort:
+          options.reasoningEffort ??
+          (options.model && options.model !== owner.model
+            ? undefined
+            : owner.reasoningEffort),
       };
     }
 
@@ -222,16 +171,24 @@ export async function runAntigravityTurn(
     };
     const authMethod = env.GEMINI_API_KEY ? "gemini-api-key" : "oauth-personal";
     return await withAntigravityAcp(workspace, launchEnv, async (client) => {
-      const { setup, liveSteering, canClose } = await openAntigravitySession(
-        client,
-        options.cwd,
-        !!env.GEMINI_API_KEY,
-        sessionId,
-        signal,
-      ).catch((error) => {
-        markClosing();
-        throw error;
-      });
+      const { setup, liveSteering, canClose, supportsImages } =
+        await openAntigravitySession(
+          client,
+          options.cwd,
+          !!env.GEMINI_API_KEY,
+          sessionId,
+          signal,
+          launchEnv,
+        ).catch((error) => {
+          markClosing();
+          throw error;
+        });
+      if (
+        sessionId &&
+        typeof setup.cwd === "string" &&
+        setup.cwd !== options.cwd
+      )
+        throw new Error("Antigravity resumed a different workspace");
       const id = sessionId ?? setup.sessionId;
       if (
         typeof id !== "string" ||
@@ -244,13 +201,10 @@ export async function runAntigravityTurn(
       trace?.setSessionId(id);
 
       let cancelTimer: ReturnType<typeof setTimeout> | undefined;
-      let rejectCancelled: (reason: unknown) => void = () => {};
-      const cancelled = new Promise<never>((_, reject) => {
-        rejectCancelled = reject;
-      });
+      const cancelled = new AbortController();
       const cancel = () => {
         client.notify("session/cancel", { sessionId: id });
-        cancelTimer = setTimeout(() => rejectCancelled(signal.reason), 3_000);
+        cancelTimer = setTimeout(() => cancelled.abort(signal.reason), 3_000);
       };
 
       try {
@@ -273,10 +227,11 @@ export async function runAntigravityTurn(
         };
         const setConfig = (configId: string, value: string) =>
           configure("session/set_config_option", { configId, value });
-        let selectedModel = options.model;
+        const { current, config, offered } = antigravityModelOptions(setup);
+        selectedModel =
+          options.model ?? (typeof current === "string" ? current : undefined);
         if (!options.resumeSessionId) {
-          if (selectedModel === undefined) {
-            const { config, offered, current } = antigravityModelOptions(setup);
+          if (options.model === undefined) {
             const topModel = offered[0]?.id;
             if (config && topModel && topModel !== current) {
               await setConfig(config.id, topModel);
@@ -295,14 +250,13 @@ export async function runAntigravityTurn(
         }
         sessions.set(id, state);
         const mode = antigravityConfig(setup, "mode");
-        if (
-          !unrestricted &&
-          mode &&
-          flattenAntigravityOptions(mode?.options).some(
-            (entry) => entry.value === "accept-edits",
-          )
-        ) {
-          await setConfig(mode.id, "accept-edits");
+        if (!unrestricted && mode) {
+          const modes = flattenAntigravityOptions(mode.options);
+          const safeMode = ["accept-edits", "auto_edit", "default"].find(
+            (value) => modes.some((entry) => entry.value === value),
+          );
+          if (safeMode && mode.currentValue !== safeMode)
+            await setConfig(mode.id, safeMode);
         }
         if (options.model) {
           const {
@@ -338,6 +292,14 @@ export async function runAntigravityTurn(
         }
         if (options.reasoningEffort !== undefined) {
           const thinking = antigravityConfig(setup, "thought_level");
+          const levels = flattenAntigravityOptions(thinking?.options);
+          if (
+            levels.length &&
+            !levels.some((entry) => entry.value === options.reasoningEffort)
+          )
+            throw new Error(
+              `Thinking level ${options.reasoningEffort} is not offered`,
+            );
           await setConfig(
             thinking?.id ?? "thought_level",
             options.reasoningEffort,
@@ -345,15 +307,7 @@ export async function runAntigravityTurn(
         }
         signal.throwIfAborted();
 
-        let progress = createTurnProgress(options, secrets);
         let denied = false;
-        let hasActivity = false;
-        client.onUpdate = (params) => {
-          if (params.sessionId === id && isRecord(params.update)) {
-            hasActivity = true;
-            progress.update(params.update);
-          }
-        };
         client.onPermission = (params) => {
           if (params.sessionId !== id || signal.aborted)
             return { outcome: "cancelled" };
@@ -361,8 +315,10 @@ export async function runAntigravityTurn(
             isRecord(params.toolCall) &&
             typeof params.toolCall.toolCallId === "string" &&
             params.toolCall.toolCallId.startsWith("interaction_")
-          )
+          ) {
+            denied = true;
             return { outcome: "cancelled" };
+          }
           const choices = Array.isArray(params.options)
             ? params.options.filter(isRecord)
             : [];
@@ -396,11 +352,24 @@ export async function runAntigravityTurn(
             : { outcome: "cancelled" };
         };
 
-        const prompt = (value: string) =>
+        const prompt = (value: string, images?: Base64ImageContentPart[]) =>
           client.request(
             "session/prompt",
-            { sessionId: id, prompt: [{ type: "text", text: value }] },
-            0,
+            {
+              sessionId: id,
+              prompt: [
+                { type: "text", text: value },
+                ...(supportsImages && images
+                  ? images.map(({ source }) => ({
+                      type: "image",
+                      mimeType: source.media_type,
+                      data: source.data,
+                    }))
+                  : []),
+              ],
+            },
+            "activity",
+            cancelled.signal,
           );
         const followupErrors: string[] = [];
         const settle = (message: Followup, report: string, error?: string) => {
@@ -428,13 +397,19 @@ export async function runAntigravityTurn(
         signal.addEventListener("abort", cancel, { once: true });
         const steer = async (message: Followup) => {
           try {
-            const result = await prompt(message.prompt);
-            const error =
-              result.stopReason === "cancelled"
-                ? "Antigravity turn cancelled"
-                : await antigravityTurnError(undefined, result.stopReason, "");
-            settle(message, "", error);
-            return !error;
+            const snapshot = await snapshotAntigravityTurn(launchEnv, id);
+            if (!state.steer || signal.aborted) {
+              state.queue.unshift(message);
+              return undefined;
+            }
+            const result = await prompt(message.prompt, message.images);
+            const error = await antigravityTurnError(
+              undefined,
+              result.stopReason,
+              "",
+            );
+            if (error) settle(message, "", error);
+            return error ? undefined : { message, snapshot };
           } catch (error) {
             const unsupported =
               error instanceof AntigravityRpcError &&
@@ -452,20 +427,30 @@ export async function runAntigravityTurn(
             } else {
               settle(message, "", scrubError(error));
             }
-            return false;
+            return undefined;
           }
         };
         let primaryError: string | undefined;
         let next: Followup | undefined;
         do {
-          let steering: Promise<boolean> | undefined;
+          let steering: ReturnType<typeof steer> | undefined;
           const snapshot = await snapshotAntigravityTurn(launchEnv, id);
           signal.throwIfAborted();
-          hasActivity = false;
-          const turn = prompt(next?.prompt ?? first);
+          const progress = createTurnProgress(options, secrets, controller);
+          client.onUpdate = (params) => {
+            if (
+              params.sessionId === id &&
+              isRecord(params.update) &&
+              !(isRecord(params._meta) && params._meta.isReplay === true)
+            )
+              progress.update(params.update);
+          };
+          const turn = next
+            ? prompt(next.prompt, next.images)
+            : prompt(first, options.images);
           state.steer = (message) => {
             if (
-              !hasActivity ||
+              !progress.hasActivity ||
               !supportsSteering ||
               steering ||
               state.queue.length
@@ -478,20 +463,30 @@ export async function runAntigravityTurn(
           let report: string;
           let turnError: string | undefined;
           let stopReason: unknown;
+          let steered: Awaited<typeof steering>;
           try {
             try {
-              const result = await Promise.race([turn, cancelled]);
+              const result = await turn;
               stopReason = result.stopReason;
             } catch (error) {
               if (!(error instanceof AntigravityRpcError)) throw error;
               turnError = scrubError(error);
             }
             state.steer = undefined;
-            const steered =
-              steering && (await Promise.race([steering, cancelled]));
-            if (stopReason === "cancelled" && !steered)
-              turnError = "Antigravity turn cancelled";
+            steered = await steering;
+            if (
+              steered &&
+              stopReason === "cancelled" &&
+              !signal.aborted &&
+              (await antigravitySteerConsumed(
+                steered.snapshot,
+                steered.message.prompt,
+              ))
+            )
+              stopReason = "end_turn";
+            if (stopReason === "end_turn") await progress.drain(signal);
           } finally {
+            client.onUpdate = undefined;
             report = progress.finish();
             if (report) reports.push(report);
           }
@@ -501,17 +496,18 @@ export async function runAntigravityTurn(
             stopReason,
             report,
           );
-          if (!report.trim() && denied)
-            turnError ??= "Antigravity tool permission denied";
+          if (!report.trim())
+            turnError ??= denied
+              ? "Antigravity tool permission denied"
+              : "Antigravity ended the turn without an answer";
           signal.throwIfAborted();
+          if (steered)
+            settle(steered.message, "", turnError && scrubError(turnError));
           if (next) settle(next, report, turnError && scrubError(turnError));
           else primaryError = turnError;
           reports.push(...followupErrors.splice(0));
           next = state.queue.shift();
-          if (next) {
-            denied = false;
-            progress = createTurnProgress(options, secrets);
-          }
+          denied = false;
         } while (next);
         if (primaryError) return failed(primaryError);
         return {
@@ -579,7 +575,7 @@ export function sendAntigravityMessage(
     options.signal?.throwIfAborted();
     const { promise: completion, resolve } =
       Promise.withResolvers<SubagentResult>();
-    const message = { prompt: options.prompt, resolve };
+    const message = { prompt: options.prompt, images: options.images, resolve };
     active.pending.add(message);
     const queued = !active.steer?.(message);
     if (queued) active.queue.push(message);

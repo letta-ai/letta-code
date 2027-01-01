@@ -22,8 +22,8 @@ import { enqueueInboundUserMessage } from "./inbound-queue";
 import { createRuntime } from "./lifecycle";
 import { getEffectiveMcpOriginatorId } from "./mcp-originator-scope";
 import { handleApprovalStop } from "./turn-approval";
-import { createTurnDurabilityOwnership } from "./turn-durability-ownership";
 import { createQueuedTurnConsumer } from "./turn-finalizer";
+import { createTurnOwnership } from "./turn-ownership";
 import type { IncomingMessage } from "./types";
 
 const TOKENS: Record<string, string> = {
@@ -74,7 +74,7 @@ async function runToolReturnContinuation(
     contextId,
     getEffectiveMcpOriginatorId(original) ?? null,
   );
-  const ownership = createTurnDurabilityOwnership();
+  const ownership = createTurnOwnership();
   ownership.recordInput(original);
   const modelRequests: unknown[] = [];
   const frames: string[] = [];
@@ -106,8 +106,6 @@ async function runToolReturnContinuation(
       turnToolContextId: contextId,
       runtime,
       ownership,
-      interruptedRevisionRef: { current: undefined },
-      recoveryEvidenceWriter: () => "revision",
     }),
     processOwnedTurn: true,
     buildSendOptions: () => ({}) as never,

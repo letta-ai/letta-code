@@ -487,7 +487,6 @@ test("listener sends a disk preview and grants trust only after the client's app
       buildSendOptions: () => ({ streamTokens: true, background: true }),
       dependencies: {
         ensureSecretsHydrated: async () => {},
-        recordListenerWork: () => {},
         sendApprovalContinuation: async () => ({
           kind: "terminal",
           drainResult: { stopReason: "end_turn", apiDurationMs: 0 },

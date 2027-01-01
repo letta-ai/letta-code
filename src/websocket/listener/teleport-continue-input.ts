@@ -1,19 +1,14 @@
 import type { InputTeleportContinuePayload } from "@/types/teleport-protocol";
-import {
-  afterInputCommit,
-  waitForOutput,
-} from "@/websocket/listener/state/input-output";
+import { waitForOutput } from "@/websocket/listener/state/input-output";
 import { getOrCreateProcessTransport } from "./connection";
 import {
-  commitAdmittedInput,
-  type commitInputDisposition,
-  forgetQueuedInputDisposition,
-  reserveAdmittedInput,
+  commitInputDisposition,
+  reserveInputDisposition,
   teleportInputIdentity,
 } from "./input-disposition";
 import { hasLiveAcceptedInputOwnerWithOriginatorRetirement } from "./input-disposition-ownership";
 import { rollbackInputDisposition } from "./input-disposition-rollback";
-import { withDirectInputHandoff } from "./queued-input-handoff";
+
 import {
   buildTeleportContinuationMessages,
   clearExpectedInboundTeleport,
@@ -73,7 +68,7 @@ export function admitTeleportContinueInput(params: {
     acknowledgeInput(false, HANDOFF_MISMATCH);
     return;
   }
-  const admission = reserveAdmittedInput(
+  const admission = reserveInputDisposition(
     scopedRuntime,
     teleportInputIdentity(teleportId),
   );
@@ -125,7 +120,7 @@ export function admitTeleportContinueInput(params: {
         teleportId,
         approvals: payload.continuation?.approvals,
       }),
-      durableInputIdentities: [identity],
+      inputIdentities: [identity],
       ...(payload.continuation?.terminal_consumer_ids?.length
         ? {
             terminalConsumerIds: [
@@ -134,61 +129,36 @@ export function admitTeleportContinueInput(params: {
           }
         : {}),
     };
-    const finish = (
-      committed: boolean,
-      dispatch: typeof params.runDetachedListenerTask,
-    ): void | Promise<void> => {
-      if (!committed) {
-        rollbackInputDisposition(scopedRuntime, reservation);
-        acknowledgeInput(
-          false,
-          "Stable input disposition could not be persisted",
-        );
-        return;
-      }
-      return afterInputCommit(listener, scopedRuntime.key, () => {
-        if (superseded()) {
-          if (!forgetQueuedInputDisposition(scopedRuntime, identity))
-            throw new Error("Superseded teleport input could not be withdrawn");
-          return afterInputCommit(listener, scopedRuntime.key, () =>
-            acknowledgeInput(false, HANDOFF_MISMATCH),
-          );
-        }
-        clearExpectedInboundTeleport(scopedRuntime);
-        const ack = waitForOutput(
-          acknowledgeInput(true, undefined, "started", "refresh"),
-        );
-        dispatch("teleport_continue", async () => {
-          if (ack) await ack;
-          if (listener.intentionallyClosed) return;
-          await params.processIncomingMessage(
-            continuationInput,
-            getOrCreateProcessTransport(listener),
-            scopedRuntime,
-            params.onStatusChange,
-            connectionId,
-          );
-        });
-        return ack;
-      });
-    };
-    return withDirectInputHandoff(
+    const committed = (params.commitDisposition ?? commitInputDisposition)(
       scopedRuntime,
       reservation,
-      params.runDetachedListenerTask,
-      (dispatch) => {
-        const pending = commitAdmittedInput(
-          scopedRuntime,
-          reservation,
-          "started",
-          { incoming: continuationInput },
-          params.commitDisposition,
-        );
-        return typeof pending === "boolean"
-          ? finish(pending, dispatch)
-          : pending.then((committed) => finish(committed, dispatch));
-      },
+      "started",
+      { incoming: continuationInput },
     );
+    if (!committed) {
+      rollbackInputDisposition(scopedRuntime, reservation);
+      acknowledgeInput(
+        false,
+        "Stable input disposition could not be committed",
+      );
+      return;
+    }
+    clearExpectedInboundTeleport(scopedRuntime);
+    const ack = waitForOutput(
+      acknowledgeInput(true, undefined, "started", "refresh"),
+    );
+    params.runDetachedListenerTask("teleport_continue", async () => {
+      if (ack) await ack;
+      if (listener.intentionallyClosed) return;
+      await params.processIncomingMessage(
+        continuationInput,
+        getOrCreateProcessTransport(listener),
+        scopedRuntime,
+        params.onStatusChange,
+        connectionId,
+      );
+    });
+    return ack;
   } catch (error) {
     rollbackInputDisposition(scopedRuntime, reservation);
     throw error;

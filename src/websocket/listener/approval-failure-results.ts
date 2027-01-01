@@ -1,12 +1,20 @@
-import type { ApprovalResult } from "@/agent/approval-execution";
+import type {
+  ApprovalDecision,
+  ApprovalResult,
+} from "@/agent/approval-execution";
 
-type ApprovalDecision = {
-  type: "approve" | "deny";
-  approval: { toolCallId: string };
-  reason?: string;
-};
+function denialResult(
+  decision: Extract<ApprovalDecision, { type: "deny" }>,
+): ApprovalResult {
+  return {
+    type: "approval",
+    tool_call_id: decision.approval.toolCallId,
+    approve: false,
+    reason: decision.reason,
+  };
+}
 
-export function approvalExecutionFailureResults(
+export function approvalFailureResults(
   decisions: ApprovalDecision[],
   error: unknown,
 ): ApprovalResult[] {
@@ -23,25 +31,9 @@ export function approvalExecutionFailureResults(
       .filter((result) => result && typeof result.tool_call_id === "string")
       .map((result) => [result.tool_call_id, result]),
   );
-  const failure = `Approval batch failed: ${String(error)}`;
-  return decisions.map((decision) => {
-    const toolCallId = decision.approval.toolCallId;
-    const completed = partialById.get(toolCallId);
-    if (completed) return completed;
-    if (decision.type === "deny") {
-      return {
-        type: "approval",
-        tool_call_id: toolCallId,
-        approve: false,
-        reason: decision.reason ?? "Denied",
-      };
-    }
-    return {
-      type: "tool",
-      tool_call_id: toolCallId,
-      tool_return: failure,
-      status: "error",
-      reason: decision.reason,
-    };
+  return decisions.flatMap((decision) => {
+    const completed = partialById.get(decision.approval.toolCallId);
+    if (completed) return [completed];
+    return decision.type === "deny" ? [denialResult(decision)] : [];
   });
 }

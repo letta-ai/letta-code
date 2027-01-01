@@ -133,6 +133,7 @@ async function waitForVerdaccio(timeoutMs = 45000) {
 
 function writePermissiveVerdaccioConfig(configPath: string) {
   const config = `storage: /verdaccio/storage
+max_body_size: 50mb
 uplinks:
   npmjs:
     url: https://registry.npmjs.org/

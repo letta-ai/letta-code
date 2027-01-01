@@ -16,15 +16,10 @@ import { requestApprovalOverWS } from "@/websocket/listener/approval";
 import { getOrCreateScopedRuntime } from "@/websocket/listener/conversation-runtime";
 import { getConversationPermissionModeState } from "@/websocket/listener/permission-mode";
 import { getActiveRuntime } from "@/websocket/listener/runtime";
-import {
-  listenerStateScope,
-  setListenerStateScope,
-} from "@/websocket/listener/state/listener-state-scope";
 import { handleApprovalStop } from "@/websocket/listener/turn-approval";
 import { openEmbeddedTerminal } from "./embedded-terminal";
 
 test("separate TUI launches register the same cloud listener", async () => {
-  const originalScope = listenerStateScope();
   const originalPid = process.pid;
   const wasReady = settingsManager.isReady;
   if (!wasReady) {
@@ -81,7 +76,6 @@ test("separate TUI launches register the same cloud listener", async () => {
       metadata: { registrationSource: "embedded-terminal" },
     });
     if (!payload) throw new Error("Missing registration");
-    expect(listenerStateScope()).toBe(payload.listenerInstanceId);
     expect(payload.listenerInstanceId).toMatch(/^listen-[a-f0-9]{16}$/);
     return payload.listenerInstanceId;
   }
@@ -92,7 +86,6 @@ test("separate TUI launches register the same cloud listener", async () => {
     expect(second).toBe(first);
   } finally {
     Object.defineProperty(process, "pid", { value: originalPid });
-    setListenerStateScope(originalScope);
     fetch.mockRestore();
     settings.mockRestore();
     device.mockRestore();
@@ -105,7 +98,6 @@ test("unrestricted embedded sessions require a human workspace trust decision", 
   const previousConfig = process.env.LETTA_CONFIG_DIR;
   const previousBackend = getBackend();
   const originalMode = permissionMode.getMode();
-  const originalScope = listenerStateScope();
   let terminal: Awaited<ReturnType<typeof openEmbeddedTerminal>> | undefined;
   let app: TuiApp | undefined;
   let reading: Promise<void> | undefined;
@@ -215,7 +207,6 @@ test("unrestricted embedded sessions require a human workspace trust decision", 
         buildSendOptions: () => ({ streamTokens: true, background: true }),
         dependencies: {
           ensureSecretsHydrated: async () => {},
-          recordListenerWork: () => {},
           sendApprovalContinuation: async () => ({
             kind: "terminal",
             drainResult: { stopReason: "end_turn", apiDurationMs: 0 },
@@ -242,7 +233,6 @@ test("unrestricted embedded sessions require a human workspace trust decision", 
     if (contextId) releaseToolExecutionContext(contextId);
     await terminal?.close();
     await reading;
-    setListenerStateScope(originalScope);
     permissionMode.setMode(originalMode);
     __testSetBackend(previousBackend);
     await settingsManager.reset();

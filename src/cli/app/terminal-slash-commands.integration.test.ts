@@ -33,13 +33,6 @@ import { workspaceKey } from "@/utils/workspace-trust";
 import { startAppServer } from "@/websocket/app-server";
 import { reloadListenerModAdapter } from "@/websocket/listener/mod-adapter";
 
-async function journalSealed(directory: string) {
-  const files = (await readdir(directory, { recursive: true })).map(String);
-  return files
-    .filter((file) => /owner-\d+$/.test(file))
-    .every((file) => files.includes(`${file}.sealed`));
-}
-
 async function harness() {
   mock.restore();
   const directory = await mkdtemp(join(tmpdir(), "terminal-commands-"));
@@ -168,8 +161,6 @@ async function harness() {
       await client.close();
       await server.close();
       await reading;
-      for (let i = 0; i < 300 && !(await journalSealed(directory)); i++)
-        await Bun.sleep(10);
       globalThis.fetch = previousFetch;
       __testOverrideLocalSecretStorage(null);
       __testSetBackend(null);

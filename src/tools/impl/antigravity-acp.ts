@@ -1,12 +1,15 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import {
   type RunningSubagentProcess,
   spawnManagedWorkloadProcess,
 } from "@/agent/subagents/subagent-process";
+import { MCP_RELAY_ENV_NAMES } from "@/utils/mcp-relay-env";
 import { isRecord } from "@/utils/type-guards";
+import { getVersion } from "@/version";
+import { discoverMcpServers } from "./cloud-tools-config";
 import { stageExternalSkillWorkspaces } from "./external-skill-workspaces";
 
 type RecordValue = Record<string, unknown>;
@@ -189,7 +192,7 @@ class AntigravityAcp {
   async request(
     method: string,
     params: RecordValue,
-    timeout = 30_000,
+    timeout: number | "activity" = 30_000,
     signal?: AbortSignal,
   ) {
     signal?.throwIfAborted();
@@ -202,7 +205,9 @@ class AntigravityAcp {
     const abort = () => this.pending.get(id)?.reject(signal?.reason);
     signal?.addEventListener("abort", abort, { once: true });
     try {
-      return await (timeout ? withAcpTimeout(result, method, timeout) : result);
+      return await (timeout === "activity"
+        ? result
+        : withAcpTimeout(result, method, timeout));
     } finally {
       signal?.removeEventListener("abort", abort);
       this.pending.delete(id);
@@ -226,55 +231,118 @@ class AntigravityAcp {
   }
 }
 
+async function antigravityServers(env: NodeJS.ProcessEnv) {
+  const { cloud, browser } = await discoverMcpServers(env);
+  if (!cloud && !browser) return [];
+  const names = new Set<string>();
+  const home = env.HOME || env.USERPROFILE || homedir();
+  try {
+    const profile = JSON.parse(
+      await readFile(
+        join(home, ".gemini", "config", "mcp_config.json"),
+        "utf8",
+      ),
+    );
+    if (isRecord(profile?.mcpServers))
+      for (const name of Object.keys(profile.mcpServers)) names.add(name);
+  } catch {}
+  return [browser, cloud].flatMap((server) => {
+    if (!server || names.has(server.name)) return [];
+    names.add(server.name);
+    return [
+      {
+        name: server.name,
+        command: server.command,
+        args: server.args ?? [],
+        env: Object.entries(server.env ?? {})
+          .filter(([name]) => !MCP_RELAY_ENV_NAMES.includes(name))
+          .map(([name, value]) => ({ name, value })),
+      },
+    ];
+  });
+}
+
 export async function openAntigravitySession(
   client: AntigravityAcp,
   cwd: string,
   apiKey: boolean,
   sessionId?: string,
   signal?: AbortSignal,
+  env?: NodeJS.ProcessEnv,
 ) {
   const request = (method: string, params: RecordValue) =>
     client.request(method, params, undefined, signal);
   const init = await request("initialize", {
     protocolVersion: 1,
-    clientInfo: { name: "letta-code", version: "1.0.0" },
-    clientCapabilities: {},
+    clientInfo: { name: "letta-code", version: getVersion() },
+    clientCapabilities: { session: { notices: {}, compaction: {} } },
   });
+  if (init.protocolVersion !== 1)
+    throw new Error("Antigravity did not negotiate ACP v1");
   try {
     await request("authenticate", {
       methodId: apiKey ? "gemini-api-key" : "oauth-personal",
     });
   } catch (error) {
-    if (!apiKey && error instanceof AntigravityRpcError)
+    if (
+      !apiKey &&
+      error instanceof AntigravityRpcError &&
+      (error.code === -32000 ||
+        /sign.in|login|unauthenticated|credentials/i.test(error.message))
+    )
       throw new Error(
         "Antigravity is not signed in: run agy acp --login to authenticate",
       );
     throw error;
   }
-  const params = { cwd, mcpServers: [] };
-  const capabilities = isRecord(init.agentCapabilities)
-    ? init.agentCapabilities.sessionCapabilities
-    : undefined;
-  const setup = sessionId
-    ? await request(
-        isRecord(capabilities) && isRecord(capabilities.resume)
-          ? "session/resume"
-          : "session/load",
-        { ...params, sessionId },
-      )
-    : await request("session/new", params);
+  const agent = isRecord(init.agentCapabilities) ? init.agentCapabilities : {};
+  const capabilities = isRecord(agent.sessionCapabilities)
+    ? agent.sessionCapabilities
+    : {};
+  const resume = isRecord(capabilities.resume);
+  if (
+    sessionId &&
+    !resume &&
+    agent.loadSession !== true &&
+    !isRecord(capabilities.load)
+  )
+    throw new Error("Antigravity does not support session resume or load");
   const version =
     isRecord(init.agentInfo) && typeof init.agentInfo.version === "string"
-      ? /^(\d+)\.(\d+)\./.exec(init.agentInfo.version)
+      ? /^(\d+)\.(\d+)\.(\d+)/.exec(init.agentInfo.version)
       : null;
-  const liveSteering =
+  const atLeastVersion = (major: number, minor: number, patch: number) =>
     !!version &&
-    (Number(version[1]) > 1 ||
-      (Number(version[1]) === 1 && Number(version[2]) >= 5));
+    (Number(version[1]) > major ||
+      (Number(version[1]) === major &&
+        (Number(version[2]) > minor ||
+          (Number(version[2]) === minor && Number(version[3]) >= patch))));
+  const mcpServers = env ? await antigravityServers(env) : [];
+  const params = {
+    cwd,
+    mcpServers,
+    ...(atLeastVersion(1, 5, 26) &&
+      mcpServers.length && {
+        _meta: {
+          antigravity: {
+            eagerMcpServers: mcpServers.map((server) => server.name),
+          },
+        },
+      }),
+  };
+  const setup = sessionId
+    ? await request(resume ? "session/resume" : "session/load", {
+        ...params,
+        sessionId,
+      })
+    : await request("session/new", params);
   return {
     setup,
-    liveSteering,
-    canClose: isRecord(capabilities) && isRecord(capabilities.close),
+    supportsImages:
+      isRecord(agent.promptCapabilities) &&
+      agent.promptCapabilities.image === true,
+    liveSteering: atLeastVersion(1, 5, 0),
+    canClose: isRecord(capabilities.close),
   };
 }
 
@@ -339,31 +407,27 @@ export async function listAntigravityModels(
   cwd: string,
   env: NodeJS.ProcessEnv,
 ) {
-  try {
-    return await withAntigravityAcp({ cwd }, env, async (client) => {
-      const { setup, canClose } = await openAntigravitySession(
-        client,
-        cwd,
-        !!env.GEMINI_API_KEY,
+  return withAntigravityAcp({ cwd }, env, async (client) => {
+    const { setup, canClose } = await openAntigravitySession(
+      client,
+      cwd,
+      !!env.GEMINI_API_KEY,
+    );
+    try {
+      const { current, offered, legacy } = antigravityModelOptions(setup);
+      const thinking = antigravityConfig(setup, "thought_level");
+      const levels = flattenAntigravityOptions(thinking?.options).map(
+        (option) => option.value,
       );
-      try {
-        const { current, offered, legacy } = antigravityModelOptions(setup);
-        const thinking = antigravityConfig(setup, "thought_level");
-        const levels = flattenAntigravityOptions(thinking?.options).map(
-          (option) => option.value,
-        );
-        return (offered.length ? offered : legacy).map((model) => ({
-          ...model,
-          ...(model.id === current && { supportedEffortLevels: levels }),
-        }));
-      } finally {
-        if (canClose && typeof setup.sessionId === "string")
-          await client
-            .request("session/close", { sessionId: setup.sessionId }, 1_000)
-            .catch(() => {});
-      }
-    });
-  } catch {
-    return [];
-  }
+      return (offered.length ? offered : legacy).map((model) => ({
+        ...model,
+        ...(model.id === current && { supportedEffortLevels: levels }),
+      }));
+    } finally {
+      if (canClose && typeof setup.sessionId === "string")
+        await client
+          .request("session/close", { sessionId: setup.sessionId }, 1_000)
+          .catch(() => {});
+    }
+  });
 }
