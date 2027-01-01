@@ -381,7 +381,7 @@ export function createListenerMessageHandler(
         return;
       }
 
-      if (parsed.type === "input") {
+      if (parsed.type === "input" || parsed.type === "input_batch") {
         await routeInputFrame({
           frameBytes,
           runtime,

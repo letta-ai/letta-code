@@ -52,6 +52,42 @@ export interface InputCommand {
   payload: InputPayload;
 }
 
+export interface InputBatchCommand {
+  type: "input_batch";
+  request_id: string;
+  runtime: ConversationRuntimeScope;
+  inputs: InputCommand[];
+}
+
+export interface InputAdmissionResult {
+  accepted: boolean;
+  disposition?: "started" | "queued";
+  duplicate_owner_live?: boolean;
+  error?: string;
+  abortReason?: string;
+  retryable?: boolean;
+}
+
+export interface InputAcceptedResponseMessage extends InputAdmissionResult {
+  type: "input_accepted";
+  request_id: string;
+  runtime: ConversationRuntimeScope;
+}
+
+export interface InputBatchResult extends InputAdmissionResult {
+  request_id?: string;
+  client_message_id?: string;
+}
+
+export interface InputBatchAcceptedResponseMessage {
+  type: "input_batch_accepted";
+  request_id: string;
+  runtime: ConversationRuntimeScope;
+  results: InputBatchResult[];
+  error?: string;
+  retryable?: boolean;
+}
+
 export interface SyncCommand {
   type: "sync";
   runtime: ConversationRuntimeScope;

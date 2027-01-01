@@ -2,7 +2,6 @@ import type { MessageCreate } from "@letta-ai/letta-client/resources/agents/agen
 import type {
   QueueBlockedReason,
   QueueClearedReason,
-  QueueItemDroppedReason,
   QueueItemKind,
   QueueItemSource,
 } from "@/types/protocol";
@@ -78,7 +77,6 @@ export interface DequeuedBatch {
 
 export interface QueueCallbacks {
   beforeDequeued?: (items: readonly QueueItem[]) => boolean;
-  beforeDropped?: (item: QueueItem) => boolean;
   beforeRemoved?: (item: QueueItem) => boolean;
   beforeCleared?: (
     reason: QueueClearedReason,
@@ -92,11 +90,6 @@ export interface QueueCallbacks {
     clearedCount: number,
     items: QueueItem[],
   ) => void;
-  onDropped?: (
-    item: QueueItem,
-    reason: QueueItemDroppedReason,
-    queueLen: number,
-  ) => void;
   onRemoved?: (item: QueueItem, queueLen: number) => void;
   onCancelled?: (items: readonly QueueItem[]) => Promise<void> | undefined;
   onPauseChanged?: (pausedCount: number, queueLen: number) => void;
@@ -104,7 +97,6 @@ export interface QueueCallbacks {
 
 export interface QueueRuntimeOptions {
   maxItems?: number;
-  hardMaxItems?: number;
   callbacks?: QueueCallbacks;
 }
 
@@ -112,7 +104,6 @@ export class QueueRuntime {
   private readonly store: QueueItem[] = [];
   private readonly callbacks: QueueCallbacks;
   private readonly maxItems: number;
-  private readonly hardMaxItems: number;
   private nextId = 0;
   private nextBatchId = 0;
 
@@ -120,20 +111,11 @@ export class QueueRuntime {
   private blockedEmittedForNonEmpty = false;
 
   constructor(options: QueueRuntimeOptions = {}) {
-    const maxItems = Math.max(1, Math.floor(options.maxItems ?? 100) || 100);
-    const hardMaxItems = Math.max(
-      maxItems,
-      Math.floor(options.hardMaxItems ?? maxItems * 3) || maxItems * 3,
-    );
-    this.maxItems = maxItems;
-    this.hardMaxItems = hardMaxItems;
+    this.maxItems = Math.max(1, Math.floor(options.maxItems ?? 100) || 100);
     this.callbacks = options.callbacks ?? {};
   }
 
-  enqueue(
-    input: QueueItemInput,
-    options: { preserveExisting?: boolean } = {},
-  ): QueueItem | null {
+  enqueue(input: QueueItemInput): QueueItem | null {
     const index = supersededProgressIndex(this.store, input);
     const stale = this.store[index];
     if (stale) {
@@ -145,52 +127,7 @@ export class QueueRuntime {
       this.safeCallback("onEnqueued", item, this.store.length);
       return item;
     }
-    if (
-      options.preserveExisting &&
-      (this.store.length >= this.hardMaxItems ||
-        this.store.length >= this.maxItems)
-    ) {
-      return null;
-    }
-    if (this.store.length >= this.hardMaxItems) {
-      const phantom = this.makeItem(input);
-      if (!this.mutationAllowed("beforeDropped", phantom)) return null;
-      this.safeCallback(
-        "onDropped",
-        phantom,
-        "buffer_limit",
-        this.store.length,
-      );
-      return null;
-    }
-
-    if (this.store.length >= this.maxItems) {
-      const dropped = this.store[0];
-      if (dropped !== undefined) {
-        if (!this.mutationAllowed("beforeDropped", dropped)) {
-          const rejected = this.makeItem(input);
-          if (!this.mutationAllowed("beforeDropped", rejected)) return null;
-          this.safeCallback(
-            "onDropped",
-            rejected,
-            "buffer_limit",
-            this.store.length,
-          );
-          return null;
-        }
-        this.store.shift();
-        const item = this.makeItem(input);
-        this.store.push(item);
-        this.safeCallback(
-          "onDropped",
-          dropped,
-          "buffer_limit",
-          this.store.length,
-        );
-        this.safeCallback("onEnqueued", item, this.store.length);
-        return item;
-      }
-    }
+    if (this.isFull) return null;
 
     const item = this.makeItem(input);
     this.store.push(item);
@@ -379,6 +316,10 @@ export class QueueRuntime {
     return this.store.length;
   }
 
+  get isFull(): boolean {
+    return this.store.length >= this.maxItems;
+  }
+
   get isEmpty(): boolean {
     return this.store.length === 0;
   }
@@ -423,7 +364,7 @@ export class QueueRuntime {
   private mutationAllowed<
     K extends keyof Pick<
       QueueCallbacks,
-      "beforeDequeued" | "beforeDropped" | "beforeRemoved" | "beforeCleared"
+      "beforeDequeued" | "beforeRemoved" | "beforeCleared"
     >,
   >(name: K, ...args: Parameters<NonNullable<QueueCallbacks[K]>>): boolean {
     const callback = this.callbacks[name] as

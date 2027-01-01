@@ -54,6 +54,7 @@ import {
 import { createFileCommandSession } from "./file-commands";
 import { createListenerSocket } from "./handshake-deadline";
 import { recordListenerPong } from "./heartbeat";
+import { PROCESS_BOOT_ID } from "./identity";
 import {
   getParsedRuntimeScope,
   stampInboundUserMessageOtids,
@@ -582,6 +583,7 @@ async function connectWithRetry(
   void warmOrganizationId();
 
   const url = new URL(opts.wsUrl);
+  url.searchParams.set("process_boot_id", PROCESS_BOOT_ID);
   url.searchParams.set("deviceId", opts.deviceId);
   url.searchParams.set("connectionName", opts.connectionName);
 

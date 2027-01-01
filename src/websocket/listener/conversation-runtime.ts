@@ -35,8 +35,6 @@ export function ensureConversationQueueRuntime(
           runtime,
           itemIdentities(runtime, items),
         ),
-      beforeDropped: (item) =>
-        forgetQueuedInputDispositions(runtime, itemIdentities(runtime, [item])),
       beforeRemoved: (item) =>
         forgetQueuedInputDispositions(runtime, itemIdentities(runtime, [item])),
       beforeCleared: (reason, items) =>
@@ -79,15 +77,6 @@ export function ensureConversationQueueRuntime(
             ? []
             : items.map((item) => queueRemovalTransition(item, "cancelled")),
         );
-        evictConversationRuntimeIfIdle(runtime);
-      },
-      onDropped: (item, _reason, queueLen) => {
-        releaseCronQueueItem(runtime, item);
-        runtime.pendingTurns = queueLen;
-        discardQueuedItem(runtime, item);
-        scheduleQueueEmit(listener, getQueueItemScope(item), [
-          queueRemovalTransition(item, "cancelled"),
-        ]);
         evictConversationRuntimeIfIdle(runtime);
       },
       onRemoved: (item, queueLen) => {

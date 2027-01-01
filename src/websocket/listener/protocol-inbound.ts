@@ -164,7 +164,11 @@ import {
   parseTeleportCommand,
 } from "./teleport-protocol-inbound";
 import { isTurnFinishedAckCommand } from "./turn-finished-protocol-inbound";
-import type { InvalidInputCommand, ParsedServerMessage } from "./types";
+import type {
+  InputBatchEnvelope,
+  InvalidInputCommand,
+  ParsedServerMessage,
+} from "./types";
 
 export type { ServerLifecycleMessage } from "./wire-json";
 
@@ -172,9 +176,19 @@ function isOptionalRecoveryOwner(value: unknown): boolean {
   return value === undefined || value === "listener" || value === "sync";
 }
 
-function isInputCommand(value: unknown): value is InputCommand {
-  if (!isObjectRecord(value)) return false;
-  const candidate = value;
+function isInputBatchEnvelope(value: unknown): value is InputBatchEnvelope {
+  return (
+    isObjectRecord(value) &&
+    value.type === "input_batch" &&
+    typeof value.request_id === "string" &&
+    value.request_id.length > 0 &&
+    isRuntimeScope(value.runtime) &&
+    Array.isArray(value.inputs)
+  );
+}
+
+export function isInputCommand(candidate: unknown): candidate is InputCommand {
+  if (!isObjectRecord(candidate)) return false;
   if (
     candidate.type !== "input" ||
     !isOptionalRecoveryOwner(candidate.recovery_owner) ||
@@ -191,17 +205,10 @@ function isInputCommand(value: unknown): value is InputCommand {
   ) {
     return false;
   }
-  if (!candidate.payload || typeof candidate.payload !== "object") {
+  if (!isObjectRecord(candidate.payload)) {
     return false;
   }
-  const payload = candidate.payload as {
-    kind?: unknown;
-    messages?: unknown;
-    image_failure_mode?: unknown;
-    request_id?: unknown;
-    decision?: unknown;
-    error?: unknown;
-  };
+  const payload = candidate.payload;
   if (payload.kind === "create_message") {
     return (
       Array.isArray(payload.messages) &&
@@ -271,12 +278,11 @@ function legacyEnvironmentMessageToInputCommand(
   };
 }
 
-function getInvalidInputReason(value: unknown): {
+function getInvalidInputReason(candidate: unknown): {
   runtime: RuntimeScope;
   reason: string;
 } | null {
-  if (!isObjectRecord(value)) return null;
-  const candidate = value;
+  if (!isObjectRecord(candidate)) return null;
   if (candidate.type !== "input" || !isRuntimeScope(candidate.runtime)) {
     return null;
   }
@@ -287,20 +293,13 @@ function getInvalidInputReason(value: unknown): {
         "Protocol violation: input.recovery_owner must be listener or sync",
     };
   }
-  if (!candidate.payload || typeof candidate.payload !== "object") {
+  if (!isObjectRecord(candidate.payload)) {
     return {
       runtime: candidate.runtime,
       reason: "Protocol violation: input.payload must be an object",
     };
   }
-  const payload = candidate.payload as {
-    kind?: unknown;
-    messages?: unknown;
-    image_failure_mode?: unknown;
-    request_id?: unknown;
-    decision?: unknown;
-    error?: unknown;
-  };
+  const payload = candidate.payload;
   if (payload.kind === "create_message") {
     if (!Array.isArray(payload.messages)) {
       return {
@@ -1899,6 +1898,7 @@ export function validateServerMessage(
     if (
       isTurnFinishedAckCommand(parsed) ||
       isInputCommand(parsed) ||
+      isInputBatchEnvelope(parsed) ||
       isChangeDeviceStateCommand(parsed) ||
       isAbortMessageCommand(parsed) ||
       isResumeQueueCommand(parsed) ||

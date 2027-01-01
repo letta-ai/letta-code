@@ -15,6 +15,8 @@ import type {
   ExternalToolCallRequestMessage,
   ExternalToolCallResult,
   InputAcceptedResponseMessage,
+  InputBatchAcceptedResponseMessage,
+  InputBatchCommand,
   InputCommand,
   LaunchSubagentCommand,
   LaunchSubagentResponse,
@@ -126,6 +128,11 @@ export interface AppServerRawRequestOptions<
   timeoutMs?: number;
   predicate: (message: unknown) => message is TResponse;
 }
+
+type RequestOptions = Omit<
+  AppServerRequestOptions<AppServerProtocolMessage>,
+  "predicate"
+>;
 
 type PendingRequest = {
   resolve: (message: AppServerProtocolMessage) => void;
@@ -389,6 +396,7 @@ export class AppServerClient {
   private readonly sendHandlers = new Set<AppServerSendHandler>();
   private readonly disconnectHandlers = new Set<AppServerDisconnectHandler>();
   private statusHeartbeat?: { pong: () => void; stop: () => void };
+  private supportsInputBatch?: boolean;
   private explicitlyClosed = false;
   private disconnectNotified = false;
   private nextRequestNumber = 0;
@@ -598,12 +606,7 @@ export class AppServerClient {
     });
   }
 
-  info(
-    options: Omit<
-      AppServerRequestOptions<AppServerInfoResponseMessage>,
-      "predicate"
-    > = {},
-  ): Promise<AppServerInfoResponseMessage> {
+  info(options: RequestOptions = {}): Promise<AppServerInfoResponseMessage> {
     return this.request(
       {
         type: "app_server_info",
@@ -620,10 +623,7 @@ export class AppServerClient {
     command: Omit<MonitorStopCommand, "type" | "request_id"> & {
       request_id?: string;
     },
-    options: Omit<
-      AppServerRequestOptions<MonitorStopResponse>,
-      "predicate"
-    > = {},
+    options: RequestOptions = {},
   ): Promise<MonitorStopResponse> {
     return this.request(
       {
@@ -646,10 +646,7 @@ export class AppServerClient {
     command: Omit<LaunchSubagentCommand, "type" | "request_id"> & {
       request_id?: string;
     },
-    options: Omit<
-      AppServerRequestOptions<LaunchSubagentResponse>,
-      "predicate"
-    > = {},
+    options: RequestOptions = {},
   ): Promise<LaunchSubagentResponse> {
     return this.request(
       {
@@ -669,10 +666,7 @@ export class AppServerClient {
     command: Omit<SubagentMessageCommand, "type" | "request_id"> & {
       request_id?: string;
     },
-    options: Omit<
-      AppServerRequestOptions<SubagentMessageResponse>,
-      "predicate"
-    > = {},
+    options: RequestOptions = {},
   ): Promise<SubagentMessageResponse> {
     return this.request(
       {
@@ -693,10 +687,7 @@ export class AppServerClient {
     command: Omit<ReadSubagentEventsCommand, "type" | "request_id"> & {
       request_id?: string;
     },
-    options: Omit<
-      AppServerRequestOptions<ReadSubagentEventsResponse>,
-      "predicate"
-    > = {},
+    options: RequestOptions = {},
   ): Promise<ReadSubagentEventsResponse> {
     const requestId =
       command.request_id ?? this.nextRequestId("read-subagent-events");
@@ -715,10 +706,7 @@ export class AppServerClient {
     command: Omit<SubagentStopCommand, "type" | "request_id"> & {
       request_id?: string;
     },
-    options: Omit<
-      AppServerRequestOptions<SubagentStopResponse>,
-      "predicate"
-    > = {},
+    options: RequestOptions = {},
   ): Promise<SubagentStopResponse> {
     return this.request(
       {
@@ -739,10 +727,7 @@ export class AppServerClient {
     command: Omit<RuntimeStartCommand, "type" | "request_id"> & {
       request_id?: string;
     },
-    options: Omit<
-      AppServerRequestOptions<RuntimeStartResponseMessage>,
-      "predicate"
-    > = {},
+    options: RequestOptions = {},
   ): Promise<RuntimeStartResponseMessage> {
     return this.request(
       {
@@ -762,10 +747,7 @@ export class AppServerClient {
     command: Omit<RuntimeExternalToolsUpdateCommand, "type" | "request_id"> & {
       request_id?: string;
     },
-    options: Omit<
-      AppServerRequestOptions<RuntimeExternalToolsUpdateResponseMessage>,
-      "predicate"
-    > = {},
+    options: RequestOptions = {},
   ): Promise<RuntimeExternalToolsUpdateResponseMessage> {
     return this.request(
       {
@@ -786,10 +768,7 @@ export class AppServerClient {
 
   sync(
     command: Omit<SyncCommand, "type" | "request_id"> & { request_id?: string },
-    options: Omit<
-      AppServerRequestOptions<SyncResponseMessage>,
-      "predicate"
-    > = {},
+    options: RequestOptions = {},
   ): Promise<SyncResponseMessage> {
     return this.request(
       {
@@ -809,10 +788,7 @@ export class AppServerClient {
     command: Omit<AbortMessageCommand, "type" | "request_id"> & {
       request_id?: string;
     },
-    options: Omit<
-      AppServerRequestOptions<AbortMessageResponseMessage>,
-      "predicate"
-    > = {},
+    options: RequestOptions = {},
   ): Promise<AbortMessageResponseMessage> {
     return this.request(
       {
@@ -832,10 +808,7 @@ export class AppServerClient {
     command: Omit<ResumeQueueCommand, "type" | "request_id"> & {
       request_id?: string;
     },
-    options: Omit<
-      AppServerRequestOptions<ResumeQueueResponseMessage>,
-      "predicate"
-    > = {},
+    options: RequestOptions = {},
   ): Promise<ResumeQueueResponseMessage> {
     return this.request(
       {
@@ -855,10 +828,7 @@ export class AppServerClient {
     command: Omit<ConversationListCommand, "type" | "request_id"> & {
       request_id?: string;
     } = {},
-    options: Omit<
-      AppServerRequestOptions<ConversationListResponseMessage>,
-      "predicate"
-    > = {},
+    options: RequestOptions = {},
   ): Promise<ConversationListResponseMessage> {
     return this.request(
       {
@@ -910,10 +880,7 @@ export class AppServerClient {
     command: Omit<InputCommand, "type" | "request_id"> & {
       request_id?: string;
     },
-    options: Omit<
-      AppServerRequestOptions<InputAcceptedResponseMessage>,
-      "predicate"
-    > = {},
+    options: RequestOptions = {},
   ): Promise<InputAcceptedResponseMessage> {
     return this.request(
       {
@@ -929,6 +896,29 @@ export class AppServerClient {
     );
   }
 
+  async submitInputBatch(
+    command: Omit<InputBatchCommand, "type" | "request_id"> & {
+      request_id?: string;
+    },
+    options: RequestOptions = {},
+  ): Promise<InputBatchAcceptedResponseMessage> {
+    if (this.supportsInputBatch === undefined) await this.info(options);
+    if (!this.supportsInputBatch)
+      throw new Error("This listener does not support input_batch");
+    return this.request(
+      {
+        ...command,
+        type: "input_batch",
+        request_id: command.request_id ?? this.nextRequestId("input-batch"),
+      },
+      {
+        ...options,
+        predicate: (message): message is InputBatchAcceptedResponseMessage =>
+          message.type === "input_batch_accepted",
+      },
+    );
+  }
+
   private handleMessage(event: unknown, channel: AppServerChannel): void {
     const message = parseProtocolMessage(event);
     if (message?.type === "pong") {
@@ -936,6 +926,11 @@ export class AppServerClient {
       return;
     }
 
+    if (
+      message?.type === "app_server_info_response" &&
+      isAppServerInfoResponseMessage(message)
+    )
+      this.supportsInputBatch = message.capabilities.input_batch === true;
     for (const handler of this.messageHandlers) {
       handler(message as WsProtocolMessage, channel);
     }
