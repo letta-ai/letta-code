@@ -20,6 +20,7 @@ import {
 import { isSidebandOnlyScope, withSyncRecovery } from "./runtime";
 import type { ListenerTransport } from "./transport";
 import { handleIncomingMessage } from "./turn";
+import type { TurnLease } from "./turn-lifecycle";
 import { finishListenerTurn } from "./turn-terminal";
 import type { ListenerRuntime, SyncReplayOptions } from "./types";
 import { scheduleListenerWarmupsAfterSync } from "./warmup";
@@ -85,10 +86,13 @@ export async function replaySyncStateForRuntime(
     isSyncRecoveryCurrent(listener, connection, generation) &&
     listener.conversationRuntimes.get(runtime.key) === runtime;
   await withSyncRecovery(runtime, async (owner) => {
-    const verify = () => {
+    const verify = (lease?: TurnLease) => {
+      const ownsTurn = lease
+        ? runtime.turnLifecycle.isCurrent(lease) && !lease.signal.aborted
+        : runtime.turnLifecycle.isRecovering(owner);
       if (
         !current() ||
-        !runtime.turnLifecycle.isRecovering(owner) ||
+        !ownsTurn ||
         runtime.pendingApprovalResolvers.size ||
         hasRecoveryHandoff(runtime) ||
         isSidebandOnlyScope(listener, runtime.key)
@@ -123,7 +127,6 @@ export async function replaySyncStateForRuntime(
     )
       throw declined;
     if (!data.pendingApprovals.length) {
-      if (opts.externalTools) throw declined;
       await replay();
       verify();
       return true;
@@ -141,8 +144,6 @@ export async function replaySyncStateForRuntime(
       STALE_APPROVAL_RECOVERY_DENIAL_REASON,
     );
     if (!approvals.length) throw declined;
-    await replay();
-    verify();
     const inlineExternalTools = bindInlineExternalTools(runtime, {
       externalTools: opts.externalTools,
       connectionId: connection.id,
@@ -159,9 +160,6 @@ export async function replaySyncStateForRuntime(
       ),
       inlineExternalTools,
     });
-    runtime.pendingInterruptedResults = null;
-    runtime.pendingInterruptedContext = null;
-    runtime.pendingInterruptedToolCallIds = null;
     const cancel = () => {
       if (runtime.turnLifecycle.isCurrent(lease))
         runtime.turnLifecycle.requestCancellation({ cause: "transport" });
@@ -169,6 +167,27 @@ export async function replaySyncStateForRuntime(
     connection.cancellation.signal.addEventListener("abort", cancel, {
       once: true,
     });
+    const release = () => {
+      connection.cancellation.signal.removeEventListener("abort", cancel);
+      if (runtime.turnLifecycle.isCurrent(lease)) {
+        cancel();
+        finishListenerTurn(runtime, lease, {
+          stopReason: "cancelled",
+          conversationId,
+          agentId,
+        });
+      }
+    };
+    try {
+      await replay();
+      verify(lease);
+    } catch (error) {
+      release();
+      throw error;
+    }
+    runtime.pendingInterruptedResults = null;
+    runtime.pendingInterruptedContext = null;
+    runtime.pendingInterruptedToolCallIds = null;
     runDetachedListenerTask("sync_resume", async () => {
       try {
         await (opts.processIncomingMessage ?? handleIncomingMessage)(
@@ -195,15 +214,7 @@ export async function replaySyncStateForRuntime(
           current,
         );
       } finally {
-        connection.cancellation.signal.removeEventListener("abort", cancel);
-        if (runtime.turnLifecycle.isCurrent(lease)) {
-          cancel();
-          finishListenerTurn(runtime, lease, {
-            stopReason: "cancelled",
-            conversationId,
-            agentId,
-          });
-        }
+        release();
       }
     });
     return true;

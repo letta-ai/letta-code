@@ -75,7 +75,9 @@ export function ensureConversationQueueRuntime(
         scheduleQueueEmit(
           listener,
           getQueueItemsScope(items),
-          items.map((item) => queueRemovalTransition(item, "cancelled")),
+          reason === "shutdown"
+            ? []
+            : items.map((item) => queueRemovalTransition(item, "cancelled")),
         );
         evictConversationRuntimeIfIdle(runtime);
       },
