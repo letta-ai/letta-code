@@ -1,8 +1,9 @@
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import type { SubagentResult } from "@/agent/subagents";
 import type { SubagentLifecycle } from "@/agent/subagents/lifecycle";
 import { getBlockedCommands } from "@/permissions/org-command-policy";
@@ -66,7 +67,6 @@ import type {
 import { withExternalWorkerSessionId } from "./external-worker-session-prompt";
 
 interface CodexSession extends TurnState {
-  configKey?: string;
   discoverMcp: boolean;
   cwd: string;
   parentAgentId: string;
@@ -127,7 +127,10 @@ export interface CodexAppServerDependencies {
 
 const sessions = new Map<string, CodexSession>();
 const sessionCreations = new SessionCreations<CodexSession>();
-const processFingerprintKey = randomBytes(32);
+const sessionConfigs = new WeakMap<
+  CodexSession,
+  Awaited<ReturnType<typeof readSessionConfig>>
+>();
 const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
 
 export { listCodexModels } from "./codex-model-catalog";
@@ -195,7 +198,7 @@ function scheduleIdleSessionCleanup(session: CodexSession): void {
   session.idleTimer.unref?.();
 }
 
-async function configKey(
+async function readSessionConfig(
   options: CodexTurnOptions,
   env: NodeJS.ProcessEnv,
   mcp: Awaited<ReturnType<typeof discoverCodexMcpConfig>>,
@@ -204,34 +207,30 @@ async function configKey(
     options.cwd,
     env.CODEX_HOME || resolve(env.HOME || homedir(), ".codex"),
   );
-  const files = await Promise.all(
+  const files = Promise.all(
     ["auth.json", "config.toml"].map(async (file) => {
       const info = await stat(resolve(home, file)).catch(() => undefined);
       return info && [info.ino, info.mtimeMs, info.size];
     }),
   );
-  return createHmac("sha256", processFingerprintKey)
-    .update(
-      JSON.stringify([
-        home,
-        files,
-        options.cwd,
-        options.model,
-        options.skillRoots,
-        options.parentAgentId,
-        options.traceContext?.actingUserId,
-        options.traceContext?.parent_conversation_id,
-        options.traceContext?.secretValues,
-        codexTraceEnabled(env),
-        env.OPENAI_API_KEY,
-        env.CODEX_API_KEY,
-        env.OPENAI_BASE_URL,
-        ...MCP_RELAY_ENV_NAMES.map((name) => env[name]),
-        mcp?.args,
-        mcp?.browserConfig,
-      ]),
-    )
-    .digest("hex");
+  return {
+    home,
+    cwd: options.cwd,
+    model: options.model,
+    skillRoots: options.skillRoots?.slice(),
+    parentAgentId: options.parentAgentId,
+    actingUserId: options.traceContext?.actingUserId ?? null,
+    conversationId: options.traceContext?.parent_conversation_id,
+    secretValues: options.traceContext?.secretValues?.slice(),
+    tracing: codexTraceEnabled(env),
+    openaiKey: env.OPENAI_API_KEY,
+    codexKey: env.CODEX_API_KEY,
+    baseUrl: env.OPENAI_BASE_URL,
+    relayEnv: MCP_RELAY_ENV_NAMES.map((name) => env[name]),
+    mcpArgs: mcp?.args.slice(),
+    browserConfig: mcp?.browserConfig,
+    files: await files,
+  };
 }
 
 function discoverServers(
@@ -267,7 +266,7 @@ async function createSession(
   };
   const spawn = deps.createTransport ?? spawnCodexTransport;
   let mcpConfigArgs: string[] = [];
-  let key: Promise<string> | undefined;
+  let pendingConfig: ReturnType<typeof readSessionConfig> | undefined;
   const makeClient = async (configArgs: string[]) => {
     signal?.throwIfAborted();
     const created = spawn({ configArgs, cwd, env });
@@ -335,7 +334,7 @@ async function createSession(
     }
     const mcp = discovery && (await discovery);
     signal?.throwIfAborted();
-    key = configKey(options, deps.env ?? process.env, mcp);
+    pendingConfig = readSessionConfig(options, deps.env ?? process.env, mcp);
     mcpConfigArgs = mcp?.args ?? [];
     if (client && !mcpConfigArgs.length) return client;
     client?.dispose();
@@ -424,7 +423,7 @@ async function createSession(
     const threadId = readString(thread, "id");
     if (!threadId)
       throw new Error("Codex app-server returned no native thread ID");
-    const fingerprint = await key;
+    const config = await pendingConfig;
     signal?.throwIfAborted();
     if (client.closeError) throw client.closeError;
     if (closedThreads.has(threadId)) throw new Error("Codex thread closed");
@@ -448,7 +447,6 @@ async function createSession(
         name: threadName,
       });
     session = {
-      configKey: fingerprint,
       discoverMcp: !deps.createTransport || !!deps.discoverMcpServers,
       threadId,
       client,
@@ -467,6 +465,7 @@ async function createSession(
             if (!signal.aborted) throw error;
           })),
     };
+    if (config) sessionConfigs.set(session, config);
     sessions.set(threadId, session);
     return session;
   } catch (error) {
@@ -869,10 +868,10 @@ async function sendMessage(
           const mcp = session.discoverMcp
             ? await discoverServers(deps, env, options.cwd)
             : undefined;
-          const key = await configKey(options, env, mcp);
+          const config = await readSessionConfig(options, env, mcp);
           signal?.throwIfAborted();
           if (session.stopping) throw new Error("Codex turn cancelled");
-          if (session.configKey !== key) {
+          if (!isDeepStrictEqual(sessionConfigs.get(session), config)) {
             disposeSession(session);
             return undefined;
           }
