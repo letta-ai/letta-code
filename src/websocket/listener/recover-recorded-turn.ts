@@ -17,6 +17,7 @@ import {
   getOrCreateScopedRuntime,
   promotePreparedInputTerminals,
 } from "./conversation-runtime";
+import { usesSyncTurnRecovery } from "./identity";
 import { hasCompletedInputTerminalRevision } from "./input-terminal-evidence";
 import { hasPreparedInputTerminalRevision } from "./input-terminal-journal";
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
@@ -149,7 +150,7 @@ export function recoverRecordedTurnForSync(
   return visit(runtime);
 }
 
-type RecoveryOutcome = "absent" | "recovered" | "deferred";
+type RecoveryOutcome = "absent" | "recovered" | "deferred" | "skipped";
 
 function createRecoveryVisitor(
   listener: ListenerRuntime,
@@ -198,6 +199,7 @@ function createRecoveryVisitor(
         terminal();
         return "absent";
       }
+      if (usesSyncTurnRecovery(listener, record) !== !!sync) return "skipped";
       const deferred = await runJournalExecutor(listener, () =>
         recoverRecord(record, attempt),
       );
@@ -380,7 +382,9 @@ function createRecoveryVisitor(
           if (outcome === "deferred") return true;
           if (outcome === "changed") {
             const fresh = store.read(record.agentId, record.conversationId);
-            return fresh ? recoverRecord(fresh, attempt) : false;
+            if (!fresh) return false;
+            if (usesSyncTurnRecovery(listener, fresh) !== !!sync) return true;
+            return recoverRecord(fresh, attempt);
           }
         }
         const pending = await recoverPendingCompletion(context);

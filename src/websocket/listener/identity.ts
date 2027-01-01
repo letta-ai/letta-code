@@ -2,6 +2,7 @@ import {
   CLOUD_SANDBOX_LISTENER_PREFIX,
   markManagedCloudRuntimeFromListenerIdentity,
 } from "@/managed-cloud-runtime";
+import type { InterruptedTurnRecord } from "./interrupted-turn-types";
 import type { ListenerRuntime } from "./types";
 
 export const LISTENER_INSTANCE_ID_ENV = "LETTA_LISTENER_INSTANCE_ID";
@@ -65,9 +66,25 @@ export function getSpawnerListenerInstanceId(): string | null {
   return cachedSpawnerListenerInstanceId;
 }
 
-export function usesSyncTurnRecovery(
+export function supportsTurnRecoveryOwner(
   listener: ListenerRuntime | null,
 ): boolean {
+  return (
+    !!listener?.acceptedInputDispositionLedger?.journal &&
+    !!listener.connectionGeneration &&
+    listener.connectionId?.startsWith("conn-") === true
+  );
+}
+
+export function usesSyncTurnRecovery(
+  listener: ListenerRuntime | null,
+  record?: InterruptedTurnRecord | null,
+): boolean {
+  const marker = record?.recoveryClaimCompletion;
+  const owner = marker?.independentSuccessor
+    ? marker.effectRecoveryOwner
+    : record?.recoveryOwner;
+  if (owner !== undefined) return owner === "sync";
   return (
     syncTurnRecovery &&
     !!listener?.acceptedInputDispositionLedger.journal &&

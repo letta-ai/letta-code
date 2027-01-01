@@ -332,6 +332,32 @@ test("a repaired approval terminal submits the parked steering message before co
     )?.replayCompleted,
   ).toBe(true);
 });
+test("a scheduled retry rechecks the owner of a replacement turn", async () => {
+  const prior = f.turns.write(original);
+  let probes = 0;
+  let retry: (() => Promise<void>) | undefined;
+  await recoverRecordedTurns(
+    f.listener,
+    {
+      canRecover: async () => {
+        probes++;
+        return false;
+      },
+      scheduleRetry: (run) => {
+        retry = run;
+        return () => {};
+      },
+    },
+    scope,
+  );
+  expect(probes).toBe(1);
+  if (!retry) throw new Error("Missing retry");
+  f.turns.write({ ...original, recoveryOwner: "sync" }, prior.revision);
+  await retry();
+  expect(probes).toBe(1);
+  expect(f.turns.read("agent", "conv")?.recoveryOwner).toBe("sync");
+});
+
 test("fresh dequeue waits for ordinary interrupted tool evidence to retire", async () => {
   const exact = {
     type: "tool" as const,
@@ -548,7 +574,7 @@ test("recorded recovery cannot retire evidence after a replacement lease finishe
   );
 });
 
-test.each(["desktop:test", "sandbox:test"])(
+test.each(["desktop:test", "sandbox:test", "sandbox:per-turn"])(
   "restart recovery on %s preserves saved results for the designated owner",
   async (instanceId) => {
     const saved = {
@@ -557,7 +583,13 @@ test.each(["desktop:test", "sandbox:test"])(
       tool_call_id: "lookup",
       tool_return: "already done",
     };
-    f.turns.write({ ...original, toolCallIds: ["lookup"], results: [saved] });
+    const perTurn = instanceId === "sandbox:per-turn";
+    f.turns.write({
+      ...original,
+      recoveryOwner: perTurn ? "sync" : undefined,
+      toolCallIds: ["lookup"],
+      results: [saved],
+    });
     await reopen();
     const { listener, runtime } = f;
     listener.connectionGeneration = "generation-1";
@@ -605,15 +637,25 @@ test.each(["desktop:test", "sandbox:test"])(
     try {
       __listenerIdentityTestUtils.resetCachedSpawnerIdentity();
       process.env.LETTA_LISTENER_INSTANCE_ID = instanceId;
-      process.env.LETTA_LISTENER_TURN_RECOVERY = "sync";
+      if (perTurn) delete process.env.LETTA_LISTENER_TURN_RECOVERY;
+      else process.env.LETTA_LISTENER_TURN_RECOVERY = "sync";
       getSpawnerListenerInstanceId();
       let attempts = 0;
       await restoreConnectionStartup(listener, connection, options, {
         startHeartbeat: false,
         emitInitialState: false,
-        recoverRecordedWork: async () => {
-          attempts++;
-        },
+        recoverRecordedWork: (listener, _, scope) =>
+          recoverRecordedTurns(
+            listener,
+            {
+              canRecover: async () => {
+                attempts++;
+                return false;
+              },
+              scheduleRetry: () => () => {},
+            },
+            scope,
+          ),
       });
       await new Promise((resolve) => setImmediate(resolve));
       if (instanceId === "desktop:test") {
@@ -626,9 +668,9 @@ test.each(["desktop:test", "sandbox:test"])(
       listener.scheduleRecordedRecovery?.(scope);
       await new Promise((resolve) => setImmediate(resolve));
       expect(attempts).toBe(0);
-      expect(
-        getAppServerInfoResponse("info").capabilities.sync_turn_recovery,
-      ).toBe(true);
+      const capabilities = getAppServerInfoResponse("info").capabilities;
+      expect(capabilities.turn_recovery_owner).toBe(true);
+      expect(capabilities.sync_turn_recovery).toBe(perTurn ? undefined : true);
       expect(f.turns.read("agent", "conv")?.results).toEqual([saved]);
       const backend = new APIBackend();
       backend.retrieveAgent = async () => ({ id: "agent" }) as AgentState;

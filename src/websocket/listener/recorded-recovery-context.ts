@@ -85,6 +85,8 @@ export function retireRecordedClaim(
     pendingRevision,
   });
   if (result === "removed" || result === "preserved") {
+    if (result === "preserved" && context.sync)
+      context.listener.scheduleRecordedRecovery?.(context.runtime);
     context.attempt.claim = undefined;
     context.terminal();
   }
