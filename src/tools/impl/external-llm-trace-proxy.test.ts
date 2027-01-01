@@ -68,13 +68,13 @@ test("forwards request and streaming response bytes unchanged without storing au
 
 test("upstream aborts retain an incomplete trace without changing delivered bytes", async () => {
   const partial = 'data: {"type":"response.created"}\n\n';
-  const upstream = createServer((_req, res) => {
+  const abort = Promise.withResolvers<void>();
+  const upstream = createServer(async (_req, res) => {
     res.writeHead(200, { "content-type": "text/event-stream" });
     res.write(partial);
-    setTimeout(() => {
-      res.socket?.destroy();
-      res.destroy();
-    }, 20);
+    await abort.promise;
+    res.socket?.destroy();
+    res.destroy();
   }).listen(0, "127.0.0.1");
   await once(upstream, "listening");
   const address = upstream.address();
@@ -102,26 +102,20 @@ test("upstream aborts retain an incomplete trace without changing delivered byte
     const reader = reply.body.getReader();
     const decoder = new TextDecoder();
     let received = "";
-    let endedCleanly = false;
-    await expect(
-      (async () => {
-        for (;;) {
-          const chunk = await reader.read();
-          if (chunk.done) {
-            endedCleanly = true;
-            return;
-          }
-          received += decoder.decode(chunk.value, { stream: true });
-        }
-      })(),
-    ).rejects.toThrow();
-    expect(endedCleanly).toBe(false);
+    while (received.length < partial.length) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      received += decoder.decode(chunk.value, { stream: true });
+    }
     expect(received).toBe(partial);
+    abort.resolve();
+    await expect(reader.read()).rejects.toThrow();
     await proxy.close();
     expect(rows).toHaveLength(1);
     expect(rows[0]?.capture_status).toBe("incomplete");
     expect(rows[0]?.error_type).toBe("transport_error");
   } finally {
+    abort.resolve();
     await proxy.close();
     upstream.close();
   }
@@ -158,8 +152,9 @@ test.each(["claude_code", "codex"] as const)(
     const appended = { role: "assistant", content: "é".repeat(120000) };
     const latest = { role: "user", content: "keep this" };
     try {
+      const initial = { [historyKey]: [original] };
       for (const payload of [
-        { [historyKey]: [original] },
+        initial,
         { [historyKey]: [original, appended] },
         { [historyKey]: [original, appended, latest] },
         {
@@ -175,8 +170,21 @@ test.each(["claude_code", "codex"] as const)(
           body: JSON.stringify(payload),
         });
         await reply.text();
+        if (harness === "codex" && payload === initial) {
+          const compact = await fetch(`${proxy.url}/responses/compact`, {
+            method: "POST",
+            body: JSON.stringify({ input: ["summarize"] }),
+          });
+          await compact.text();
+        }
       }
       await proxy.close();
+      if (harness === "codex") {
+        const [compact] = rows.splice(1, 1);
+        expect(JSON.parse(compact?.request_json ?? "{}")).toEqual({
+          input: ["summarize"],
+        });
+      }
       expect(rows.map((row) => row.capture_status)).toEqual([
         "complete",
         "delta",
@@ -393,7 +401,7 @@ test("Cloud Code forwards envelopes and records only sanitized Gemini turns", as
     expect(stream.response.candidates[0].content.parts).toEqual([
       { text: "Hello [REDACTED]" },
     ]);
-    expect(stream.events[1].modelVersion).toBe("fallback");
+    expect(stream.events).toEqual([]);
     expect(
       JSON.parse(rows[1]?.response_json ?? "{}").candidates[0].content.parts,
     ).toEqual([{ text: "[REDACTED]" }]);
@@ -413,8 +421,7 @@ test.each([
     const shorter = "vault123";
     const longer = `prefix-${shorter}-suffix`;
     const escaped = 'quoted"\\\nvalue';
-    const queryText = harness === "antigravity" ? " Q+ Q%2B" : "";
-    const text = `within thinking ${longer} ${shorter} ${escaped} AA BB CC DD${queryText}`;
+    const text = `within thinking ${longer} ${shorter} ${escaped} AA BB CC DD Q+ Q%2B EE FF`;
     const payload = JSON.stringify({ text });
     const upstream = createServer((_req, res) => {
       res.end(payload);
@@ -437,20 +444,25 @@ test.each([
       emit: (row) => rows.push(row),
     });
     try {
-      const reply = await fetch(proxy.url + path, {
+      const url =
+        harness === "antigravity"
+          ? proxy.url + path
+          : `${proxy.url}${path}?api_key=Q%2B`;
+      const reply = await fetch(url, {
         method: "POST",
         headers: {
           authorization: "Bearer AA",
           "x-api-key": "BB",
           "x-goog-api-key": "CC",
-          cookie: "DD",
+          cookie: "session=DD; id=EE",
+          "x-auth-token": "FF",
         },
         body: payload,
       });
       expect(await reply.text()).toBe(payload);
       await proxy.close();
       expect(rows).toHaveLength(1);
-      const count = harness === "antigravity" ? 9 : 7;
+      const count = 11;
       const expected = {
         text: `within thinking${" [REDACTED]".repeat(count)}`,
       };
@@ -462,3 +474,187 @@ test.each([
     }
   },
 );
+
+test.each([
+  ["claude_code", "/messages"],
+  ["codex", "/responses"],
+  ["antigravity", "/v1beta/models/test:streamGenerateContent"],
+] as const)(
+  "%s stores only assembled, sanitized stream content",
+  async (harness, path) => {
+    const left = "sample-prefix";
+    const right = "sample-suffix";
+    const secret = left + right;
+    const args = JSON.stringify({ value: secret, escaped: 'quote"marker' });
+    const pieces = [
+      args.slice(0, args.indexOf(right)),
+      args.slice(args.indexOf(right)),
+    ];
+    const events =
+      harness === "claude_code"
+        ? [
+            { type: "message_start", message: { content: [] } },
+            {
+              type: "content_block_start",
+              index: 0,
+              content_block: { type: "text" },
+            },
+            ...[left, right].map((text) => ({
+              type: "content_block_delta",
+              index: 0,
+              delta: { type: "text_delta", text },
+            })),
+            {
+              type: "content_block_start",
+              index: 1,
+              content_block: { type: "tool_use" },
+            },
+            ...pieces.map((partial_json) => ({
+              type: "content_block_delta",
+              index: 1,
+              delta: { type: "input_json_delta", partial_json },
+            })),
+            { type: "message_stop" },
+          ]
+        : harness === "codex"
+          ? [
+              ...[left, right].map((delta) => ({
+                type: "response.output_text.delta",
+                delta,
+              })),
+              ...pieces.map((delta) => ({
+                type: "response.function_call_arguments.delta",
+                delta,
+              })),
+              {
+                type: "response.completed",
+                response: {
+                  output: [
+                    { text: secret },
+                    { type: "function_call", arguments: args },
+                  ],
+                },
+              },
+            ]
+          : [
+              ...[left, right].map((stringValue) => ({
+                candidates: [
+                  {
+                    content: {
+                      parts: [
+                        {
+                          functionCall: {
+                            partialArgs: [{ stringValue, jsonPath: "$.value" }],
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              })),
+              { candidates: [{ content: { parts: [{ text: left }] } }] },
+              {
+                candidates: [
+                  {
+                    content: {
+                      parts: [{ text: right, thoughtSignature: "signature" }],
+                    },
+                    finishReason: "STOP",
+                  },
+                ],
+              },
+            ];
+    const stream = events.map((event) => `data: ${JSON.stringify(event)}\n\n`);
+    const bodies = [
+      stream.join(""),
+      stream.slice(0, -1).join(""),
+      `data: {broken}\n\n${stream.join("")}`,
+    ];
+    let index = 0;
+    const upstream = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(bodies[index++]);
+    }).listen(0, "127.0.0.1");
+    await once(upstream, "listening");
+    const address = upstream.address();
+    if (!address || typeof address === "string")
+      throw new Error("Missing address");
+    const rows: ExternalTraceRow[] = [];
+    const proxy = await startTraceProxy({
+      upstream: `http://127.0.0.1:${address.port}`,
+      harness,
+      scope: {
+        parent_agent_id: "a",
+        parent_conversation_id: "c",
+        task_id: "t",
+        worker_session_id: "s",
+      },
+      secrets: [secret, 'quote"marker'],
+      emit: (row) => rows.push(row),
+    });
+    try {
+      for (const body of bodies) {
+        const reply = await fetch(proxy.url + path, {
+          method: "POST",
+          body: "{}",
+        });
+        expect(await reply.text()).toBe(body);
+      }
+      await proxy.close();
+      expect(rows.map((row) => row.capture_status)).toEqual([
+        "complete",
+        "incomplete",
+        "incomplete",
+      ]);
+      const stored = JSON.stringify(rows);
+      expect(stored).not.toContain(left);
+      expect(stored).not.toContain(right);
+      expect(stored).not.toContain("marker");
+      expect(rows[0]?.response_json).toContain("[REDACTED]");
+    } finally {
+      await proxy.close();
+      upstream.close();
+    }
+  },
+);
+
+test("closing the proxy drains an open stream exactly once", async () => {
+  const upstream = createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write('data: {"type":"response.created"}\n\n');
+  }).listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+  const address = upstream.address();
+  if (!address || typeof address === "string")
+    throw new Error("Missing address");
+  const rows: ExternalTraceRow[] = [];
+  const proxy = await startTraceProxy({
+    upstream: `http://127.0.0.1:${address.port}`,
+    harness: "codex",
+    scope: {
+      parent_agent_id: "a",
+      parent_conversation_id: "c",
+      task_id: "t",
+      worker_session_id: "s",
+    },
+    secrets: [],
+    emit: (row) => rows.push(row),
+  });
+  try {
+    const reply = await fetch(`${proxy.url}/responses`, {
+      method: "POST",
+      body: "{}",
+    });
+    await reply.body?.getReader().read();
+    await proxy.close();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      capture_status: "incomplete",
+      error_type: "transport_error",
+      status: 200,
+    });
+  } finally {
+    upstream.closeAllConnections();
+    upstream.close();
+  }
+});
