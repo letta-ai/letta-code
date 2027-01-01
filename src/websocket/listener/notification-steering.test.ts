@@ -20,18 +20,27 @@ import {
   prepareToolExecutionContextForSpecificTools,
   releaseToolExecutionContext,
 } from "@/tools/manager";
-import { clearPendingMessages } from "@/utils/message-queue-bridge";
+import {
+  addToMessageQueue,
+  clearPendingMessages,
+} from "@/utils/message-queue-bridge";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { enqueueInboundUserMessage } from "./inbound-queue";
 import { createRuntime } from "./lifecycle";
+import {
+  createListenerModAdapter,
+  disposeListenerModAdapter,
+} from "./mod-adapter";
 import { getOrCreateConversationPermissionModeStateRef } from "./permission-mode";
 import {
   clearProcessServices,
   installProcessEventRouting,
 } from "./process-services";
+import { consumeQueuedTurn } from "./queue";
 import { setActiveRuntime } from "./runtime";
 import { LocalListenerTransport } from "./transport";
 import { handleApprovalStop } from "./turn-approval";
+import { completeSuccessfulListenerTurn } from "./turn-completion";
 
 async function waitFor(predicate: () => boolean): Promise<void> {
   const deadline = Date.now() + 5_000;
@@ -361,3 +370,88 @@ test("an idle monitor notification starts its turn as the launch user", async ()
     releaseToolExecutionContext(prepared.contextId);
   }
 }, 15_000);
+
+for (const event of ["task_notification", "mod_continue"] as const) {
+  test(`a full listener queue keeps accepted messages and delivers ${event} once`, async () => {
+    const listener = createRuntime();
+    setActiveRuntime(listener);
+    const scope = { agentId: "agent-1", conversationId: "conv-1" };
+    const runtime = getOrCreateScopedRuntime(
+      listener,
+      scope.agentId,
+      scope.conversationId,
+    );
+    const socket = new LocalListenerTransport();
+    const lease = runtime.turnLifecycle.begin({
+      origin: "message",
+      workingDirectory: directory,
+    });
+    const enqueue = (content: string) =>
+      enqueueInboundUserMessage(runtime, {
+        type: "message",
+        ...scope,
+        messages: [{ role: "user", content }],
+      });
+    const accepted = Array.from({ length: 100 }, (_, i) => String(i));
+    expect(accepted.every(enqueue)).toBe(true);
+    expect(runtime.queueRuntime.isFull).toBe(true);
+
+    try {
+      if (event === "task_notification") {
+        installProcessEventRouting({
+          runtime: listener,
+          processTransport: socket,
+          opts: {
+            connectionId: "conn-1",
+            wsUrl: "ws://test",
+            deviceId: "device-1",
+            connectionName: "test",
+            onConnected() {},
+            onDisconnected() {},
+            onError() {},
+          },
+          processQueuedTurn: async () => {},
+        });
+        addToMessageQueue({ ...scope, kind: event, text: "finished" });
+        await runtime.messageQueue;
+      } else {
+        writeFileSync(
+          join(directory, "continue.ts"),
+          `export function activate(letta) {
+            letta.events.on("turn_end", () => ({ continue: "finished" }));
+          }`,
+        );
+        listener.memfsSyncedAgents.set(scope.agentId, Promise.resolve(false));
+        listener.modAdapter = createListenerModAdapter({
+          globalModsDirectory: directory,
+          cacheDirectory: join(directory, "cache"),
+          registerCapabilitiesGlobally: false,
+        });
+        await listener.modAdapter.reload();
+        await completeSuccessfulListenerTurn({
+          runtime,
+          socket,
+          ...scope,
+          workingDirectory: directory,
+          permissionMode: "strict",
+          transcriptLines: [],
+          getCachedAgent: () => null,
+          isInterrupted: () => !runtime.turnLifecycle.isCurrent(lease),
+        });
+      }
+      expect(enqueue("retry")).toBe(false);
+      runtime.turnLifecycle.finish(lease, "end_turn");
+      const turn = consumeQueuedTurn(runtime)?.queuedTurn;
+      expect(turn?.messages).toEqual(
+        [...accepted, "finished"].map((content) =>
+          expect.objectContaining({ role: "user", content }),
+        ),
+      );
+      expect(consumeQueuedTurn(runtime)).toBeNull();
+      expect(enqueue("retry")).toBe(true);
+    } finally {
+      disposeListenerModAdapter(listener);
+      clearProcessServices(listener);
+    }
+  });
+}

@@ -51,17 +51,14 @@ export async function completeSuccessfulListenerTurn(params: {
   }
 
   if (continueText) {
-    params.runtime.queueRuntime.enqueue({
+    params.runtime.queueRuntime.enqueueLocalEvent({
       kind: "mod_continue",
       source: "system",
       text: continueText,
       agentId: params.agentId,
       conversationId: params.conversationId,
       actingUserId: params.actingUserId,
-    } as Omit<
-      import("@/queue/queue-runtime").ModContinueQueueItem,
-      "id" | "enqueuedAt"
-    >);
+    });
   }
 
   try {
