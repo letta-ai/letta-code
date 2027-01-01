@@ -13,7 +13,6 @@ import {
   emitCanonicalMessageDelta,
   type OutboundMessageDelivery,
 } from "./protocol-outbound";
-import { clearRecoveredApprovalState } from "./runtime";
 import type { ListenerTransport } from "./transport";
 import type { TurnLease } from "./turn-lifecycle";
 import type {
@@ -21,7 +20,6 @@ import type {
   InterruptPopulateInput,
   InterruptToolReturn,
   ListenerMessageRouting,
-  RecoveredApprovalState,
 } from "./types";
 
 const INTERRUPT_TOOL_RETURN_MAX_CHARS = LIMITS.BASH_OUTPUT_CHARS;
@@ -807,30 +805,4 @@ export function consumeInterruptQueue(
   }
 
   return result;
-}
-
-export function stashRecoveredApprovalInterrupts(
-  runtime: ConversationRuntime,
-  recovered: RecoveredApprovalState,
-): boolean {
-  const approvals = recovered.allApprovals ?? [];
-  if (approvals.length === 0) {
-    clearRecoveredApprovalState(runtime);
-    return false;
-  }
-
-  runtime.pendingInterruptedResults = approvals.map((approval) => ({
-    type: "approval" as const,
-    tool_call_id: approval.toolCallId,
-    approve: false,
-    reason: "User interrupted the stream",
-  }));
-  runtime.pendingInterruptedContext = {
-    agentId: recovered.agentId,
-    conversationId: recovered.conversationId,
-    continuationEpoch: runtime.continuationEpoch,
-  };
-  runtime.pendingInterruptedToolCallIds = null;
-  clearRecoveredApprovalState(runtime);
-  return true;
 }

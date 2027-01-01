@@ -17,7 +17,6 @@ import {
 } from "@/websocket/listen-register";
 import { resolveListenerRegistrationOptions } from "@/websocket/listener/auth";
 import { getActiveRuntime } from "@/websocket/listener/runtime";
-import { adoptListenerStateScope } from "@/websocket/listener/state/listener-state-migration";
 import type { ListenerClientReplacement } from "@/websocket/listener/types";
 import { terminalSocket } from "./terminal-runtime-events";
 import { TerminalSession } from "./terminal-session";
@@ -32,7 +31,6 @@ export async function openEmbeddedTerminal(
   const connectionName = `${hostname()} (Letta TUI)`;
   let runtime = getActiveRuntime();
   const listenerInstanceId = deriveListenerInstanceId("listen", connectionName);
-  if (!runtime) await adoptListenerStateScope(listenerInstanceId);
   let ownsListener = false;
   const stopListener = () => {
     if (ownsListener && runtime && getActiveRuntime() === runtime)

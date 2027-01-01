@@ -195,7 +195,17 @@ test("queued reminders use the original string length before XML escaping", () =
   const result = `<&>😀${"a".repeat(6209)}`;
   const text = formatTaskNotification({ ...task, result });
   expect(text).toContain("<usage>result_chars: 6214</usage>");
+  const update = formatTaskNotification({
+    ...task,
+    status: "running",
+    progress: "assistant",
+    result,
+  });
+  expect(update).toContain("<usage>message_chars: 6214</usage>");
   withReminder("{{result_chars}} ({{ result_chars_formatted }})", () => {
+    expect(taskNotificationMessage(update).content).toEqual([
+      { type: "text", text: update },
+    ]);
     expect(taskNotificationMessage(text).content).toEqual([
       { type: "text", text },
       {

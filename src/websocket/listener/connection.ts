@@ -257,12 +257,27 @@ export function subscribeListenerConnection(
     scope.conversation_id,
   );
   connection.subscriptions.add(runtimeKey);
-  let connectionIds = runtime.connectionIdsByRuntimeKey.get(runtimeKey);
+  const connectionIds = runtime.connectionIdsByRuntimeKey.get(runtimeKey);
   if (!connectionIds) {
-    connectionIds = new Set();
-    runtime.connectionIdsByRuntimeKey.set(runtimeKey, connectionIds);
+    runtime.connectionIdsByRuntimeKey.set(runtimeKey, new Set([connectionId]));
+    const queued =
+      runtime.conversationRuntimes.get(runtimeKey)?.queuedMessagesByItemId;
+    if (queued?.size) {
+      for (const [id, input] of queued) {
+        if (
+          !input.connectionId &&
+          !input.processOwnedTurn &&
+          !input.externalTools &&
+          input.inputIdentities?.some((identity) => identity.domain === "input")
+        ) {
+          queued.set(id, { ...input, connectionId });
+        }
+      }
+      runtime.scheduleRestoredQueuePumps?.(runtimeKey);
+    }
+  } else {
+    connectionIds.add(connectionId);
   }
-  connectionIds.add(connectionId);
   return true;
 }
 

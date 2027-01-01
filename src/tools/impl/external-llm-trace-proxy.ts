@@ -67,6 +67,7 @@ export async function startTraceProxy(options: {
   harness: ExternalTraceRow["harness"];
   scope: ExternalTraceScope;
   secrets: string[];
+  canCapture?: () => boolean;
   emit: (
     row: ExternalTraceRow,
     delta?: { baseId: string; fallbackJson: string },
@@ -76,7 +77,9 @@ export async function startTraceProxy(options: {
   if (
     !["http:", "https:"].includes(upstream.protocol) ||
     upstream.username ||
-    upstream.password
+    upstream.password ||
+    upstream.search ||
+    upstream.hash
   )
     throw new Error("Unsupported trace upstream");
   const prefix = `/${randomUUID()}`;
@@ -89,9 +92,16 @@ export async function startTraceProxy(options: {
   const comparable = (item: unknown) =>
     options.harness === "claude_code" ? withoutCacheBreakpoints(item) : item;
   let previous:
-    | { id: string; sessionId: string; items: unknown[]; primary: boolean }
+    | {
+        id: string;
+        sessionId: string;
+        taskId: string;
+        items: unknown[];
+        primary: boolean;
+      }
     | undefined;
   let activeCaptures = 0;
+  const active = new Set<() => void>();
   const pending = new Set<Promise<void>>();
   const server = createServer((req, res) => {
     if (!req.url?.startsWith(`${prefix}/`)) {
@@ -109,9 +119,10 @@ export async function startTraceProxy(options: {
       : null;
     const capture =
       req.method === "POST" &&
+      (options.canCapture?.() ?? true) &&
       (gemini
         ? geminiCall !== null
-        : /\/(messages|responses|compact)(\?|$)/.test(path));
+        : /\/(messages|responses|compact)$/.test(pathname));
     const captureBody = activeCaptures < 8;
     if (capture) activeCaptures++;
     const scope = { ...options.scope };
@@ -128,11 +139,12 @@ export async function startTraceProxy(options: {
     const credentials = options.secrets.filter(
       (secret) => secret.length >= MIN_VAULT_SECRET_LENGTH,
     );
-    if (geminiCall && queryStart >= 0) {
+    if (queryStart >= 0) {
       const query = path.slice(queryStart + 1);
       for (const parameter of query.split("&")) {
-        const key = new URLSearchParams(parameter).get("key");
-        if (key) {
+        for (const [name, key] of new URLSearchParams(parameter)) {
+          if (!key || !/^(key|api[_-]?key|access[_-]?token|token)$/i.test(name))
+            continue;
           credentials.push(
             key,
             encodeURIComponent(key),
@@ -143,6 +155,8 @@ export async function startTraceProxy(options: {
     }
     for (const name of [
       "authorization",
+      "proxy-authorization",
+      "x-auth-token",
       "x-api-key",
       "x-goog-api-key",
       "cookie",
@@ -150,14 +164,21 @@ export async function startTraceProxy(options: {
       const header = req.headers[name];
       if (typeof header === "string") {
         credentials.push(header);
-        if (name === "authorization")
-          credentials.push(header.replace(/^Bearer\s+/i, ""));
+        if (name.endsWith("authorization"))
+          credentials.push(header.replace(/^\S+\s+/, ""));
+        if (name === "cookie") {
+          for (const cookie of header.split(";")) {
+            const separator = cookie.indexOf("=");
+            if (separator >= 0)
+              credentials.push(cookie.slice(separator + 1).trim());
+          }
+        }
       }
     }
-    credentials.sort((left, right) => right.length - left.length);
     const finish = (transportError = false) => {
       if (finished) return;
       finished = true;
+      active.delete(abort);
       if (!capture) return;
       const work = new Promise<void>((resolve) =>
         setImmediate(() => {
@@ -203,11 +224,17 @@ export async function startTraceProxy(options: {
       const responseText = responseBuffered ? responseRaw.toString("utf8") : "";
       streaming ||= /(?:^|\r?\n)data:/.test(responseText);
       const assembled = assembleTraceResponse(responseText, streaming, gemini);
+      const stored = streaming
+        ? {
+            response: assembled.complete
+              ? assembled.response
+              : { omitted: "incomplete" },
+            events: [],
+            complete: assembled.complete,
+          }
+        : assembled.response;
       let responseJson = responseBuffered
-        ? sanitizeTraceJson(
-            JSON.stringify(streaming ? assembled : assembled.response),
-            credentials,
-          )
+        ? sanitizeTraceJson(JSON.stringify(stored), credentials)
         : TRUNCATED_TRACE_JSON;
       const responseTruncated =
         !responseBuffered || !tracePayloadFits(responseJson, true);
@@ -229,31 +256,29 @@ export async function startTraceProxy(options: {
         gemini &&
         (request?.systemInstruction !== undefined ||
           request?.tools !== undefined);
-      const auxiliary =
-        gemini &&
-        !primary &&
+      const base =
         previous?.sessionId === scope.worker_session_id &&
-        previous.primary;
+        previous.taskId === scope.task_id
+          ? previous
+          : undefined;
+      const auxiliary =
+        pathname.endsWith("/compact") || (gemini && !primary && base?.primary);
       let requestTruncated = !requestBuffered || !tracePayloadFits(requestJson);
       let delta: { baseId: string; fallbackJson: string } | undefined;
       if (requestBuffered && requestTruncated) {
-        if (
-          !auxiliary &&
-          previous?.sessionId === scope.worker_session_id &&
-          Array.isArray(items)
-        ) {
-          const prefixItems = previous.items.length;
+        if (!auxiliary && base && Array.isArray(items)) {
+          const prefixItems = base.items.length;
           if (
             prefixItems > 0 &&
             items.length > prefixItems &&
-            previous.items.every((item, index) =>
+            base.items.every((item, index) =>
               isDeepStrictEqual(item, comparable(items[index])),
             )
           ) {
             const rawDelta = JSON.stringify({
               ...request,
               [historyKey]: items.slice(prefixItems),
-              base_trace_id: previous.id,
+              base_trace_id: base.id,
               prefix_items: prefixItems,
             });
             const deltaJson = tracePayloadFits(rawDelta, true)
@@ -261,7 +286,7 @@ export async function startTraceProxy(options: {
               : compactTracePayload(rawDelta, "images");
             if (deltaJson !== TRUNCATED_TRACE_JSON) {
               delta = {
-                baseId: previous.id,
+                baseId: base.id,
                 fallbackJson: compactTracePayload(requestJson),
               };
               requestJson = deltaJson;
@@ -273,12 +298,17 @@ export async function startTraceProxy(options: {
           if (requestTruncated) requestJson = compactTracePayload(requestJson);
         }
       }
-      if (!auxiliary) {
+      const incomplete =
+        transportError ||
+        !assembled.complete ||
+        parsed?.omitted === "invalid_json";
+      if (!auxiliary && !incomplete) {
         previous =
           Array.isArray(items) && (!requestTruncated || delta)
             ? {
                 id,
                 sessionId: scope.worker_session_id,
+                taskId: scope.task_id,
                 items: items.map(comparable),
                 primary,
               }
@@ -365,13 +395,15 @@ export async function startTraceProxy(options: {
               ? "provider_error"
               : "",
           error_message: "",
-          capture_status: delta
-            ? "delta"
-            : requestTruncated || responseTruncated
-              ? "size_limit"
-              : transportError || !assembled.complete
-                ? "incomplete"
-                : "complete",
+          capture_status: transportError
+            ? "incomplete"
+            : delta
+              ? "delta"
+              : requestTruncated || responseTruncated
+                ? "size_limit"
+                : incomplete
+                  ? "incomplete"
+                  : "complete",
           created_at: created,
         },
         delta,
@@ -386,7 +418,7 @@ export async function startTraceProxy(options: {
     )(
       {
         protocol: upstream.protocol,
-        hostname: upstream.hostname,
+        hostname: upstream.hostname.replace(/^\[|\]$/g, ""),
         port: upstream.port,
         path,
         method: req.method,
@@ -394,7 +426,9 @@ export async function startTraceProxy(options: {
       },
       (reply) => {
         status = reply.statusCode ?? 502;
-        encoding = String(reply.headers["content-encoding"] ?? "");
+        encoding = String(
+          reply.headers["content-encoding"] ?? "",
+        ).toLowerCase();
         streaming = String(reply.headers["content-type"]).includes(
           "text/event-stream",
         );
@@ -407,18 +441,27 @@ export async function startTraceProxy(options: {
           else responseChunks.length = 0;
         });
         reply.on("end", () => finish());
-        reply.on("error", () => {
-          finish(true);
-          res.socket?.destroy();
-          res.destroy();
+        reply.on("aborted", abort);
+        reply.on("error", abort);
+        reply.on("close", () => {
+          if (!reply.complete) abort();
         });
         reply.pipe(res);
       },
     );
-    target.on("error", () => {
+    const abort = () => {
+      if (finished) return;
       finish(true);
-      if (!res.headersSent) res.writeHead(502);
-      res.end();
+      res.socket?.destroy();
+      res.destroy();
+      target.destroy();
+    };
+    active.add(abort);
+    target.on("error", () => {
+      if (finished) return;
+      if (res.headersSent) return abort();
+      finish(true);
+      res.writeHead(502).end();
     });
     req.on("data", (chunk: Buffer) => {
       if (!capture) return;
@@ -427,15 +470,11 @@ export async function startTraceProxy(options: {
         requestChunks.push(Buffer.from(chunk));
       else requestChunks.length = 0;
     });
-    req.on("aborted", () => {
-      finish(true);
-      target.destroy();
-    });
+    req.on("aborted", abort);
+    req.on("error", abort);
+    res.on("error", abort);
     res.on("close", () => {
-      if (!res.writableFinished) {
-        finish(true);
-        target.destroy();
-      }
+      if (!res.writableFinished) abort();
     });
     if (process.versions.bun === "1.3.14") {
       const contentLength = Number(req.headers["content-length"]);
@@ -482,6 +521,7 @@ export async function startTraceProxy(options: {
     close: async () => {
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
+        for (const abort of active) abort();
         server.closeAllConnections();
       });
       await Promise.all(pending);

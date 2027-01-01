@@ -1,4 +1,4 @@
-import { isCloudServerUrl } from "@/backend/api/server-url";
+import { LETTA_CLOUD_API_URL } from "@/backend/api/cloud-url";
 
 export const MAX_TRACE_PAYLOAD_BYTES = 2 * 1024 * 1024;
 const SENSITIVE =
@@ -10,11 +10,17 @@ export function traceCaptureEnabled(
   baseUrl: string,
   apiKey: string,
 ): boolean {
+  const url = URL.parse(baseUrl);
   return (
     env.LETTA_CODE_TELEM !== "0" &&
     env.LETTA_CODE_TELEM !== "false" &&
     env.DO_NOT_TRACK !== "1" &&
-    isCloudServerUrl(baseUrl) &&
+    url?.protocol === "https:" &&
+    url.origin === LETTA_CLOUD_API_URL &&
+    !url.username &&
+    !url.password &&
+    !url.search &&
+    !url.hash &&
     Boolean(apiKey)
   );
 }
@@ -26,12 +32,34 @@ export function sanitizeTraceJson(raw: string, secrets: string[]): string {
   } catch {
     return JSON.stringify({ omitted: "invalid_json" });
   }
+  const forms = [
+    ...new Set(
+      secrets
+        .filter(Boolean)
+        .flatMap((secret) => [secret, JSON.stringify(secret).slice(1, -1)]),
+    ),
+  ].sort((a, b) => b.length - a.length);
+  const redact = (text: string) => {
+    for (const secret of forms) text = text.replaceAll(secret, "[REDACTED]");
+    return text;
+  };
   return JSON.stringify(value, (key, candidate: unknown) => {
     if (SENSITIVE.test(key)) return "[REDACTED]";
-    if (typeof candidate !== "string") return candidate;
-    for (const secret of secrets)
-      if (secret)
-        candidate = (candidate as string).split(secret).join("[REDACTED]");
+    if (key === "partialArgs" || key === "partial_args") return undefined;
+    if (typeof candidate === "string") return redact(candidate);
+    if (
+      (key === "parts" || key === "content" || key === "summary") &&
+      Array.isArray(candidate) &&
+      candidate.length > 1
+    ) {
+      const blocks = candidate.filter((part) => typeof part?.text === "string");
+      if (blocks.length > 1) {
+        const joined = blocks.map((block) => redact(block.text)).join("");
+        if (forms.some((secret) => joined.includes(secret))) {
+          for (const block of blocks) block.text = "[REDACTED]";
+        }
+      }
+    }
     return candidate;
   });
 }
@@ -117,22 +145,22 @@ function assembleResponse(
   raw: string,
   streaming: boolean,
   gemini: boolean,
-): { response: JsonObject; events: JsonObject[]; complete: boolean } {
+): { response: JsonObject; complete: boolean } {
   if (!streaming) {
     try {
       const response = JSON.parse(raw);
       if (!response || typeof response !== "object" || Array.isArray(response))
-        return { response: {}, events: [], complete: false };
+        return { response: {}, complete: false };
       return {
         response: gemini ? geminiResponse(response) : response,
-        events: [],
         complete: true,
       };
     } catch {
-      return { response: {}, events: [], complete: false };
+      return { response: {}, complete: false };
     }
   }
-  const events: JsonObject[] = [];
+  let eventCount = 0;
+  let malformed = false;
   let response: JsonObject = {};
   let complete = false;
   const inputs = new Map<number, string>();
@@ -148,11 +176,15 @@ function assembleResponse(
     try {
       event = JSON.parse(data);
     } catch {
+      malformed = true;
       continue;
     }
-    if (!event || typeof event !== "object" || Array.isArray(event)) continue;
+    if (!event || typeof event !== "object" || Array.isArray(event)) {
+      malformed = true;
+      continue;
+    }
     if (gemini) event = geminiResponse(event);
-    events.push(event);
+    eventCount++;
     if (gemini) {
       assembleGeminiEvent(response, event, candidates);
       continue;
@@ -163,25 +195,33 @@ function assembleResponse(
       event.type === "response.incomplete"
     ) {
       response = event.response ?? {};
-      complete = true;
+      complete = Boolean(event.response);
     }
-    if (event.type === "message_start")
-      response = structuredClone(event.message);
+    if (event.type === "message_start") {
+      if (!event.message || typeof event.message !== "object") {
+        malformed = true;
+        continue;
+      }
+      response = event.message;
+    }
     if (
       String(event.type).startsWith("content_block_") &&
       (!Number.isInteger(event.index) ||
         event.index < 0 ||
-        event.index > events.length)
+        event.index > eventCount)
     )
       throw new Error("Invalid content block index");
     if (event.type === "content_block_start") {
       response.content ??= [];
-      response.content[event.index] = structuredClone(event.content_block);
+      response.content[event.index] = event.content_block;
     }
     if (event.type === "content_block_delta") {
       const block = response.content?.[event.index];
       const delta = event.delta;
-      if (!block || !delta) continue;
+      if (!block || !delta) {
+        malformed = true;
+        continue;
+      }
       if (delta.type === "text_delta")
         block.text = (block.text ?? "") + delta.text;
       if (delta.type === "thinking_delta")
@@ -224,7 +264,7 @@ function assembleResponse(
       complete = false;
     }
   }
-  return { response, events, complete };
+  return { response, complete: complete && !malformed };
 }
 
 export function assembleTraceResponse(
@@ -237,7 +277,6 @@ export function assembleTraceResponse(
   } catch {
     return {
       response: { omitted: "malformed_response" },
-      events: [],
       complete: false,
     };
   }

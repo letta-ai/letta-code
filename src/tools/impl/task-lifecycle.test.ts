@@ -21,6 +21,7 @@ import {
 import { backgroundTasks } from "./process_manager";
 import { agent, handoff } from "./subagent-tools";
 import { launchSubagent, spawnBackgroundSubagentTask } from "./task";
+import { externalWorkerProgressListeners } from "./task-transcript";
 
 afterEach(() => {
   teardownOpenFixtures();
@@ -33,6 +34,9 @@ test(
   "a Claude Code report survives a later wake-up turn in the parent's notifications",
   async () => {
     const fixture = trackedFixture();
+    const ready = new Promise<void>((resolve) =>
+      fixture.stdin.once("data", () => resolve()),
+    );
     const queued: QueuedMessage[] = [];
     const observedStatuses: string[] = [];
     const { taskId } = spawnBackgroundSubagentTask({
@@ -52,6 +56,7 @@ test(
           runClaudeTurn(
             {
               ...base,
+              ...externalWorkerProgressListeners(subagentId),
               prompt,
               sessionId: SESSION_ID,
               lifecycle: [...backgroundTasks.values()].find(
@@ -62,15 +67,30 @@ test(
           ),
       },
     });
-    await Bun.sleep(0);
+    await ready;
     fixture.emit({ type: "stream_event", event: { type: "message_start" } });
     fixture.emit({
       type: "assistant",
-      message: { content: [{ type: "text", text: "researching" }] },
+      message: {
+        stop_reason: "tool_use",
+        content: [{ type: "text", text: "researching" }],
+      },
     });
-    await Bun.sleep(0);
+
     expect(observedStatuses).toEqual(["starting", "running"]);
-    expect(queued).toHaveLength(0);
+    expect(queued).toHaveLength(1);
+    const running = queued.shift();
+    expect(running?.text).toContain("<status>running</status>");
+    expect(running?.text).toContain(
+      'terminal="false">researching</assistant-message>',
+    );
+    fixture.emit({
+      type: "assistant",
+      message: {
+        stop_reason: "end_turn",
+        content: [{ type: "text", text: "FULL REPORT" }],
+      },
+    });
     fixture.emit({
       type: "system",
       subtype: "background_tasks_changed",
@@ -88,12 +108,11 @@ test(
       is_error: false,
       result: "FULL REPORT",
     });
-    await Bun.sleep(5);
 
     expect(observedStatuses).toEqual(["starting", "running", "idle"]);
     expect(queued).toHaveLength(1);
     expect(queued[0]?.text).toContain(`<task-id>${taskId}</task-id>`);
-    expect(queued[0]?.text).toContain("<seq>1</seq>");
+    expect(queued[0]?.text).toContain("<seq>2</seq>");
     expect(queued[0]?.text).toContain("<status>waiting</status>");
     expect(queued[0]?.text).toContain(
       'Handoff "research" is waiting on 1 background job',
@@ -126,7 +145,7 @@ test(
     ]);
     expect(queued).toHaveLength(2);
     const terminal = queued[1]?.text ?? "";
-    expect(terminal).toContain("<seq>2</seq>");
+    expect(terminal).toContain("<seq>3</seq>");
     expect(terminal).toContain("<status>completed</status>");
     expect(terminal).toContain('Handoff "research" completed');
     expect(terminal.indexOf("FULL REPORT")).toBeGreaterThan(-1);

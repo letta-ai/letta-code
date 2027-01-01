@@ -3,6 +3,7 @@ import { getConversationId, getCurrentAgentId } from "@/agent/context";
 import {
   SYSTEM_REMINDER_CLOSE,
   SYSTEM_REMINDER_OPEN,
+  TASK_ASSISTANT_MESSAGE_OPEN,
   TASK_NOTIFICATION_CLOSE,
   TASK_NOTIFICATION_OPEN,
 } from "@/constants";
@@ -20,6 +21,7 @@ export interface NotificationScope {
 export interface TaskNotification {
   taskId: string;
   seq?: number;
+  progress?: "assistant" | "heartbeat";
   status:
     | "completed"
     | "failed"
@@ -81,6 +83,8 @@ function taskNotificationEnvelope(
   notification: Omit<TaskNotification, "result"> & { result?: string },
 ) {
   const escapedSummary = escapeXml(notification.summary);
+  const assistant =
+    notification.status === "running" && notification.progress === "assistant";
 
   const usageLines: string[] = [];
   if (notification.usage?.totalTokens !== undefined) {
@@ -93,7 +97,8 @@ function taskNotificationEnvelope(
     usageLines.push(`duration_ms: ${notification.usage.durationMs}`);
   }
   if (notification.result) {
-    usageLines.push(`result_chars: ${notification.result.length}`);
+    const countKey = assistant ? "message_chars" : "result_chars";
+    usageLines.push(`${countKey}: ${notification.result.length}`);
   }
   const usageBlock = usageLines.length
     ? `\n<usage>${usageLines.join("\n")}</usage>`
@@ -109,9 +114,11 @@ function taskNotificationEnvelope(
     .map((job) => `\n<waiting-on>${escapeXml(job)}</waiting-on>`)
     .join("");
 
+  const open = assistant ? TASK_ASSISTANT_MESSAGE_OPEN : "<result>";
+  const close = assistant ? "</assistant-message>" : "</result>";
   return {
-    open: `${TASK_NOTIFICATION_OPEN}\n<task-id>${escapeXml(notification.taskId)}</task-id>${seqBlock}\n<status>${notification.status}</status>\n<summary>${escapedSummary}</summary>${waitingBlock}\n<result>`,
-    close: `</result>${usageBlock}${transcriptBlock}\n${TASK_NOTIFICATION_CLOSE}`,
+    open: `${TASK_NOTIFICATION_OPEN}\n<task-id>${escapeXml(notification.taskId)}</task-id>${seqBlock}\n<status>${notification.status}</status>\n<summary>${escapedSummary}</summary>${waitingBlock}\n${open}`,
+    close: `${close}${usageBlock}${transcriptBlock}\n${TASK_NOTIFICATION_CLOSE}`,
   };
 }
 

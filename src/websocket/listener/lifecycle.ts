@@ -11,11 +11,6 @@ import { loadTools } from "@/tools/manager";
 import { isDebugEnabled } from "@/utils/debug";
 import { GroupedMap } from "@/utils/grouped-map";
 import {
-  initializeInputJournal,
-  openConnectionInputJournal,
-} from "@/websocket/listener/state/input-journal-runtime";
-import { bindJournalExecutor } from "@/websocket/listener/state/journal-executors";
-import {
   killAllTerminals,
   killListenerConnectionTerminals,
 } from "@/websocket/terminal-handler";
@@ -76,7 +71,6 @@ import {
   waitForProcessServicesSlot,
 } from "./process-services";
 import { parseServerLifecycleMessage } from "./protocol-inbound";
-import { revokeRecoveryClaims } from "./recovery-ownership";
 import { createRestoredQueuePumpWake } from "./restored-queue-pump";
 import {
   clearRuntimeTimers,
@@ -172,7 +166,7 @@ export function createRuntime(): ListenerRuntime {
     connectionName: null,
     conversationRuntimes: new Map(),
     acceptedInputDispositionLedger: createAcceptedInputDispositionLedger(),
-    activeRecoveryClaims: new Set(),
+    pendingTurnTerminals: new Map(),
     pendingStartupFramesByLineage: new Map(),
     startupGenerationByLineage: new Map(),
     memfsSyncedAgents: new Map(),
@@ -200,8 +194,6 @@ export async function startConnectedListenerRuntime(
   const shouldStartCronScheduler =
     options.startCronScheduler !== false &&
     process.env.LETTA_DISABLE_CRON_SCHEDULER !== "1";
-  const opening = openConnectionInputJournal(runtime, startupConnection);
-  if (opening && !(await opening)) return;
   const ready = await restoreConnectionStartup(
     runtime,
     startupConnection,
@@ -241,11 +233,7 @@ export async function startConnectedListenerRuntime(
     if (shouldStartCronScheduler) {
       await startCronScheduler(
         processTransport,
-        {
-          ...opts,
-          cronOccurrenceLog:
-            runtime.journalCronOccurrences ?? opts.cronOccurrenceLog,
-        } as StartListenerOptions,
+        opts as StartListenerOptions,
         processQueuedTurn,
       );
     }
@@ -297,10 +285,7 @@ export async function attachOpenListenerSocket(
   const fileCommandSession = createFileCommandSession({
     socket,
     safeSocketSend,
-    runDetachedListenerTask: bindJournalExecutor(
-      runtime,
-      runDetachedListenerTask,
-    ),
+    runDetachedListenerTask,
   });
 
   installExternalToolBridge(runtime);
@@ -441,7 +426,7 @@ export async function attachOpenListenerSocket(
           ),
         () =>
           claimRequestlessStartupFrameHandoff(runtime, connection.startupOwner),
-        (scope) => connection.prepareIngressScope?.(scope),
+        undefined,
         socket,
       ),
     },
@@ -462,7 +447,6 @@ export async function startListenerClient(
   if (existingRuntime && !resumedRuntime) stopRuntime(existingRuntime, true);
   const runtime = resumedRuntime ?? createRuntime();
   if (resumedRuntime && runtime.connectionId) {
-    revokeRecoveryClaims(runtime, runtime.connectionId);
     resumeListenerConnectionIdentity(
       runtime,
       runtime.connectionId,
@@ -559,7 +543,6 @@ async function connectWithRetry(
           "Listener connection re-registered",
         );
         killListenerConnectionTerminals(opts.connectionId);
-        revokeRecoveryClaims(runtime, opts.connectionId);
         opts.onNeedsReregister(createListenerClientReplacement(runtime, opts));
         return;
       }
@@ -595,19 +578,6 @@ async function connectWithRetry(
   if (runtime !== getActiveRuntime() || runtime.intentionallyClosed) {
     return;
   }
-  const opening = initializeInputJournal(runtime);
-  if (opening) {
-    try {
-      await opening;
-    } catch (error) {
-      if (getActiveRuntime() === runtime) {
-        stopRuntime(runtime, true);
-        setActiveRuntime(null);
-      }
-      throw error;
-    }
-    if (runtime !== getActiveRuntime() || runtime.intentionallyClosed) return;
-  }
   const apiKey = auth.apiKey;
   void warmOrganizationId();
 
@@ -634,10 +604,7 @@ async function connectWithRetry(
   const fileCommandSession = createFileCommandSession({
     socket,
     safeSocketSend,
-    runDetachedListenerTask: bindJournalExecutor(
-      runtime,
-      runDetachedListenerTask,
-    ),
+    runDetachedListenerTask,
   });
 
   runtime.socket = socket;
@@ -749,7 +716,7 @@ async function connectWithRetry(
                   isListenerTransportOpen(connection.writer),
               ),
             () => claimRequestlessStartupFrameHandoff(runtime, startupOwner),
-            (scope) => connection.prepareIngressScope?.(scope),
+            undefined,
             socket,
           ),
         },
@@ -820,7 +787,6 @@ async function connectWithRetry(
       isCurrentSocketPair(runtime, socket, streamSocket)
     ) {
       runtime.connectionGeneration = null;
-      revokeRecoveryClaims(runtime, undefined, closingGeneration);
     }
     const keepRuntime =
       opts.keepRuntimeOnDisconnect &&
@@ -859,7 +825,6 @@ async function connectWithRetry(
         "Listener connection re-registered",
       );
       killListenerConnectionTerminals(opts.connectionId);
-      revokeRecoveryClaims(runtime, opts.connectionId);
       opts.onNeedsReregister(createListenerClientReplacement(runtime, opts));
       return;
     }

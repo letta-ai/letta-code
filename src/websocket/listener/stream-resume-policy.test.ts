@@ -65,7 +65,7 @@ function createTestRuntime(transport: MockTransport) {
 }
 
 function stream(
-  chunks: LettaStreamingResponse[],
+  chunks: Iterable<LettaStreamingResponse>,
   error?: Error,
 ): Stream<LettaStreamingResponse> {
   return {
@@ -291,7 +291,7 @@ describe("listener stream resume policy", () => {
     }
   });
 
-  test("a superseded turn cannot publish after its pending evidence write completes", async () => {
+  test("a superseded turn cannot publish a late stream chunk", async () => {
     const transport = new MockTransport();
     const runtime = createTestRuntime(transport);
     const options = {
@@ -300,8 +300,16 @@ describe("listener stream resume policy", () => {
     };
     const turnLease = runtime.turnLifecycle.begin(options);
     const msgRunIds: string[] = [];
+    function* lateChunks() {
+      runtime.turnLifecycle.requestCancellation({ cause: "transport" });
+      runtime.turnLifecycle.finish(turnLease, "cancelled");
+      const replacement = runtime.turnLifecycle.begin(options);
+      runtime.turnLifecycle.setRunId(replacement, "new-run");
+      yield ping("old-run", 1);
+      yield stop("old-run", 2, "end_turn");
+    }
     await drainTurnStreamWithEmission(
-      stream([ping("old-run", 1), stop("old-run", 2, "end_turn")]),
+      stream(lateChunks()),
       createBuffers("agent-1"),
       transport,
       runtime,
@@ -315,13 +323,6 @@ describe("listener stream resume policy", () => {
           resolveClientMessageIds: () => [],
           appendDequeuedBatch: () => {},
           observeRun: () => {},
-        },
-        recoveryEvidenceWriter: async () => {
-          runtime.turnLifecycle.requestCancellation({ cause: "transport" });
-          runtime.turnLifecycle.finish(turnLease, "cancelled");
-          const replacement = runtime.turnLifecycle.begin(options);
-          runtime.turnLifecycle.setRunId(replacement, "new-run");
-          return undefined;
         },
       },
     );

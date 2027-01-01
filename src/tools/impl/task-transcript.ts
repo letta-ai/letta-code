@@ -7,7 +7,6 @@ import {
   addProgressText,
   addToolCall,
   excerptProgressText as excerpt,
-  PROGRESS_TEXT_CHARS,
   type ProgressText,
   updateSubagent,
 } from "@/agent/subagent-state";
@@ -18,6 +17,7 @@ import {
 } from "@/tools/secret-substitution";
 import type { SubagentEventRecord } from "@/types/subagent-protocol";
 import {
+  type AssistantPhase,
   type ExternalToolCall,
   type ExternalWorkerListeners,
   parseToolInput,
@@ -79,7 +79,6 @@ export function writeTaskTranscriptResult(
   );
 }
 
-export const TASK_PROGRESS_TEXT_CHARS = PROGRESS_TEXT_CHARS;
 export const TASK_PROGRESS_ARGS_CHARS = 200;
 export const TASK_PROGRESS_MAX_LINES = 1_000;
 export const TASK_EVENTS_MAX_BYTES = 256 * 1024 * 1024;
@@ -97,7 +96,8 @@ export type TaskEvent =
       is_error: boolean;
       output: string;
     }
-  | { type: "text" | "reasoning" | "notification"; text: string };
+  | { type: "text"; text: string; phase?: AssistantPhase }
+  | { type: "reasoning" | "notification"; text: string };
 
 interface TaskProgressLog {
   lastEventAt?: number;
@@ -108,12 +108,11 @@ interface TaskProgressLog {
   seq: number;
   seen: Set<string>;
   toolNames: Map<string, string>;
-  lastText?: string;
   now: () => Date;
   redactions: Record<string, string>;
   serve: boolean;
   onModelOutput?: () => void;
-  stopProgress?: () => void;
+  progress?: { stop(): void; onEvent(event: TaskEvent): void };
 }
 
 const progressLogs = new Map<string, TaskProgressLog>();
@@ -168,7 +167,7 @@ function readableLine(event: TaskEvent): string | null {
       return `result: ${event.name ?? "tool"} ${event.is_error ? "error" : "ok"}, ${size}${error ? `: ${error}` : ""}`;
     }
     case "text":
-      return `text: ${excerpt(event.text, TASK_PROGRESS_TEXT_CHARS)}`;
+      return `text: ${event.text}`;
     case "reasoning":
       return null;
     case "notification": {
@@ -183,13 +182,13 @@ export function openTaskProgressLog(
   outputFile: string,
   parentAgentId?: string,
   {
-    stopProgress,
+    progress,
     onModelOutput,
     now = () => new Date(),
     redactions = captureSecretRedactions(parentAgentId),
   }: {
     onModelOutput?: () => void;
-    stopProgress?: () => void;
+    progress?: TaskProgressLog["progress"];
     now?: () => Date;
     redactions?: Record<string, string>;
   } = {},
@@ -209,7 +208,7 @@ export function openTaskProgressLog(
     now,
     redactions,
     serve: false,
-    stopProgress,
+    progress,
     onModelOutput,
   });
 }
@@ -231,7 +230,7 @@ export function serveTaskEvents(subagentId: string): void {
 }
 
 export function stopTaskProgressNotifications(subagentId: string): void {
-  progressLogs.get(subagentId)?.stopProgress?.();
+  progressLogs.get(subagentId)?.progress?.stop();
 }
 
 export function closeTaskProgressLog(subagentId: string): void {
@@ -248,7 +247,7 @@ function isoOrUndefined(at: string | undefined): string | undefined {
 export function recordTaskEvent(
   subagentId: string,
   event: TaskEvent,
-  options: { at?: string; key?: string } = {},
+  options: { at?: string; key?: string; source?: "snapshot" } = {},
 ): void {
   const log = progressLogs.get(subagentId);
   if (!log) return;
@@ -259,22 +258,14 @@ export function recordTaskEvent(
     event.type === "tool_result" ? `result:${event.tool_call_id}` : undefined,
   ].filter((value) => value !== undefined);
   if (keys.some((value) => log.seen.has(value))) return;
-  const key = keys[0];
   if (event.type === "tool_call") {
-    log.lastText = undefined;
     log.toolNames.set(event.id, event.name);
   } else if (event.type === "tool_result") {
     event = {
       ...event,
       name: event.name ?? log.toolNames.get(event.tool_call_id),
     };
-  } else {
-    if (!event.text.trim()) return;
-    if (event.type === "text") {
-      if (key === undefined && event.text === log.lastText) return;
-      log.lastText = event.text;
-    }
-  }
+  } else if (!event.text.trim()) return;
   if (
     event.type === "tool_call" ||
     event.type === "text" ||
@@ -294,6 +285,7 @@ export function recordTaskEvent(
     storeSubagentEvent(subagentId, record);
     updateSubagent(subagentId, { eventSeq: log.seq });
   }
+  if (options.source !== "snapshot") log.progress?.onEvent(event);
 }
 
 export function recordRemoteTaskEvent(
@@ -328,8 +320,12 @@ export function recordTaskProgressToolCall(
   );
 }
 
-export function recordTaskProgressText(subagentId: string, text: string): void {
-  recordTaskEvent(subagentId, { type: "text", text });
+export function recordTaskProgressText(
+  subagentId: string,
+  text: string,
+  phase?: AssistantPhase,
+): void {
+  recordTaskEvent(subagentId, { type: "text", text, phase });
 }
 
 export function recordTaskProgressRemoteText(
@@ -339,7 +335,7 @@ export function recordTaskProgressRemoteText(
   recordTaskEvent(
     subagentId,
     { type: "text", text: entry.text },
-    { at: entry.at, key: `text:${entry.id}` },
+    { at: entry.at, key: `text:${entry.id}`, source: "snapshot" },
   );
 }
 
@@ -347,11 +343,16 @@ export function externalWorkerProgressListeners(
   subagentId: string,
 ): Required<ExternalWorkerListeners> {
   return {
+    onModelOutput: () => markTaskModelOutput(subagentId),
     onToolCall: (call) => {
       addToolCall(subagentId, call.id, call.name, call.args);
       recordTaskProgressToolCall(subagentId, call);
     },
-    onText: (text) => recordTaskProgressText(subagentId, text),
+    onText: (text, phase) => {
+      if (phase === "notice")
+        recordTaskEvent(subagentId, { type: "notification", text });
+      else recordTaskProgressText(subagentId, text, phase);
+    },
     onToolResult: (result) =>
       recordTaskEvent(subagentId, {
         type: "tool_result",
@@ -370,14 +371,17 @@ export function bufferExternalWorkerProgress() {
   let target: Listeners | undefined;
   const pending: Array<(listeners: Listeners) => void> = [];
   const forward =
-    <T>(select: (listeners: Listeners) => (value: T) => void) =>
-    (value: T) => {
-      const emit = (listeners: Listeners) => select(listeners)(value);
+    <T extends unknown[]>(
+      select: (listeners: Listeners) => (...args: T) => void,
+    ) =>
+    (...args: T) => {
+      const emit = (listeners: Listeners) => select(listeners)(...args);
       if (target) emit(target);
       else if (pending.length < TASK_PROGRESS_MAX_LINES) pending.push(emit);
     };
   return {
     listeners: {
+      onModelOutput: forward((listeners) => listeners.onModelOutput),
       onToolCall: forward((listeners) => listeners.onToolCall),
       onText: forward((listeners) => listeners.onText),
       onToolResult: forward((listeners) => listeners.onToolResult),

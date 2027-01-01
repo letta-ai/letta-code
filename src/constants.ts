@@ -16,6 +16,8 @@ export const SKILL_CONTENT_BLOCK_REGEX = new RegExp(
 );
 export const TASK_NOTIFICATION_TAG = "task-notification";
 export const TASK_NOTIFICATION_OPEN = `<${TASK_NOTIFICATION_TAG}>`;
+export const TASK_ASSISTANT_MESSAGE_OPEN =
+  '<assistant-message terminal="false">';
 export const TASK_NOTIFICATION_CLOSE = `</${TASK_NOTIFICATION_TAG}>`;
 
 export const SYSTEM_ALERT_TAG = "system-alert";

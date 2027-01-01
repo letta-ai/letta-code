@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnManagedWorkloadProcess } from "@/agent/subagents/subagent-process";
+import { runWithRuntimeContext } from "@/runtime-context";
 import { detectSandboxBackend } from "@/sandbox/availability";
 import { buildClaudeStreamArgs } from "@/tools/impl/claude-stream-session";
 import { buildExternalWorkerLaunchEnv } from "@/tools/impl/external-coding-agent";
@@ -23,6 +24,7 @@ import {
 import { getShellEnv } from "@/tools/impl/shell-env";
 import { applyShellSandbox } from "@/tools/impl/shell-sandbox";
 import { checkPermission } from "./checker";
+import { evaluateCommandPolicyHook } from "./command-policy-hook";
 import {
   getBlockedCommands,
   getCommandPolicyPath,
@@ -397,10 +399,15 @@ test("Claude and OpenCode deny the configured prefixes and resolved paths withou
   await writeFile(gitBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   const env = { PATH: binDir };
   const resolvedExecutables = await resolveBlockedExecutableMap(env, dir);
-  const args = buildClaudeStreamArgs({
-    mcpReminder: "existing",
-    resolvedExecutables,
-  });
+  const args = runWithRuntimeContext({ permissionMode: "standard" }, () =>
+    buildClaudeStreamArgs({
+      mcpReminder: "existing",
+      resolvedExecutables,
+      thinkingSummaries: true,
+    }),
+  );
+  expect(args).not.toContain("bypassPermissions");
+  expect(args.filter((arg) => arg === "--settings")).toHaveLength(1);
   expect(args).toContain("--disallowedTools");
   expect(args).toContain("Bash(gcloud)");
   expect(args).toContain("Bash(gcloud *)");
@@ -412,7 +419,20 @@ test("Claude and OpenCode deny the configured prefixes and resolved paths withou
   expect(args).toContain(`Bash(${gitBin} push *)`);
   expect(args).toContain("--settings");
   const settings = JSON.parse(args[args.indexOf("--settings") + 1] ?? "{}");
-  expect(settings.hooks?.PreToolUse?.[0]?.matcher).toBe("Bash");
+  expect(settings.showThinkingSummaries).toBe(true);
+  const matcher = new RegExp(settings.hooks.PreToolUse[0].matcher);
+  expect(matcher.test("Bash")).toBe(true);
+  for (const tool_name of ["Write", "Edit"]) {
+    expect(matcher.test(tool_name)).toBe(true);
+    expect(
+      evaluateCommandPolicyHook(
+        JSON.stringify({
+          tool_name,
+          tool_input: { file_path: getCommandPolicyPath() },
+        }),
+      )?.hookSpecificOutput.permissionDecision,
+    ).toBe("deny");
+  }
   expect(settings.hooks?.PreToolUse?.[0]?.hooks?.[0]?.type).toBe("command");
   expect(settings.hooks?.PreToolUse?.[0]?.hooks?.[0]?.command).toContain(
     "__command-policy-hook",

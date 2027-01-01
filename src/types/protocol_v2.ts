@@ -48,7 +48,6 @@ import type * as CwdProtocol from "./cwd-protocol";
 import type {
   ExternalToolCallMessage,
   ExternalToolCallResponseCommand,
-  InlineExternalTools,
   RuntimeExternalToolsUpdateCommand,
   RuntimeExternalToolsUpdateResponseMessage,
 } from "./external-tool-protocol";
@@ -56,7 +55,7 @@ import type {
   WriteFileCommand,
   WriteFileResponseMessage,
 } from "./file-write-protocol";
-import type { InputCommand } from "./input-command";
+import type { InputCommand, SyncCommand } from "./input-command";
 import type {
   LoopErrorMessage,
   LoopState,
@@ -539,6 +538,7 @@ export type {
   InputApprovalResponsePayload,
   InputCommand,
   InputPayload,
+  SyncCommand,
 } from "./input-command";
 export type * from "./input-create-message";
 export interface InputAcceptedResponseMessage {
@@ -569,16 +569,6 @@ export interface AbortMessageCommand {
   runtime: ConversationRuntimeScope;
   request_id?: string;
   run_id?: string | null;
-}
-
-export interface SyncCommand {
-  type: "sync";
-  runtime: ConversationRuntimeScope;
-  request_id?: string;
-  recover_approvals?: boolean;
-  resume_interrupted_turn?: boolean;
-  external_tools?: InlineExternalTools;
-  force_device_status?: boolean;
 }
 
 export interface TerminalSpawnCommand {

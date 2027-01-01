@@ -1,7 +1,6 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import WebSocket from "ws";
 import { createBuffers } from "@/cli/helpers/accumulator";
-import { settleTurnOutput } from "@/test-utils/listener-journal";
 import type { InputCommand } from "@/types/input-command";
 import { stampInboundUserMessageOtids } from "@/websocket/listener/inbound-runtime-scope";
 import {
@@ -11,19 +10,17 @@ import {
 } from "./connection";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { routeInputFrame } from "./input-frame-router";
-import { createInterruptedTurnStore } from "./interrupted-turn-record";
 import { createRuntime } from "./lifecycle";
 import { setActiveRuntime } from "./runtime";
 import { handleTeleportRequest } from "./teleport";
 import { handleApprovalStop } from "./turn-approval";
 import { createTurnCorrelation } from "./turn-correlation";
-import { createTurnDurabilityOwnership } from "./turn-durability-ownership";
 import { createTurnFinalizer } from "./turn-finalizer";
+import { createTurnOwnership } from "./turn-ownership";
 import type { ProcessQueuedTurn, StartListenerOptions } from "./types";
 
 afterEach(() => {
   setActiveRuntime(null);
-  createInterruptedTurnStore().remove("agent-1", "conv-1");
 });
 
 test.each(["tool return", "end turn"] as const)(
@@ -89,7 +86,7 @@ test.each(["tool return", "end turn"] as const)(
             },
           },
         });
-      const ownership = createTurnDurabilityOwnership();
+      const ownership = createTurnOwnership();
       ownership.recordInput(incoming);
       const finalizer = createTurnFinalizer({
         runtime,
@@ -199,7 +196,6 @@ test.each(["tool return", "end turn"] as const)(
       },
     });
     await runtime.messageQueue;
-    await settleTurnOutput(runtime);
     expect(turns).toBe(1);
     expect(sendContinuation).not.toHaveBeenCalled();
     expect(frames).toContainEqual(

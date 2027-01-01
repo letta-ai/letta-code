@@ -1,6 +1,7 @@
 import type { MessageCreate } from "@letta-ai/letta-client/resources/agents/agents";
 import { toBidirectionalQueuedInput } from "@/headless-message-content";
 import {
+  mergeQueuedProgress,
   type QueuedMessage,
   supersededProgressIndex,
 } from "@/utils/message-queue-bridge";
@@ -39,7 +40,7 @@ export function enqueueMessageLine(
   message: QueuedMessage,
   deliver: (line: string) => boolean,
 ) {
-  const line = serializeQueuedMessageAsUserLine(message);
+  let line = serializeQueuedMessageAsUserLine(message);
   if (deliver(line)) return;
   if (message.kind === "task_notification") {
     const pending = lines.map((raw) =>
@@ -49,7 +50,13 @@ export function enqueueMessageLine(
       kind: message.kind,
       text: message.text,
     });
-    if (index !== -1) lines.splice(index, 1);
+    const previous = pending[index];
+    if (previous) {
+      lines.splice(index, 1);
+      line = serializeQueuedMessageAsUserLine(
+        mergeQueuedProgress(previous, message),
+      );
+    }
   }
   lines.push(line);
 }

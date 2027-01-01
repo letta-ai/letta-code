@@ -640,75 +640,6 @@
     "handleSkillCommand fs.unlinkSync(linkPath)",
     "handleSkillCommand fs.unlinkSync(linkPath)"
   ],
-  "src/websocket/listener/durable-file-lock.ts": [
-    "acquireDurableFileLock Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds)",
-    "acquireDurableFileLock fs.chmodSync(parent, 0o700)",
-    "acquireDurableFileLock fs.linkSync(lockPath, legacyMarkerPath)",
-    "acquireDurableFileLock fs.mkdirSync(parent, { recursive: true, mode: 0o700 })",
-    "acquireDurableFileLock fs.rmSync(candidatePath, { recursive: true, force: true })",
-    "acquireDurableFileLock fs.unlinkSync(installingOwner)",
-    "acquireDurableFileLock fs.unlinkSync(ownPath)",
-    "finishLegacyRecovery fs.unlinkSync(legacyMarkerPath)",
-    "finishLegacyRecovery fs.unlinkSync(legacyOwnerPath)",
-    "finishLegacyRecovery fs.unlinkSync(lockPath)",
-    "fsyncDirectory fs.closeSync(fd)",
-    "fsyncDirectory fs.fsyncSync(fd)",
-    "fsyncDirectory fs.openSync(path, \"r\")",
-    "getProcessStart fs.readFileSync(`/proc/${pid}/stat`, \"utf8\")",
-    "installCandidateDirectory fs.linkSync(candidateOwnerPath, installedOwnerPath)",
-    "installCandidateDirectory fs.linkSync(candidateOwnerPath, installingOwnerPath)",
-    "installCandidateDirectory fs.mkdirSync(lockPath, { mode: 0o700 })",
-    "installCandidateDirectory fs.readdirSync(candidatePath)",
-    "installCandidateDirectory fs.readdirSync(lockPath)",
-    "installCandidateDirectory fs.rmdirSync(candidatePath)",
-    "installCandidateDirectory fs.unlinkSync(candidateOwnerPath)",
-    "installCandidateDirectory fs.unlinkSync(installingOwnerPath)",
-    "installCandidateDirectory fs.unlinkSync(installingOwnerPath)",
-    "pathIdentity fs.lstatSync(path, { bigint: true })",
-    "prepareCandidate fs.closeSync(fd)",
-    "prepareCandidate fs.fsyncSync(fd)",
-    "prepareCandidate fs.mkdirSync(candidatePath, { mode: 0o700 })",
-    "prepareCandidate fs.openSync(ownerPath, \"r+\")",
-    "prepareCandidate fs.rmSync(candidatePath, { recursive: true, force: true })",
-    "prepareCandidate fs.writeFileSync(ownerPath, JSON.stringify(owner), { mode: 0o600, flag: \"wx\", })",
-    "readOwnerDirectory fs.closeSync(fd)",
-    "readOwnerDirectory fs.fstatSync(fd)",
-    "readOwnerDirectory fs.lstatSync(join(lockPath, INSTALLING_OWNER_NAME), { bigint: true })",
-    "readOwnerDirectory fs.lstatSync(join(lockPath, stableName), { bigint: true, })",
-    "readOwnerDirectory fs.openSync(firstPath, \"r\")",
-    "readOwnerDirectory fs.readSync(fd, bytes, 0, bytes.length, 0)",
-    "readOwnerDirectory fs.readdirSync(lockPath)",
-    "readOwnerFile fs.closeSync(fd)",
-    "readOwnerFile fs.fstatSync(fd)",
-    "readOwnerFile fs.openSync(path, \"r\")",
-    "readOwnerFile fs.readSync(fd, bytes, 0, bytes.length, 0)",
-    "removeDeadOwner fs.unlinkSync(ownerPath)",
-    "removeDirectoryIfEmpty fs.rmdirSync(path)",
-    "run child_process.execFileSync(executable, args, { ...options, encoding: \"utf8\", windowsHide: true, })",
-    "sameFile fs.lstatSync(first)",
-    "sameFile fs.lstatSync(second)",
-    "sweepDeadCandidates fs.readdirSync(parent, { withFileTypes: true })",
-    "sweepDeadCandidates fs.rmSync(candidatePath, { recursive: true, force: true })",
-    "sweepDeadCandidates fs.rmSync(candidatePath, { recursive: true, force: true })"
-  ],
-  "src/websocket/listener/input-disposition.ts": [
-    "prepareStateDirectory fs.chmodSync(dir, 0o700)",
-    "prepareStateDirectory fs.mkdirSync(dir, { recursive: true, mode: 0o700 })",
-    "readDurableStore fs.existsSync(path)",
-    "readDurableStore fs.readFileSync(path, \"utf8\")",
-    "readDurableStore fs.statSync(path)",
-    "writeDurableStore fs.closeSync(fd)",
-    "writeDurableStore fs.fsyncSync(fd)",
-    "writeDurableStore fs.openSync(temporaryPath, \"r+\")",
-    "writeDurableStore fs.unlinkSync(temporaryPath)",
-    "writeDurableStore fs.writeFileSync(temporaryPath, serialized, { mode: 0o600, flag: \"wx\" })"
-  ],
-  "src/websocket/listener/interrupted-turn-input-ownership.ts": [
-    "listInterruptedTurnMainSnapshot fs.readdirSync(directory)"
-  ],
-  "src/websocket/listener/interrupted-turn-storage.ts": [
-    "writeInterruptedTurnRecordFile fs.writeFileSync(temporary, JSON.stringify(record), { mode: 0o600, flush: true, })"
-  ],
   "src/websocket/listener/org-credentials.ts": [
     "readFallback fs.existsSync(path)",
     "readFallback fs.readFileSync(path, \"utf8\")",
@@ -720,20 +651,6 @@
   "src/websocket/listener/outbound-wire.ts": [
     "writeWirePerfFile fs.appendFileSync(filePath, `${JSON.stringify(record)}\\n`, { encoding: \"utf8\", })",
     "writeWirePerfFile fs.mkdirSync(dir, { recursive: true })"
-  ],
-  "src/websocket/listener/recovery-lineage-sidecar.ts": [
-    "list fs.readFileSync(join(params.directory, file), \"utf8\")",
-    "list fs.readdirSync(params.directory)",
-    "list fs.rmSync(join(params.directory, file), { force: true })",
-    "list fs.statSync(join(params.directory, file))",
-    "list fs.statSync(join(params.directory, file))",
-    "read fs.readFileSync(path(agentId, conversationId, lineageId), \"utf8\")",
-    "remove fs.rmSync(path(sidecar.agentId, sidecar.conversationId, sidecar.lineageId), { force: true, })",
-    "removeMalformedOrphan fs.existsSync(join(params.directory, mainFile))",
-    "removeMalformedOrphan fs.rmSync(join(params.directory, file), { force: true })",
-    "write fs.mkdirSync(params.directory, { recursive: true, mode: 0o700 })",
-    "write fs.rmSync(temporary, { force: true })",
-    "write fs.writeFileSync(temporary, JSON.stringify(sidecar), { mode: 0o600, flush: true, })"
   ],
   "src/websocket/listener/remote-settings-lock.ts": [
     "attemptAcquireLockSync fs.mkdirSync(path.dirname(lockPath), { recursive: true })",
@@ -767,20 +684,6 @@
     "writeCwdRepairJournal fs.renameSync(tempPath, journalPath)",
     "writeCwdRepairJournal fs.rmSync(tempPath, { force: true })",
     "writeCwdRepairJournal fs.writeFileSync(tempPath, JSON.stringify({ cwdDeletes, id }, null, 2))"
-  ],
-  "src/websocket/listener/state/legacy-turn-files.ts": [
-    "mainExists fs.existsSync(destination)",
-    "persist fs.rmSync(temporary, { force: true })",
-    "prepare fs.mkdirSync(directory, { recursive: true, mode: 0o700 })",
-    "readRecord fs.readFileSync(path(agentId, conversationId), \"utf8\")",
-    "readRecordOrThrow fs.readFileSync(file, \"utf8\")",
-    "removeMain fs.readFileSync(destination, \"utf8\")",
-    "removeMain fs.unlinkSync(destination)",
-    "removeMain fs.writeFileSync(destination, evidence, { mode: 0o600, flush: true, })",
-    "removeRecordFile fs.rmSync(recordPath, { force: true })",
-    "write fs.mkdirSync(directory, { recursive: true, mode: 0o700 })",
-    "write fs.rmSync(temporary, { force: true })",
-    "write fs.writeFileSync(temporary, JSON.stringify(record), { mode: 0o600, flush: true, })"
   ],
   "src/websocket/terminal-handler.ts": [
     "getDefaultShell fs.existsSync(candidate)"

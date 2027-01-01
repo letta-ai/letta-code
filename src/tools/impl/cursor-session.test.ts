@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
+import type { SDKToolUseMessage } from "@cursor/sdk";
+import { createCursorProgress, createCursorTools } from "./cursor-progress";
 import {
+  closeCursorSessions,
+  hasActiveCursorTurn,
   listCursorModels,
   runCursorTurn,
   sendCursorMessage,
@@ -10,6 +14,7 @@ import {
   formatExternalCodingAgentId,
   parseExternalCodingAgentId,
 } from "./external-coding-agent";
+import type { ExternalToolResult } from "./external-tool-call";
 
 import { persistNativeSessionOwner } from "./native-session-owner";
 
@@ -129,4 +134,103 @@ test("Cursor rejects direct resume and messaging by another agent", async () => 
   await expect(
     sendCursorMessage({ ...options, sessionId }, env),
   ).rejects.toThrow(error);
+});
+
+test("Cursor reserves a resumed session before setup and releases it on cancellation", async () => {
+  const sessionId = randomUUID();
+  persistNativeSessionOwner("cursor", sessionId, {
+    agentId: options.parentAgentId,
+    conversationId: "conv-owner",
+    cwd: options.cwd,
+  });
+  const controller = new AbortController();
+  const turn = runCursorTurn(
+    { ...options, signal: controller.signal, resumeSessionId: sessionId },
+    { CURSOR_API_KEY: "test-not-a-key" },
+  );
+  try {
+    expect(hasActiveCursorTurn(options.parentAgentId, sessionId)).toBe(true);
+    const competing = await runCursorTurn(
+      { ...options, resumeSessionId: sessionId },
+      { CURSOR_API_KEY: "test-not-a-key" },
+    );
+    expect(competing.error).toContain("already has an active turn");
+  } finally {
+    controller.abort();
+    await turn;
+  }
+  expect(hasActiveCursorTurn(options.parentAgentId, sessionId)).toBe(false);
+});
+
+test("Cursor pairs overlapping results once and scrubs output before truncation", () => {
+  const starts: string[] = [];
+  const results: ExternalToolResult[] = [];
+  const text: string[] = [];
+  const secret = "test-private-marker";
+  const progress = createCursorProgress(
+    {
+      onToolCall: (call) => starts.push(call.id),
+      onToolResult: (result) => results.push(result),
+      onText: (delta) => text.push(delta),
+    },
+    { TOKEN: secret },
+  );
+  const tool = createCursorTools(progress.update);
+  const shell: SDKToolUseMessage = {
+    type: "tool_call",
+    agent_id: "agent",
+    run_id: "run",
+    call_id: "a",
+    name: "shell",
+    status: "running",
+  };
+  const mcp = { ...shell, call_id: "b", name: "mcp" };
+  tool(shell);
+  tool(mcp);
+  progress.update({ type: "text", text: "prefix test-private-" });
+  tool({
+    ...mcp,
+    status: "completed",
+    result: {
+      status: "success",
+      value: { isError: true, content: [{ text: "denied" }] },
+    },
+  });
+  progress.update({ type: "text", text: "marker suffix" });
+  tool({
+    ...shell,
+    status: "completed",
+    result: {
+      status: "success",
+      value: { exitCode: 7, stdout: secret + "a".repeat(9000), stderr: "" },
+    },
+  });
+  tool({ ...shell, status: "completed" });
+  progress.flush();
+  expect(starts).toEqual(["a", "b"]);
+  expect(results).toEqual([
+    { id: "b", name: "mcp", isError: true, output: "denied" },
+    {
+      id: "a",
+      name: "shell",
+      isError: true,
+      output: expect.stringContaining("Exit code: 7"),
+    },
+  ]);
+  expect(results[1]?.output.length).toBeLessThanOrEqual(8192);
+  expect(results[1]?.output).not.toContain(secret);
+  expect(text.join("")).toBe("prefix TOKEN=<REDACTED> suffix");
+});
+
+test("closing Cursor sessions cancels a message waiting for the session lock", async () => {
+  const sessionId = randomUUID();
+  persistNativeSessionOwner("cursor", sessionId, {
+    agentId: options.parentAgentId,
+    conversationId: "conv-owner",
+  });
+  const message = sendCursorMessage({ ...options, sessionId }, {});
+  const closing = closeCursorSessions();
+  await expect(message).rejects.toThrow(/abort/i);
+  await closing;
+  expect(hasActiveCursorTurn(options.parentAgentId, sessionId)).toBe(false);
 });

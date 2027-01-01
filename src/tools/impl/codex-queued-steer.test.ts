@@ -13,19 +13,19 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-async function activeSession() {
+async function activeSession(signal?: AbortSignal, confirmed = true) {
   const fake = new FakeCodexTransport();
   const options = { parentAgentId: "parent", cwd: "/repo" };
   const exited = Promise.withResolvers<{ code: number; signal: null }>();
   const initial = await startCodexTurn(
-    { ...options, prompt: "Initial" },
+    { ...options, signal, prompt: "Initial" },
     {
       createTransport: () => ({
         ...fake.transport(),
         exited: exited.promise,
         kill: () => {
           fake.killed = true;
-          exited.resolve({ code: 0, signal: null });
+          if (confirmed) exited.resolve({ code: 0, signal: null });
         },
       }),
     },
@@ -134,27 +134,229 @@ test("session failure reports undelivered queued input", async () => {
   });
 });
 
-test.each([false, true])(
-  "an unanswered interrupt cannot kill the next turn (timeout first: %s)",
-  async (timeoutFirst) => {
-    const { fake, initial, send } = await activeSession();
-    fake.ignoreInterrupt = true;
-    const interrupted = initial.interrupt();
-    if (timeoutFirst) {
-      jest.advanceTimersByTime(30_000);
-      await expect(interrupted).rejects.toThrow("turn/interrupt timed out");
-      expect(fake.killed).toBe(false);
-    }
-    fake.complete();
-    await initial.completion;
-    if (!timeoutFirst) await interrupted;
-    const next = await send("Next");
-    jest.advanceTimersByTime(60_000);
-    expect(fake.killed).toBe(false);
-    fake.complete();
-    expect(await next.completion).toMatchObject({ success: true });
+test("an unanswered interrupt cannot kill the next turn", async () => {
+  const { fake, initial, send } = await activeSession();
+  fake.ignoreInterrupt = true;
+  const interrupted = initial.interrupt();
+  fake.complete();
+  await initial.completion;
+  await interrupted;
+  const next = await send("Next");
+  jest.advanceTimersByTime(60_000);
+  expect(fake.killed).toBe(false);
+  fake.complete();
+  expect(await next.completion).toMatchObject({ success: true });
+});
+
+test.each([true, false])(
+  "aborting a stuck command confirms workload exit (ignored interrupt %s)",
+  async (ignored) => {
+    const controller = new AbortController();
+    const { fake, initial } = await activeSession(controller.signal);
+    fake.ignoreInterrupt = ignored;
+    fake.item("item/started", {
+      type: "commandExecution",
+      id: "shell",
+      status: "inProgress",
+    });
+    controller.abort();
+    jest.advanceTimersByTime(5000);
+    await Promise.resolve();
+    expect(fake.killed).toBe(true);
+    expect(await initial.completion).toMatchObject({ success: false });
   },
 );
+
+test("a terminal turn with a live command waits for verified exit", async () => {
+  const { fake, initial, exited } = await activeSession(undefined, false);
+  fake.item("item/started", {
+    type: "commandExecution",
+    id: "shell",
+    status: "inProgress",
+  });
+  await initial.interrupt();
+  fake.complete();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(fake.killed).toBe(true);
+  exited.resolve({ code: 0, signal: null });
+  expect(await initial.completion).toMatchObject({ success: false });
+});
+
+test("a failed workload stop reaches the interrupted caller", async () => {
+  const { fake, initial } = await activeSession(undefined, false);
+  await initial.interrupt();
+  jest.advanceTimersByTime(5000);
+  await Promise.resolve();
+  expect(fake.killed).toBe(true);
+  jest.advanceTimersByTime(10_000);
+  expect(await initial.completion).toMatchObject({
+    success: false,
+    error: expect.stringContaining("exit was not confirmed"),
+  });
+});
+
+function messageId(fake: FakeCodexTransport, method: string) {
+  const params = fake.requests.findLast((request) => request.method === method)
+    ?.params as Record<string, unknown>;
+  return params.clientUserMessageId;
+}
+
+test("a recorded steer survives a lost acknowledgment without replay", async () => {
+  const { fake, initial, queue } = await activeSession();
+  await queue("First");
+  const first = messageId(fake, "turn/steer");
+  await queue("Second");
+  const second = messageId(fake, "turn/steer");
+  expect(first).not.toEqual(second);
+  fake.item("item/completed", {
+    type: "userMessage",
+    id: "one",
+    clientId: first,
+  });
+  fake.send({
+    method: "turn/completed",
+    params: {
+      turn: {
+        id: initial.turnId,
+        status: "completed",
+        itemsView: "full",
+        items: [],
+      },
+    },
+  });
+  fake.completeAfterFailures = "Second done";
+  expect(await initial.completion).toMatchObject({
+    success: true,
+    report: "Second done",
+  });
+  expect(messageId(fake, "turn/start")).toEqual(second);
+  expect(
+    fake.requests.findLast((r) => r.method === "turn/start")?.params,
+  ).toMatchObject({ input: [{ type: "text", text: "Second" }] });
+});
+
+test("a missing steer reply is reconciled with recorded history before replay", async () => {
+  const { fake, initial, send } = await activeSession();
+  const clientId = messageId(fake, "turn/start");
+  fake.item("item/completed", { type: "userMessage", id: "initial", clientId });
+  const pending = Promise.withResolvers<void>();
+  fake.onSteer = () => {
+    pending.resolve();
+    return true;
+  };
+  const receipt = send("Once");
+  await pending.promise;
+  fake.stdin.on("data", (line: string) => {
+    const { method, id } = JSON.parse(line);
+    if (method === "thread/turns/list")
+      fake.send({
+        id,
+        result: {
+          data: [
+            {
+              id: initial.turnId,
+              itemsView: "full",
+              items: [
+                {
+                  type: "userMessage",
+                  clientId: messageId(fake, "turn/steer"),
+                },
+              ],
+            },
+          ],
+        },
+      });
+  });
+  fake.complete();
+  expect((await receipt).mode).toBe("steered");
+  expect((await initial.completion).success).toBe(true);
+  expect(fake.requests.filter((r) => r.method === "turn/start")).toHaveLength(
+    1,
+  );
+});
+
+test("an acknowledged steer is carried when a full turn omits it", async () => {
+  const { fake, initial, send } = await activeSession();
+  const clientId = messageId(fake, "turn/start");
+  await send("Carry");
+  fake.completeAfterFailures = "Carried";
+  fake.send({
+    method: "turn/completed",
+    params: {
+      turn: {
+        id: initial.turnId,
+        status: "completed",
+        itemsView: "full",
+        items: [{ type: "userMessage", id: "initial", clientId }],
+      },
+    },
+  });
+  expect(await initial.completion).toMatchObject({
+    success: true,
+    report: "Carried",
+  });
+  expect(messageId(fake, "turn/start")).toEqual(messageId(fake, "turn/steer"));
+});
+
+test("stop after an acknowledgment reports unconfirmed delivery and never restarts", async () => {
+  const { fake, initial, send } = await activeSession();
+  await send("Accepted");
+  await stopCodexSession(initial.threadId);
+  expect(await initial.completion).toMatchObject({
+    success: false,
+    error: expect.stringContaining("before steer delivery was confirmed"),
+  });
+  expect(fake.requests.filter((r) => r.method === "turn/start")).toHaveLength(
+    1,
+  );
+});
+
+test("an incomplete history read cannot authorize replay", async () => {
+  const { fake, initial, send } = await activeSession();
+  fake.item("item/completed", {
+    type: "userMessage",
+    id: "initial",
+    clientId: messageId(fake, "turn/start"),
+  });
+  await send("Accepted");
+  fake.stdin.on("data", (line: string) => {
+    const { method, id } = JSON.parse(line);
+    if (method === "thread/turns/list")
+      fake.send({
+        id,
+        result: {
+          data: [{ id: initial.turnId, itemsView: "summary", items: [] }],
+        },
+      });
+  });
+  fake.complete();
+  expect(await initial.completion).toMatchObject({
+    success: false,
+    error: expect.stringContaining("could not be confirmed"),
+  });
+  expect(fake.requests.filter((r) => r.method === "turn/start")).toHaveLength(
+    1,
+  );
+});
+
+test("interrupt never replays an unanswered steer as a new turn", async () => {
+  const { fake, initial, send } = await activeSession();
+  const pending = Promise.withResolvers<void>();
+  fake.onSteer = () => {
+    pending.resolve();
+    return true;
+  };
+  const receipt = send("Do not restart");
+  await pending.promise;
+  await initial.interrupt();
+  fake.complete();
+  await expect(receipt).rejects.toThrow("cancelled");
+  expect((await initial.completion).success).toBe(false);
+  expect(fake.requests.filter((r) => r.method === "turn/start")).toHaveLength(
+    1,
+  );
+});
 
 test.each([
   ["no active turn to steer", true],

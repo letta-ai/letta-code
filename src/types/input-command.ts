@@ -1,3 +1,4 @@
+import type { InlineExternalTools } from "./external-tool-protocol";
 import type { InputCreateMessagePayload } from "./input-create-message";
 import type { ConversationRuntimeScope } from "./runtime-scope";
 import type * as TeleportProtocol from "./teleport-protocol";
@@ -49,4 +50,15 @@ export interface InputCommand {
   mcp_originator_token?: string;
   mcp_originator_generation?: number;
   payload: InputPayload;
+}
+
+export interface SyncCommand {
+  type: "sync";
+  runtime: ConversationRuntimeScope;
+  request_id?: string;
+  recover_approvals?: boolean;
+  resume_interrupted_turn?: boolean;
+  terminal_consumer_id?: string;
+  external_tools?: InlineExternalTools;
+  force_device_status?: boolean;
 }

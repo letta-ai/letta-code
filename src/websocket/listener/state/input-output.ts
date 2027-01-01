@@ -1,13 +1,11 @@
 import {
   MAX_ACCEPTED_INPUT_DISPOSITIONS,
   MAX_ACCEPTED_INPUT_DISPOSITIONS_PER_SCOPE,
-  MAX_DURABLE_QUEUED_INPUT_BYTES,
-  MAX_INPUT_DISPOSITION_STORE_BYTES,
+  MAX_PENDING_INPUT_BYTES,
+  MAX_QUEUED_INPUT_BYTES,
 } from "@/websocket/listener/input-disposition-schema";
-import type { CommitTicket } from "@/websocket/listener/state/journal-values";
 import type { ListenerRuntime } from "@/websocket/listener/types";
 
-type Output = () => unknown;
 export function waitForOutput(value: unknown): void | Promise<void> {
   if (value instanceof Promise) return value.then(() => {});
 }
@@ -17,33 +15,13 @@ const admissions = new WeakMap<
   { lanes: Map<string, AdmissionLane>; bytes: number; requests: number }
 >();
 
-export function afterInputCommit(
-  listener: ListenerRuntime,
-  scope: string,
-  output: Output,
-  current?: () => boolean,
-  ticket?: CommitTicket,
-): void | Promise<void> {
-  const journal = listener.acceptedInputDispositionLedger?.journal;
-  if (!journal) return waitForOutput(output());
-  return journal.store
-    .durable(ticket ?? journal.store.scopeTicket(scope))
-    .then(() => {
-      journal.store.lease.assertHeld();
-      if (!listener.intentionallyClosed && (!current || current()))
-        return waitForOutput(output());
-    });
-}
-
 export function inputConnectionGuard(
   listener: ListenerRuntime,
   id: string,
 ): () => boolean {
   const owner = listener.connections.get(id);
-  const lease = listener.acceptedInputDispositionLedger?.journal?.store.lease;
   return () =>
     !listener.intentionallyClosed &&
-    lease?.isHeld !== false &&
     listener.connections.get(id) === owner &&
     !owner?.cancellation.signal.aborted;
 }
@@ -65,8 +43,8 @@ export function serializeInputAdmission(
     requests: 0,
   };
   if (
-    lane.bytes + bytes > 2 * MAX_DURABLE_QUEUED_INPUT_BYTES ||
-    pending.bytes + bytes > MAX_INPUT_DISPOSITION_STORE_BYTES ||
+    lane.bytes + bytes > 2 * MAX_QUEUED_INPUT_BYTES ||
+    pending.bytes + bytes > MAX_PENDING_INPUT_BYTES ||
     lane.requests >= MAX_ACCEPTED_INPUT_DISPOSITIONS_PER_SCOPE ||
     pending.requests >= MAX_ACCEPTED_INPUT_DISPOSITIONS
   )

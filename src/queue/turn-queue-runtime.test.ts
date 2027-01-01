@@ -194,3 +194,41 @@ test("pending bridge and headless inputs coalesce progress without dropping user
     ),
   ]);
 });
+
+test("unread assistant messages survive heartbeats together until the terminal result", () => {
+  const queue = new QueueRuntime({ maxItems: 1 });
+  const lines: string[] = [];
+  const inputs: QueuedMessage[] = [];
+  for (const [index, body] of ["one", "two", "heartbeat", "done"].entries()) {
+    const status = body === "done" ? "completed" : "running";
+    const item = {
+      kind: "task_notification" as const,
+      ...taskNotificationMessage(
+        formatTaskNotification({
+          taskId: "task_1",
+          seq: index + 1,
+          status,
+          summary: status,
+          result: body,
+          progress: index < 2 ? "assistant" : undefined,
+        }),
+      ),
+    };
+    const queued = queue.enqueue({ ...item, source: "task_notification" });
+    enqueueMessageLine(lines, item, () => false);
+    appendQueuedMessage(inputs, item);
+    expect(lines).toHaveLength(1);
+    expect(inputs).toHaveLength(1);
+    if (queued?.kind !== "task_notification") throw new Error("Missing task");
+    expect(JSON.parse(lines[0] ?? "").message.content).toEqual(queued.content);
+    expect(inputs[0]?.text).toBe(queued.text);
+    if (index === 2) {
+      expect(queued.text).toContain(">one<");
+      expect(queued.text).toContain(">two<");
+      expect(queued.text.indexOf(">one<")).toBeLessThan(
+        queued.text.indexOf(">two<"),
+      );
+    }
+    if (index === 3) expect(queued.text).toBe(item.text);
+  }
+});

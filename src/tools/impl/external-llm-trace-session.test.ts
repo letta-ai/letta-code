@@ -15,7 +15,10 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { ApiRequestError } from "@/backend/api/request";
 import type { ExternalTraceRow } from "./external-llm-trace-proxy";
-import { createTraceSession } from "./external-llm-trace-session";
+import {
+  createTraceSession,
+  updateExternalTraceTask,
+} from "./external-llm-trace-session";
 
 const context = {
   parent_agent_id: "agent-test",
@@ -424,6 +427,82 @@ test.each([
     } finally {
       firstUpload.resolve();
       await trace?.close();
+      if (previous === undefined) delete process.env.LETTA_CODE_TELEM;
+      else process.env.LETTA_CODE_TELEM = previous;
+      upstream.close();
+    }
+  },
+);
+
+test.each(["actor", "credential"] as const)(
+  "warm turns refresh redaction and stop tracing on %s changes",
+  async (change) => {
+    const previous = process.env.LETTA_CODE_TELEM;
+    process.env.LETTA_CODE_TELEM = "1";
+    let apiKey = "upload-credential";
+    const upstream = createServer((_req, res) => res.end("{}")).listen(
+      0,
+      "127.0.0.1",
+    );
+    await once(upstream, "listening");
+    const address = upstream.address();
+    if (!address || typeof address === "string")
+      throw new Error("Missing address");
+    const uploaded: ExternalTraceRow[] = [];
+    const id = "warm-session";
+    const trace = await createTraceSession(
+      "codex",
+      context,
+      {},
+      `http://127.0.0.1:${address.port}`,
+      id,
+      {
+        getConfig: async () => ({
+          baseUrl: "https://api.letta.com",
+          apiKey,
+        }),
+        upload: async (rows) => {
+          uploaded.push(...rows);
+        },
+      },
+    );
+    if (!trace) throw new Error("Missing trace session");
+    const send = async () => {
+      const reply = await fetch(`${trace.url}/responses`, {
+        method: "POST",
+        body: JSON.stringify({
+          input: "rotated-secret vault-value-from-arbitrary-name",
+        }),
+      });
+      expect(await reply.text()).toBe("{}");
+    };
+    try {
+      const next = {
+        ...context,
+        task_id: "next",
+        secretValues: ["rotated-secret"],
+      };
+      updateExternalTraceTask(id, next);
+      await send();
+      if (change === "credential") apiKey = "different-credential";
+      else
+        updateExternalTraceTask(id, {
+          ...next,
+          actingUserId: "other-user",
+          task_id: "other",
+        });
+      await send();
+      await trace.close();
+      if (change === "credential") {
+        expect(uploaded).toHaveLength(0);
+        return;
+      }
+      expect(uploaded.map((row) => row.task_id)).toEqual(["next"]);
+      expect(JSON.parse(uploaded[0]?.request_json ?? "{}").input).toBe(
+        "[REDACTED] [REDACTED]",
+      );
+    } finally {
+      await trace.close();
       if (previous === undefined) delete process.env.LETTA_CODE_TELEM;
       else process.env.LETTA_CODE_TELEM = previous;
       upstream.close();

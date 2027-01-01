@@ -21,7 +21,7 @@ when a new state is genuinely required.
 The lifecycle states are complete and mutually exclusive:
 
 - `idle`: no local owner; queue work may start.
-- `recovering`: recorded work is being checked. The newest recovery owner may
+- `recovering`: explicit sync is checking backend state. The newest recovery owner may
   promote it to an active approval turn. Normal message delivery can supersede
   the lookup. A pending idle eviction waits for the last lookup to exit and
   rechecks all idle conditions before removing the runtime.
@@ -115,7 +115,7 @@ once the producer transition has been verified.
 - `turn-cleanup.ts`: post-terminal persistence and memory sync.
 - `turn-context.ts`: guarded process-context ownership release.
 - `turn-transcript.ts`: pure inbound transcript/telemetry helpers.
-- `recovery.ts`: stale and process-restart approval recovery.
+- `recovery.ts`: live recovery stream draining.
 - `queue.ts`: queue ingestion and lifecycle-snapshot gating.
 - `inbound-dispatch.ts`: serialized direct-message ownership handoff.
 - `inbound-queue.ts`: lossless inbound-message queue registration.
@@ -137,7 +137,7 @@ When logs show contradictory state:
 - `turn-lifecycle.test.ts`: pure transition table, exact-once, stale leases.
 - `turn-lifecycle-integration.test.ts`: cross-module producer regressions.
 - `approval.test.ts`: approval wait/resolution/cancellation ownership.
-- `recovery-lease.test.ts`: recovered approval await/lease boundaries.
+- `sync-replay.test.ts`: backend resume and connection ownership.
 - `send-lease.test.ts`: pre-stream recovery await/queue boundaries.
 - `message-router.test.ts`: direct-message ownership handoff and queue drain.
 - `steering-drain.test.ts`: queued inputs join the next model request.

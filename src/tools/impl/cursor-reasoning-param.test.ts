@@ -143,3 +143,9 @@ test("falls back to effort on lookup error, unknown model, or model without reas
     }),
   ).toEqual([{ id: "effort", value: "high" }]);
 });
+
+test("rejects unsupported reasoning levels when the catalog enumerates choices", async () => {
+  await expect(
+    resolveCursorReasoningParams("sonnet-latest", "xhigh", async () => catalog),
+  ).rejects.toThrow(/unsupported/i);
+});

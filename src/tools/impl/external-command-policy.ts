@@ -122,10 +122,13 @@ export function appendClaudePolicy(
   reminder?: string,
   options?: {
     resolvedExecutables?: ReadonlyMap<string, readonly string[]>;
+    thinkingSummaries?: boolean;
   },
 ): void {
   const entries = getBlockedCommands();
   const rules = filePolicyRules();
+  const settings: Record<string, unknown> = {};
+  if (options?.thinkingSummaries) settings.showThinkingSummaries = true;
   if (entries.length || rules.length) {
     const disallowed = new Set<string>();
     for (const { pattern, absolute } of rules) {
@@ -156,27 +159,19 @@ export function appendClaudePolicy(
       }
     }
     args.push("--disallowedTools", ...disallowed);
-    args.push(
-      "--settings",
-      JSON.stringify({
-        hooks: {
-          PreToolUse: [
-            {
-              matcher: rules.length
-                ? "Bash|Read|Edit|Write|MultiEdit|NotebookEdit|Glob|Grep|LS"
-                : "Bash",
-              hooks: [
-                {
-                  type: "command",
-                  command: buildClaudePolicyHookCommand(),
-                },
-              ],
-            },
-          ],
+    settings.hooks = {
+      PreToolUse: [
+        {
+          matcher: rules.length
+            ? "Bash|Read|Edit|Write|MultiEdit|NotebookEdit|Glob|Grep|LS"
+            : "Bash|Edit|Write|MultiEdit|NotebookEdit",
+          hooks: [{ type: "command", command: buildClaudePolicyHookCommand() }],
         },
-      }),
-    );
+      ],
+    };
   }
+  if (Object.keys(settings).length)
+    args.push("--settings", JSON.stringify(settings));
   const prompt = withCommandPolicyNotice(reminder);
   if (prompt) args.push("--append-system-prompt", prompt);
 }

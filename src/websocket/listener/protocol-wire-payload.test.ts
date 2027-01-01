@@ -6,27 +6,14 @@ import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type WebSocket from "ws";
 import {
-  settleTurnOutput,
-  turnRuleDirectory,
-} from "@/test-utils/listener-journal";
-import { handleQueueCommand } from "./commands/queue";
-import {
   closeListenerConnection,
   markListenerConnectionInitialized,
   openListenerConnection,
   subscribeListenerConnection,
-  suspendListenerConnection,
   TO_SUBSCRIBERS,
 } from "./connection";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
-import { enqueueInboundUserMessage } from "./inbound-queue";
-import { getParsedRuntimeScope } from "./inbound-runtime-scope";
-import {
-  createAcceptedInputDispositionLedger,
-  rememberInputDisposition,
-} from "./input-disposition";
 import { createRuntime } from "./lifecycle";
-import { createListenerMessageHandler } from "./message-router";
 import {
   enqueueOutboundFrame,
   getOutboundQueueStats,
@@ -36,15 +23,10 @@ import {
   emitDeviceStatusUpdateIfChanged,
   emitProtocolV2Message,
 } from "./protocol-outbound";
-import { getActiveRuntime, setActiveRuntime } from "./runtime";
 import { safeSocketSend } from "./socket-send";
-import { JournalInputLedger } from "./state/journal-input-ledger";
-import { ListenerStateStore } from "./state/listener-state-store";
 import {
   acknowledgeTurnFinished,
-  createTurnFinishedStore,
-  emitDurableTurnFinished,
-  prepareTurnFinished,
+  emitTurnFinished,
   replayPendingTurnFinishedToConnection,
 } from "./turn-finished-replay";
 
@@ -121,83 +103,11 @@ function socketPair(split: boolean, listener = createRuntime()) {
   };
 }
 
-test("backpressure cannot deliver a committed queue removal after lease release", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "listener-wire-lease-"));
-  const state = await ListenerStateStore.open({
-    configRoot: directory,
-    serverUrl: "fixture",
-  });
-  const { listener, control, controlWriter, owner, events } = socketPair(false);
-  listener.socket = control;
-  try {
-    const ledger = createAcceptedInputDispositionLedger({
-      persistentPath: join(directory, "inputs.json"),
-    });
-    listener.acceptedInputDispositionLedger = ledger;
-    await JournalInputLedger.attach(state, ledger);
-    const identity = { domain: "input" as const, id: "to-remove" };
-    const incoming = {
-      type: "message" as const,
-      agentId: scope.agent_id,
-      conversationId: scope.conversation_id,
-      messages: [
-        {
-          role: "user" as const,
-          content: "queued",
-          client_message_id: identity.id,
-        },
-      ],
-    };
-    expect(
-      rememberInputDisposition(owner, identity, "queued", { incoming }),
-    ).toBe(true);
-    expect(enqueueInboundUserMessage(owner, incoming)).toBe(true);
-    const [item] = owner.queueRuntime.peek();
-    if (!item) throw new Error("Missing queued input");
-    await state.durable(state.scopeTicket(owner.key));
-    await nextTurn();
-    events.length = 0;
-    controlWriter.bufferedAmount =
-      OUTBOUND_QUEUE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES;
-    await handleQueueCommand(
-      {
-        type: "remove_queue_item",
-        runtime: scope,
-        item_id: item.id,
-        request_id: "remove",
-      },
-      {
-        listener,
-        socket: control,
-        opts: options,
-        processQueuedTurn: async () => {},
-        getOrCreateScopedRuntime,
-        safeSocketSend,
-      },
-    );
-    expect([...state.scope("inputs", owner.key)]).toHaveLength(0);
-    expect(getOutboundQueueStats(control).queuedFrames).toBeGreaterThanOrEqual(
-      2,
-    );
-    expect(events).toBeEmpty();
-    await state.close();
-    controlWriter.bufferedAmount = 0;
-    safeSocketSend(control, { type: "ping" }, "ping", "ping");
-    expect(events.map((event) => event.type)).toEqual(["ping"]);
-    expect(getOutboundQueueStats(control).queuedFrames).toBe(0);
-  } finally {
-    closeListenerConnection(listener, id);
-    await state.close();
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
-
 test.each([false, true])(
   "gated delivery preserves claims and sequence across physical writers (split=%s)",
   async (split) => {
     const directory = mkdtempSync(join(tmpdir(), "listener-wire-"));
     const { listener, control, owner, events } = socketPair(split);
-    const store = createTurnFinishedStore(turnRuleDirectory(directory));
     let release!: () => void;
     const ready = new Promise<void>((r) => {
       release = r;
@@ -221,19 +131,13 @@ test.each([false, true])(
         true,
         { ready },
       );
-      emitDurableTurnFinished(
-        control,
-        owner,
-        {
-          type: "turn_finished",
-          turn_id: "t1",
-          stop_reason: "end_turn",
-          terminal_consumer_ids: ["consumer"],
-          routing_contexts,
-        } as never,
-        TO_SUBSCRIBERS,
-        store,
-      );
+      emitTurnFinished(control, owner, {
+        type: "turn_finished",
+        turn_id: "t1",
+        stop_reason: "end_turn",
+        terminal_consumer_ids: ["consumer"],
+        routing_contexts,
+      } as never);
       expect(
         safeSocketSend(
           control,
@@ -243,18 +147,11 @@ test.each([false, true])(
         ),
       ).toBe(true);
       emitProtocolV2Message(control, listener, delta, neighbor, TO_SUBSCRIBERS);
-      const before = store.read(scope.agent_id, scope.conversation_id)
-        ?.terminals[0];
-      expect(before).toBeDefined();
-      if (listener.acceptedInputDispositionLedger.journal)
-        expect(before?.claim?.connectionId).toBe(id);
-      else expect(before?.claim).toBeUndefined();
       expect(events.map(({ type, event_seq }) => [type, event_seq])).toEqual([
         ["stream_delta", 1],
       ]);
       release();
       expect(await head.receipts[0]?.settlement).toBe("sent");
-      await settleTurnOutput(owner);
       expect(events.map(({ type, event_seq }) => [type, event_seq])).toEqual([
         ["stream_delta", 1],
         ["stream_delta", 2],
@@ -266,13 +163,9 @@ test.each([false, true])(
       );
       expect(events[2]).toMatchObject({
         writer: "control",
-        idempotency_key: before?.id,
+        idempotency_key: expect.any(String),
         routing_contexts,
       });
-      expect(
-        store.read(scope.agent_id, scope.conversation_id)?.terminals[0]?.claim
-          ?.connectionId,
-      ).toBe(id);
     } finally {
       release();
       closeListenerConnection(listener, id);
@@ -387,77 +280,6 @@ test.each([false, true])(
   },
 );
 
-test("a definite socket drop releases the terminal claim and concurrent replays hand each key off once", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "listener-wire-"));
-  const store = createTurnFinishedStore(turnRuleDirectory(directory));
-  const first = socketPair(true);
-  const { listener, owner } = first;
-  const terminal = (turnId: string) => ({
-    type: "turn_finished" as const,
-    turn_id: turnId,
-    stop_reason: "end_turn" as const,
-    terminal_consumer_ids: ["consumer"],
-  });
-  const persisted = () =>
-    store.read(scope.agent_id, scope.conversation_id)?.terminals ?? [];
-  try {
-    let claimAtWrite: string | undefined;
-    first.controlWriter.send = () => {
-      claimAtWrite = persisted()[0]?.claim?.connectionId;
-      throw new Error("closed before write");
-    };
-    emitDurableTurnFinished(
-      first.control,
-      owner,
-      terminal("one"),
-      TO_SUBSCRIBERS,
-      store,
-    );
-    await settleTurnOutput(owner);
-    expect(claimAtWrite).toBe(id);
-    expect(first.events).toHaveLength(0);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(persisted()[0]?.claim).toBeUndefined();
-    prepareTurnFinished(owner, terminal("two"), store);
-    const keys = persisted().map((item) => item.id);
-    expect(keys).toHaveLength(2);
-    suspendListenerConnection(listener, id);
-    const replacement = socketPair(true, listener);
-    replacement.controlWriter.bufferedAmount =
-      OUTBOUND_QUEUE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES;
-    const replay = () =>
-      replayPendingTurnFinishedToConnection(
-        replacement.control,
-        owner,
-        id,
-        store,
-      );
-    await Promise.all([
-      Promise.resolve().then(replay),
-      Promise.resolve().then(replay),
-    ]);
-    expect(getOutboundQueueStats(replacement.control).queuedFrames).toBe(2);
-    await settleTurnOutput(owner);
-    replacement.controlWriter.bufferedAmount = 0;
-    safeSocketSend(replacement.control, { type: "ping" }, "ping", "ping");
-    expect(
-      replacement.events
-        .filter((event) => event.type === "turn_finished")
-        .map((event) => event.idempotency_key),
-    ).toEqual(keys);
-    expect(persisted().map((item) => item.claim?.connectionId)).toEqual([
-      id,
-      id,
-    ]);
-    expect(replacement.events.map((event) => event.event_seq)).toEqual([
-      2, 3, 4,
-    ]);
-  } finally {
-    closeListenerConnection(listener, id);
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
-
 test.each([false, true])(
   "queued data, control and failure reserves share a connection budget (split=%s)",
   async (split) => {
@@ -523,157 +345,37 @@ test.each([false, true])(
   },
 );
 
-test("withholding a terminal ACK leaves healthy input_accepted p99 unchanged on a reading relay", async () => {
-  async function trial(withhold: boolean) {
-    const { listener, control, controlWriter, owner, events } =
-      socketPair(false);
-    const directory = mkdtempSync(join(tmpdir(), "listener-latency-"));
-    const store = createTurnFinishedStore(turnRuleDirectory(directory));
-    const previous = getActiveRuntime();
-    const requests = new Map<string, number>();
-    const latencies: number[] = [];
-    const healthy = Array.from({ length: 4 }, (_, i) => ({
-      agent_id: "healthy",
-      conversation_id: String(i),
-    }));
-    const busyDelta = {
-      ...delta,
-      delta: { ...delta.delta, content: "x".repeat(8192) },
-    };
-    let relayMs = 0;
-    const record = controlWriter.send;
-    controlWriter.send = (raw) => {
-      relayMs += Buffer.byteLength(raw) / ((4 * 1024 * 1024) / 1000);
-      record(raw);
-      const message = JSON.parse(raw);
-      if (message.type === "input_accepted") {
-        expect(message.accepted).toBe(true);
-        expect(message.disposition).toBe("queued");
-        const start = requests.get(message.request_id);
-        if (start === undefined)
-          throw new Error("Unexpected admission response");
-        latencies.push(relayMs - start);
-        requests.delete(message.request_id);
-      }
-    };
-    try {
-      setActiveRuntime(listener);
-      listener.acceptedInputDispositionLedger =
-        createAcceptedInputDispositionLedger({ persistentPath: null });
-      for (const target of healthy) {
-        subscribeListenerConnection(listener, id, target);
-        getOrCreateScopedRuntime(
-          listener,
-          target.agent_id,
-          target.conversation_id,
-        ).queueRuntime.pause();
-      }
-      emitDurableTurnFinished(
-        control,
-        owner,
-        {
-          type: "turn_finished",
-          turn_id: "busy",
-          stop_reason: "end_turn",
-          terminal_consumer_ids: ["consumer"],
-        },
-        TO_SUBSCRIBERS,
-        store,
-      );
-      const terminalKey = events[0]?.idempotency_key;
-      if (!terminalKey) throw new Error("Missing terminal key on the relay");
-      if (!withhold) {
-        expect(
-          acknowledgeTurnFinished({
-            runtime: owner,
-            connectionId: id,
-            idempotencyKey: terminalKey,
-            consumerId: "consumer",
-            store,
-          }),
-        ).toBe(true);
-      }
-      const handle = createListenerMessageHandler({
-        runtime: listener,
-        socket: control,
-        opts: options,
-        getParsedRuntimeScope,
-        getOrCreateScopedRuntime,
-        safeSocketSend,
-        stampInboundUserMessageOtids: (input) => input,
-        processQueuedTurn: async () => {},
-        processIncomingMessage: async () => {},
-        fileCommandSession: { handle: () => false },
-        replaySyncStateForRuntime: async () => {},
-        handleApprovalResponseInput: async () => false,
-        handleChangeDeviceStateInput: async () => false,
-        handleAbortMessageInput: async () => false,
-        runDetachedListenerTask: (_name, task) => void task(),
-        trackListenerError: (_type, error) => {
-          throw error;
-        },
-      });
-      for (let batch = 0; batch < 25; batch++) {
-        controlWriter.bufferedAmount =
-          OUTBOUND_QUEUE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES;
-        const sent = Array.from(
-          { length: 16 },
-          () =>
-            emitProtocolV2Message(
-              control,
-              listener,
-              busyDelta,
-              scope,
-              TO_SUBSCRIBERS,
-            ).receipts[0]?.settlement,
-        );
-        await Promise.all(
-          healthy.map((target) => {
-            const requestId = `input-${batch}-${target.conversation_id}`;
-            requests.set(requestId, relayMs);
-            return handle(
-              Buffer.from(
-                JSON.stringify({
-                  type: "input",
-                  runtime: target,
-                  request_id: requestId,
-                  payload: {
-                    kind: "create_message",
-                    messages: [
-                      {
-                        role: "user",
-                        content: "hi",
-                        client_message_id: requestId,
-                      },
-                    ],
-                  },
-                }),
-              ),
-            );
-          }),
-        );
-        relayMs += 5;
-        controlWriter.bufferedAmount = 0;
-        safeSocketSend(control, { type: "ping" }, "ping", "ping");
-        expect(await Promise.all(sent)).toEqual(sent.map(() => "sent"));
-        expect(requests.size).toBe(0);
-      }
-      const pending =
-        store.read(scope.agent_id, scope.conversation_id)?.terminals ?? [];
-      expect(pending.map((item) => item.id)).toEqual(
-        withhold ? [terminalKey] : [],
-      );
-      expect(latencies).toHaveLength(100);
-      return latencies.sort((a, b) => a - b)[98] ?? Number.POSITIVE_INFINITY;
-    } finally {
-      closeListenerConnection(listener, id);
-      control.emit("close");
-      setActiveRuntime(previous);
-      rmSync(directory, { recursive: true, force: true });
-    }
-  }
-  const acknowledged = await trial(false);
-  const withheld = await trial(true);
-  expect(acknowledged).toBeLessThan(15);
-  expect(withheld).toBeCloseTo(acknowledged, 2);
+test("only the current connection can retire each consumer after reconnect", async () => {
+  const first = socketPair(false);
+  emitTurnFinished(first.control, first.owner, {
+    type: "turn_finished",
+    turn_id: "t",
+    stop_reason: "end_turn",
+    terminal_consumer_ids: ["one", "two"],
+  });
+  await nextTurn();
+  const key = first.events.find(
+    (e) => e.type === "turn_finished",
+  )?.idempotency_key;
+  if (typeof key !== "string") throw new Error("Missing terminal key");
+  const { listener } = first;
+  acknowledgeTurnFinished(listener, id, first.owner.key, key, "one");
+  closeListenerConnection(listener, id);
+  const second = socketPair(false, listener);
+  acknowledgeTurnFinished(listener, id, second.owner.key, key, "two");
+  const replay = () =>
+    replayPendingTurnFinishedToConnection(second.control, second.owner, id);
+  replay();
+  replay();
+  await nextTurn();
+  expect(second.events.filter((e) => e.type === "turn_finished")).toMatchObject(
+    [{ idempotency_key: key }],
+  );
+  acknowledgeTurnFinished(listener, id, second.owner.key, key, "two");
+  replay();
+  await nextTurn();
+  expect(second.events.filter((e) => e.type === "turn_finished")).toHaveLength(
+    1,
+  );
+  closeListenerConnection(listener, id);
 });
