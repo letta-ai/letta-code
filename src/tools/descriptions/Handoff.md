@@ -4,7 +4,7 @@ Hand off a task to a subagent running on this or a remote machine: coding and PR
 
 On a connected desktop computer, external harnesses with built-in computer use (such as `codex`) can operate local apps and signed-in browsers through their computer-use tools; keep existing sandbox browser sessions on the machine that owns them. Prefer `gpt-6.1-terra` for visual or GUI-heavy `codex` tasks when available.
 
-Use SendAgentMessage with the Agent ID from the launch receipt to steer or continue the worker. Continue your own work until notified, then relay the result. Report pending work as still running.
+Each Handoff starts a new worker. To steer or continue one you already launched, even after it finishes, use SendAgentMessage with its Agent ID from the launch receipt, completion notice, or ListAgents. Continue your own work until notified, then relay the result. Report pending work as still running.
 
 Set `reasoning_effort` to choose the harness’s reasoning level.
 
