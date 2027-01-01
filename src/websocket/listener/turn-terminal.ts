@@ -448,9 +448,8 @@ export function finishListenerTurn(
     );
   }
   if (
-    options.stopReason === "end_turn" ||
-    (options.stopReason === "cancelled" &&
-      transition.interruptionCause !== "transport")
+    options.stopReason !== "requires_approval" &&
+    transition.interruptionCause !== "transport"
   ) {
     try {
       (

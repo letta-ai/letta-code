@@ -11,6 +11,7 @@ import { getAppServerInfoResponse } from "@/websocket/listener/commands/app-serv
 import {
   markListenerConnectionInitialized,
   openListenerConnection,
+  subscribeListenerConnection,
 } from "@/websocket/listener/connection";
 import {
   getOrCreateScopedRuntime,
@@ -31,6 +32,7 @@ import { createInterruptedTurnStore } from "@/websocket/listener/interrupted-tur
 import { createRuntime } from "@/websocket/listener/lifecycle";
 import { prepareCommittedQueuedTurn } from "@/websocket/listener/queue";
 import { recoverRecordedTurns } from "@/websocket/listener/recover-recorded-turn";
+import { createRestoredQueuePumpWake } from "@/websocket/listener/restored-queue-pump";
 import {
   getActiveRuntime,
   setActiveRuntime,
@@ -58,6 +60,15 @@ import { createTurnFinishedStore } from "@/websocket/listener/turn-finished-repl
 import { finishListenerTurn } from "@/websocket/listener/turn-terminal";
 import type { IncomingMessage } from "@/websocket/listener/types";
 
+const connectionOptions = {
+  connectionId: "conn-test",
+  connectionName: "test",
+  wsUrl: "ws://localhost",
+  deviceId: "test",
+  onError() {},
+  onConnected() {},
+  onDisconnected() {},
+};
 const scope = { agentId: "agent", conversationId: "conv" };
 const original = {
   ...scope,
@@ -128,6 +139,7 @@ async function admit(
   id: string,
   disposition: "queued" | "started" = "queued",
   origin?: string,
+  recoveryOwner?: IncomingMessage["recoveryOwner"],
 ) {
   const identity = { domain: "input" as const, id };
   const incoming: IncomingMessage = {
@@ -135,6 +147,7 @@ async function admit(
     type: "message",
     messages: [{ role: "user", content: id, otid: id, client_message_id: id }],
     durableInputIdentities: [identity],
+    recoveryOwner,
     mcpOriginatorSuperRunId: origin,
     mcpOriginatorTokenPresent: !!origin,
   };
@@ -356,6 +369,112 @@ test("a scheduled retry rechecks the owner of a replacement turn", async () => {
   await retry();
   expect(probes).toBe(1);
   expect(f.turns.read("agent", "conv")?.recoveryOwner).toBe("sync");
+});
+
+async function startSyncTurn() {
+  const identity = await admit("first", "queued", undefined, "sync");
+  expect((await prepareCommittedQueuedTurn(f.runtime))()).toBeTruthy();
+  const lease = f.runtime.turnLifecycle.begin({
+    origin: "message",
+    workingDirectory: "/",
+  });
+  await authorizeTurnSend(f.runtime, "first");
+  const record = f.turns.read("agent", "conv");
+  expect(record?.recoveryOwner).toBe("sync");
+  return {
+    lease,
+    options: {
+      ...scope,
+      socket: {
+        kind: "local" as const,
+        bufferedAmount: 0,
+        isOpen: () => true,
+        send() {},
+      },
+      turnId: "first",
+      durableInputIdentities: [identity],
+      expectedInterruptedRevision: record?.revision,
+    },
+  };
+}
+
+test.each(["error", "llm_api_error", "max_steps"] as const)(
+  "a sync-owned turn ending in %s releases the next queued input",
+  async (stopReason) => {
+    const { lease, options } = await startSyncTurn();
+    await admit("next");
+    expect(
+      finishListenerTurn(f.runtime, lease, { ...options, stopReason }).finished,
+    ).toBe(true);
+    expect(f.turns.read("agent", "conv")).toBeNull();
+    expect((await prepareCommittedQueuedTurn(f.runtime))()).toBeTruthy();
+    expect(f.turns.read("agent", "conv")?.pendingSend?.otid).toBe("next");
+  },
+);
+
+test("a terminal error cannot erase an outstanding recovery claim", async () => {
+  const claim = { lineageId: "prior", state: "pending" as const };
+  f.turns.write({ ...original, recoveryClaimCompletion: claim });
+  const { lease, options } = await startSyncTurn();
+  expect(
+    finishListenerTurn(f.runtime, lease, { ...options, stopReason: "error" })
+      .finished,
+  ).toBe(true);
+  await reopen();
+  expect(f.turns.read("agent", "conv")?.recoveryClaimCompletion).toMatchObject({
+    ...claim,
+    independentSuccessor: true,
+  });
+});
+
+test("restart retires a finished sync-owned error without resuming the turn", async () => {
+  const { lease, options } = await startSyncTurn();
+  expect(
+    finishListenerTurn(f.runtime, lease, {
+      ...options,
+      stopReason: "error",
+      forgetWork: () => {},
+    }).finished,
+  ).toBe(true);
+  await admit("next");
+  await reopen();
+  expect(f.turns.read("agent", "conv")?.revision).toBe(
+    options.expectedInterruptedRevision,
+  );
+  expect(restoreDurableQueuedInputs(f.listener, f.terminals)).toBe(1);
+  expect((await prepareCommittedQueuedTurn(f.runtime))()).toBeNull();
+  const connection = openListenerConnection({
+    runtime: f.listener,
+    connectionId: connectionOptions.connectionId,
+    writer: { ...options.socket, kind: "runtime" },
+    options: connectionOptions,
+  });
+  markListenerConnectionInitialized(f.listener, connection.id);
+  const dispatched: IncomingMessage[] = [];
+  f.listener.scheduleRestoredQueuePumps = createRestoredQueuePumpWake(
+    f.listener,
+    connectionOptions,
+    async (input) => {
+      dispatched.push(input);
+    },
+  );
+  await recoverRecordedTurns(f.listener, {
+    canRecover: async () => {
+      throw new Error("Unexpected recovery");
+    },
+  });
+  expect(f.turns.read("agent", "conv")).toBeNull();
+  await f.runtime.messageQueue;
+  expect(dispatched).toEqual([]);
+  subscribeListenerConnection(f.listener, connection.id, {
+    agent_id: scope.agentId,
+    conversation_id: scope.conversationId,
+  });
+  await f.runtime.messageQueue;
+  expect(dispatched).toMatchObject([
+    { connectionId: connection.id, messages: [{ otid: "next" }] },
+  ]);
+  expect(f.turns.read("agent", "conv")?.pendingSend?.otid).toBe("next");
 });
 
 test("fresh dequeue waits for ordinary interrupted tool evidence to retire", async () => {
@@ -599,20 +718,11 @@ test.each(["desktop:test", "sandbox:test", "sandbox:per-turn"])(
       isOpen: () => true,
       send() {},
     };
-    const options = {
-      connectionId: "conn-test",
-      connectionName: "test",
-      wsUrl: "ws://localhost",
-      deviceId: "test",
-      onError() {},
-      onConnected() {},
-      onDisconnected() {},
-    };
     const connection = openListenerConnection({
       runtime: listener,
-      connectionId: options.connectionId,
+      connectionId: connectionOptions.connectionId,
       writer: socket,
-      options,
+      options: connectionOptions,
     });
     const previous = {
       LETTA_LISTENER_INSTANCE_ID: process.env.LETTA_LISTENER_INSTANCE_ID,
@@ -641,7 +751,7 @@ test.each(["desktop:test", "sandbox:test", "sandbox:per-turn"])(
       else process.env.LETTA_LISTENER_TURN_RECOVERY = "sync";
       getSpawnerListenerInstanceId();
       let attempts = 0;
-      await restoreConnectionStartup(listener, connection, options, {
+      await restoreConnectionStartup(listener, connection, connectionOptions, {
         startHeartbeat: false,
         emitInitialState: false,
         recoverRecordedWork: (listener, _, scope) =>

@@ -199,11 +199,11 @@ function createRecoveryVisitor(
         terminal();
         return "absent";
       }
-      if (usesSyncTurnRecovery(listener, record) !== !!sync) return "skipped";
-      const deferred = await runJournalExecutor(listener, () =>
+      const outcome = await runJournalExecutor(listener, () =>
         recoverRecord(record, attempt),
       );
-      if (!current() || deferred) return "deferred";
+      if (!current()) return "deferred";
+      if (outcome !== "recovered") return outcome;
       if (!attempt.detached && !store.read(agentId, conversationId)) {
         terminal();
         listener.scheduleRestoredQueuePumps?.(key);
@@ -232,7 +232,7 @@ function createRecoveryVisitor(
     async function recoverRecord(
       record: NonNullable<ReturnType<typeof store.read>>,
       attempt: RecordedRecovery["attempt"],
-    ): Promise<boolean> {
+    ): Promise<RecoveryOutcome> {
       if (record.revision) {
         const scope = {
           agentId: record.agentId,
@@ -245,7 +245,7 @@ function createRecoveryVisitor(
           if (
             hasPreparedInputTerminalRevision(listener, scope, record.revision)
           ) {
-            return true;
+            return "deferred";
           }
         }
         if (
@@ -265,21 +265,25 @@ function createRecoveryVisitor(
                   terminal.owner.interruptedRevision === record.revision,
               ))
         ) {
-          return !store.remove(
+          return store.remove(
             record.agentId,
             record.conversationId,
             record.revision,
-          );
+          )
+            ? "recovered"
+            : "deferred";
         }
       }
+      if (usesSyncTurnRecovery(listener, record) !== !!sync) return "skipped";
       const runtime = getOrCreateScopedRuntime(
         listener,
         record.agentId,
         record.conversationId,
       );
-      return withRecordedRecovery(runtime, (owner) =>
+      const deferred = await withRecordedRecovery(runtime, (owner) =>
         recoverOnRuntime(runtime, record, owner, attempt),
       );
+      return deferred ? "deferred" : "recovered";
     }
     async function recoverOnRuntime(
       runtime: ConversationRuntime,
@@ -383,8 +387,7 @@ function createRecoveryVisitor(
           if (outcome === "changed") {
             const fresh = store.read(record.agentId, record.conversationId);
             if (!fresh) return false;
-            if (usesSyncTurnRecovery(listener, fresh) !== !!sync) return true;
-            return recoverRecord(fresh, attempt);
+            return (await recoverRecord(fresh, attempt)) !== "recovered";
           }
         }
         const pending = await recoverPendingCompletion(context);

@@ -505,7 +505,9 @@ export function forgetListenerWork(
       if (
         current &&
         (current?.revision ?? null) === expectedRevision &&
-        (current.teleport || current.teleportId)
+        (current.teleport ||
+          current.teleportId ||
+          current.recoveryClaimCompletion)
       ) {
         return;
       }
