@@ -4,6 +4,7 @@ import {
   confirmProcessExit,
   STDOUT_EXIT_GRACE_MS,
 } from "@/utils/confirm-process-exit";
+import { readString } from "./codex-app-server-payloads";
 import {
   codexServerRequestReply,
   type JsonRpcMessage,
@@ -97,6 +98,14 @@ export class CodexAppServerClient {
       capabilities: null,
     });
     this.notify("initialized", {});
+  }
+
+  async readReasoningSummary(cwd: string): Promise<string> {
+    const result = await this.requestOptional("config/read", {
+      cwd,
+      includeLayers: false,
+    });
+    return readString(result?.config, "model_reasoning_summary") ?? "auto";
   }
 
   request(

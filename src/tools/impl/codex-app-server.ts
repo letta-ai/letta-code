@@ -505,10 +505,10 @@ async function createSession(
     const method = resumeThreadId ? "thread/resume" : "thread/start";
     const params = {
       model: options.model,
-      config:
-        reasoningEffort === undefined
-          ? undefined
-          : { model_reasoning_effort: reasoningEffort },
+      config: {
+        "features.concurrent_reasoning_summaries": true,
+        model_reasoning_effort: reasoningEffort,
+      },
       developerInstructions:
         withCommandPolicyNotice(options.mcpReminder) || undefined,
       ...(resumeThreadId
@@ -636,12 +636,12 @@ async function startTurnAttempt(
     threadId: session.threadId,
     input,
     effort: listeners.reasoningEffort,
+    summary: await session.client.readReasoningSummary(session.cwd),
     cwd: session.cwd,
     approvalPolicy: "never",
     sandboxPolicy: { type: "dangerFullAccess" },
   });
-  const turn = asRecord(response.turn);
-  const turnId = readString(turn, "id");
+  const turnId = readString(response.turn, "id");
   if (!turnId) throw new Error("Codex app-server returned no native turn ID");
   const outcome = new Promise<TurnOutcome>((resolve) => {
     session.activeTurnId = turnId;

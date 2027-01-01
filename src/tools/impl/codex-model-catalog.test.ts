@@ -366,6 +366,7 @@ test.each(["saved", "default"])(
       retry.requests.find((r) => r.method === "thread/resume")?.params,
     ).toEqual({
       threadId: "existing",
+      config: { "features.concurrent_reasoning_summaries": true },
       model: retry.resumedModel ?? model.model,
     });
     expect(server.requests).toHaveLength(1);
