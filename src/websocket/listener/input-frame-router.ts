@@ -18,6 +18,7 @@ import type {
   ListenerConnectionId,
 } from "@/websocket/listener/types";
 import { inlineToolOwner } from "./connection";
+import { supportsTurnRecoveryOwner } from "./identity";
 import {
   createIncomingMessage,
   dispatchInboundMessageWhenReady,
@@ -183,6 +184,19 @@ async function routeScopedInputFrame(
   if (runtime !== getActiveRuntime() || runtime.intentionallyClosed) {
     logV2Command(opts, "Dropping input: runtime mismatch or closed");
     acknowledgeInput(false, "Runtime is no longer active");
+    return;
+  }
+  if (
+    parsed.recovery_owner === "sync" &&
+    (!supportsTurnRecoveryOwner(runtime) ||
+      connectionId !== runtime.connectionId ||
+      !parsed.runtime.agent_id ||
+      parsed.payload.kind !== "create_message")
+  ) {
+    acknowledgeInput(
+      false,
+      "Sync recovery requires a new turn on the paired journal listener",
+    );
     return;
   }
   const gateInputOriginatorAdmission = async (): Promise<boolean> => {

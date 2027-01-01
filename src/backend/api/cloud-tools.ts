@@ -6,8 +6,10 @@ import {
 import { z } from "zod";
 import { resolveBackendMode } from "@/backend/backend-mode";
 import { getRuntimeContext } from "@/runtime-context";
+import { debugLog } from "@/utils/debug";
 import { getClient } from "./client";
 import {
+  CLOUD_TOOL_LIST_OPTIONS,
   CLOUD_TOOL_LIST_PATH,
   type CloudToolCatalogs,
   getCloudToolCatalog,
@@ -17,7 +19,7 @@ import {
   resolveMcpOriginatorToken,
 } from "./mcp-originator-resolver";
 import { createMcpSubprocessBrokerClient } from "./mcp-subprocess-client";
-import type { UnifiedMcpClient } from "./unified-mcp";
+import { type UnifiedMcpClient, withMcpTimeout } from "./unified-mcp";
 
 export const cloudToolServerNameSchema = z
   .string()
@@ -92,13 +94,34 @@ export async function listCloudTools(
   client: UnifiedMcpClient,
 ): Promise<CloudToolCatalog> {
   const { serverName, instructions, tools } = catalogSchema.parse(
-    await client.post(CLOUD_TOOL_LIST_PATH, { body: {} }),
+    await client.post(CLOUD_TOOL_LIST_PATH, {
+      ...CLOUD_TOOL_LIST_OPTIONS,
+      body: {},
+    }),
   );
   return {
     serverName,
     instructions,
     tools: ListToolsResultSchema.parse({ tools }).tools,
   };
+}
+
+export async function discoverCloudTools(
+  env: NodeJS.ProcessEnv = process.env,
+  client?: UnifiedMcpClient,
+): Promise<CloudToolCatalog | null> {
+  try {
+    return await withMcpTimeout(
+      client
+        ? listCloudTools(client)
+        : getCloudToolsClient(env).then(listCloudTools),
+      CLOUD_TOOL_LIST_OPTIONS.timeout,
+      "Cloud tool discovery",
+    );
+  } catch {
+    debugLog("mcp", "Cloud tool discovery unavailable");
+    return null;
+  }
 }
 
 export async function callCloudTool(

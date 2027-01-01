@@ -256,6 +256,72 @@ describe("Codex app-server lifecycle", () => {
     ).toHaveLength(1);
   });
 
+  test.each([true, false])(
+    "probes while MCP discovery is pending and applies servers only to the worker (trace accepted: %p)",
+    async (accepted) => {
+      const probe = new FakeCodexTransport();
+      probe.configRead = { config: {} };
+      const worker = new FakeCodexTransport();
+      const probed = Promise.withResolvers<void>();
+      const discovered = Promise.withResolvers<void>();
+      const launches: string[][] = [];
+      const turn = startCodexTurn(
+        {
+          prompt: "work",
+          parentAgentId: "parent",
+          cwd: "/repo",
+          traceContext: {
+            parent_agent_id: "parent",
+            parent_conversation_id: "conversation",
+            task_id: "task",
+          },
+        },
+        {
+          env: { CODEX_HOME: "/repo/.codex" },
+          discoverMcpServers: async () => {
+            await discovered.promise;
+            return {
+              browser: null,
+              cloud: {
+                name: "example",
+                command: "letta",
+                args: ["mcp", "serve"],
+                transport: "stdio",
+              },
+            };
+          },
+          createTransport: ({ configArgs }) => {
+            launches.push(configArgs ?? []);
+            return launches.length === 1
+              ? probe.transport()
+              : worker.transport();
+          },
+          createTrace: async () => {
+            probed.resolve();
+            if (!accepted) return undefined;
+            return {
+              url: "http://localhost:1234",
+              baseUrl: "https://example.com",
+              setSessionId: () => {},
+              close: async () => {},
+            };
+          },
+        },
+      );
+      await probed.promise;
+      expect(launches).toEqual([[]]);
+      discovered.resolve();
+      const handle = await turn;
+      expect(probe.killed).toBe(true);
+      expect(launches[1]).toContain('mcp_servers.example.args=["mcp","serve"]');
+      expect(launches[1]?.includes('model_provider="letta_trace"')).toBe(
+        accepted,
+      );
+      worker.complete();
+      expect((await handle.completion).success).toBe(true);
+    },
+  );
+
   test("rejects a signed-out account before a pending trace config read", async () => {
     const fake = new FakeCodexTransport();
     fake.account = { account: null, requiresOpenaiAuth: true };

@@ -259,25 +259,40 @@ export function buildExternalCodingAgentMcpReminder(
 export async function resolveExternalCodingAgentMcpReminder(
   parentAgentId: string,
   mcp: ExternalCodingAgentMcpOptions | undefined,
-  deps: McpServersReminderDependencies = {},
+  deps: McpServersReminderDependencies & { signal?: AbortSignal } = {},
 ): Promise<string | undefined> {
   if (mcp?.inherit === false) return undefined;
-  const scopeAgentId = await getMcpScopeAgentId(
-    parentAgentId,
-    undefined,
-    deps.lookupParentAgent,
-  );
+  const { signal } = deps;
+  signal?.throwIfAborted();
+  const deadline = Promise.withResolvers<null>();
+  const abort = () => deadline.reject(signal?.reason);
+  signal?.addEventListener("abort", abort, { once: true });
+  const timeoutMs = 5_000;
+  const timer = setTimeout(() => deadline.resolve(null), timeoutMs);
   let inventory: ExternalCodingAgentMcpEntry[];
   try {
-    ({ entries: inventory } = await listMcpServersForAgent(
-      scopeAgentId,
-      createSharedReminderState(),
-      deps,
-      5_000,
-    ));
-  } catch (error) {
-    debugLog("mcp", "Failed to load worker MCP inventory: %s", error);
-    return buildMcpServersReminderText(null);
+    const scopeAgentId = await Promise.race([
+      getMcpScopeAgentId(parentAgentId, undefined, deps.lookupParentAgent),
+      deadline.promise,
+    ]);
+    if (scopeAgentId === null) return buildMcpServersReminderText(null);
+    const result = await Promise.race([
+      listMcpServersForAgent(
+        scopeAgentId,
+        createSharedReminderState(),
+        deps,
+        timeoutMs,
+      ).catch((error) => {
+        debugLog("mcp", "Failed to load worker MCP inventory: %s", error);
+        return null;
+      }),
+      deadline.promise,
+    ]);
+    if (!result) return buildMcpServersReminderText(null);
+    inventory = result.entries;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
   }
   return buildExternalCodingAgentMcpReminder(
     selectExternalCodingAgentMcpEntries(inventory, mcp?.servers),
@@ -616,15 +631,18 @@ export interface ExternalWorkerResumeEnvDependencies
 export async function buildExternalWorkerResumeEnv(
   options: Pick<
     ExternalCodingAgentRunOptions,
-    "parentAgentId" | "actingUserId"
+    "parentAgentId" | "actingUserId" | "signal"
   >,
   deps: ExternalWorkerResumeEnvDependencies = {},
 ): Promise<ExternalWorkerLaunchEnv> {
   const mcpReminder = await (
     deps.resolveMcpReminder ??
     ((parentAgentId: string) =>
-      resolveExternalCodingAgentMcpReminder(parentAgentId, undefined))
+      resolveExternalCodingAgentMcpReminder(parentAgentId, undefined, {
+        signal: options.signal,
+      }))
   )(options.parentAgentId).catch(() => undefined);
+  options.signal?.throwIfAborted();
   return buildExternalWorkerLaunchEnv({ ...options, mcpReminder }, deps);
 }
 

@@ -4,7 +4,10 @@ import type { SubagentLifecycle } from "@/agent/subagents/lifecycle";
 import { getBlockedCommands } from "@/permissions/org-command-policy";
 import { withNativeCliPath } from "@/utils/native-cli-env";
 import { discoverBrowserBridgeConfig } from "./browser-bridge-config";
-import { codexMcpConfigArgs, discoverMcpServers } from "./cloud-tools-config";
+import {
+  discoverCodexMcpConfig,
+  type discoverMcpServers,
+} from "./cloud-tools-config";
 import { CodexAppServerClient } from "./codex-app-server-client";
 import {
   asRecord,
@@ -47,7 +50,11 @@ import {
   prepareCodexPolicyHome,
   withCommandPolicyNotice,
 } from "./external-command-policy";
-import { traceCodexLaunch } from "./external-llm-trace-launch";
+import {
+  assertCodexSignedIn,
+  codexTraceEnabled,
+  traceCodexLaunch,
+} from "./external-llm-trace-launch";
 import { updateExternalTraceTask } from "./external-llm-trace-session";
 import {
   type ExternalTextListener,
@@ -146,6 +153,7 @@ export interface CodexMessageReceipt {
 
 export interface CodexAppServerDependencies {
   createTransport?: CodexTransportFactory;
+  discoverMcpServers?: typeof discoverMcpServers;
   createTrace?: typeof import("./external-llm-trace-session").createTraceSession;
   env?: NodeJS.ProcessEnv;
   idleTimeoutMs?: number;
@@ -157,6 +165,7 @@ const sessionCreations = new SessionCreations<CodexSession>();
 const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
 
 export { listCodexModels } from "./codex-model-catalog";
+export { CODEX_NOT_SIGNED_IN_ERROR } from "./external-llm-trace-launch";
 
 function failSession(session: CodexSession, error: Error): void {
   clearIdleSessionCleanup(session);
@@ -389,18 +398,6 @@ function scheduleIdleSessionCleanup(session: CodexSession): void {
   session.idleTimer.unref?.();
 }
 
-export const CODEX_NOT_SIGNED_IN_ERROR =
-  "Codex is not signed in. Run `codex login` on this computer.";
-
-async function assertCodexSignedIn(client: CodexAppServerClient) {
-  const result = await client.requestOptional("account/read", {
-    refreshToken: false,
-  });
-  if (result?.account == null && result?.requiresOpenaiAuth === true)
-    throw new Error(CODEX_NOT_SIGNED_IN_ERROR);
-  return result;
-}
-
 async function createSession(
   options: CodexTurnOptions,
   deps: CodexAppServerDependencies,
@@ -453,37 +450,43 @@ async function createSession(
     client?.dispose();
   };
   const connect = async () => {
-    if (!deps.createTransport) {
-      const servers = await discoverMcpServers(env);
-      browserConfig = JSON.stringify(servers.browser);
-      const { ELECTRON_RUN_AS_NODE: _, ...browserEnv } =
-        servers.browser?.env ?? {};
-      Object.assign(env, browserEnv);
-      mcpConfigArgs = await codexMcpConfigArgs(servers, env, cwd);
-    }
-    client = await makeClient(mcpConfigArgs);
-    await client.initialize();
-    signal?.throwIfAborted();
-    const launched = await traceCodexLaunch(
-      deps.createTransport && !deps.createTrace
+    const discovery =
+      deps.createTransport && !deps.discoverMcpServers
         ? undefined
-        : options.traceContext,
-      env,
-      client,
-      assertCodexSignedIn(client),
-      resumeThreadId,
-      deps.createTrace,
-    );
-    if (launched) {
-      client.dispose();
-      trace = launched;
-      if (signal?.aborted) {
-        closeTrace();
-        return client;
-      }
-      client = await makeClient([...mcpConfigArgs, ...launched.args]);
+        : discoverCodexMcpConfig(env, cwd, deps.discoverMcpServers);
+    const context =
+      (!deps.createTransport || deps.createTrace) && codexTraceEnabled(env)
+        ? options.traceContext
+        : undefined;
+    if (context) {
+      client = await makeClient([]);
       await client.initialize();
+      signal?.throwIfAborted();
+      const launched = await traceCodexLaunch(
+        context,
+        env,
+        client,
+        resumeThreadId,
+        deps.createTrace,
+      );
+      if (launched) {
+        client.dispose();
+        client = undefined;
+        trace = launched;
+        if (signal?.aborted) closeTrace();
+      }
     }
+    const mcp = discovery && (await discovery);
+    signal?.throwIfAborted();
+    browserConfig = mcp?.browserConfig;
+    mcpConfigArgs = mcp?.args ?? [];
+    if (client && !mcpConfigArgs.length) return client;
+    client?.dispose();
+    pendingNotifications.length = 0;
+    Object.assign(env, mcp?.browserEnv);
+    client = await makeClient([...mcpConfigArgs, ...(trace?.args ?? [])]);
+    await client.initialize();
+    if (!context) await assertCodexSignedIn(client);
     return client;
   };
   signal?.addEventListener("abort", abort, { once: true });

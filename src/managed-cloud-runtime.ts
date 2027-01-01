@@ -1,6 +1,6 @@
 export const MANAGED_CLOUD_RUNTIME_ENV = "LETTA_MANAGED_CLOUD_RUNTIME";
 
-const CLOUD_SANDBOX_LISTENER_PREFIX = "sandbox:";
+export const CLOUD_SANDBOX_LISTENER_PREFIX = "sandbox:";
 
 export function markManagedCloudRuntimeFromListenerIdentity(
   listenerInstanceId: string,

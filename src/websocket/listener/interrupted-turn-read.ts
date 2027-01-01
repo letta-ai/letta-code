@@ -1,4 +1,5 @@
 import { usesDurableTurns } from "@/websocket/listener/state/turn-directories";
+import { usesSyncTurnRecovery } from "./identity";
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
 import type { ConversationRuntime } from "./types";
 
@@ -15,6 +16,16 @@ export function readInterruptedTurn(
         recoveryLineageId,
       )
     : store.read(runtime.agentId, runtime.conversationId);
+}
+
+export function requiresSyncRecovery(runtime: ConversationRuntime): boolean {
+  const { listener } = runtime;
+  return usesSyncTurnRecovery(
+    listener,
+    listener.acceptedInputDispositionLedger?.journal
+      ? readInterruptedTurn(runtime)
+      : undefined,
+  );
 }
 
 export function readInterruptedTurnAuthorityRevision(

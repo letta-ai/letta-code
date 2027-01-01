@@ -3,10 +3,12 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   cloudToolServerNameSchema,
-  getCloudToolsClient,
-  listCloudTools,
+  discoverCloudTools,
 } from "@/backend/api/cloud-tools";
-import type { UnifiedMcpClient } from "@/backend/api/unified-mcp";
+import {
+  type UnifiedMcpClient,
+  withMcpTimeout,
+} from "@/backend/api/unified-mcp";
 import type { StdioMcpServerConfig } from "@/mcp-client";
 import { debugLog } from "@/utils/debug";
 import {
@@ -20,36 +22,19 @@ export async function discoverCloudToolsConfig(
   env: NodeJS.ProcessEnv = process.env,
   client?: UnifiedMcpClient,
 ): Promise<StdioMcpServerConfig | null> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const catalog = await Promise.race([
-      (async () =>
-        listCloudTools(client ?? (await getCloudToolsClient(env))))(),
-      new Promise<null>((resolve) => {
-        timer = setTimeout(() => {
-          debugLog("mcp", "Cloud tool discovery timed out after 3 seconds");
-          resolve(null);
-        }, 3_000);
-      }),
-    ]);
-    if (!catalog?.tools.length) return null;
-    const invocation = resolveLettaInvocation(env) ?? {
-      command: "letta",
-      args: [],
-    };
-    return {
-      name: catalog.serverName,
-      transport: "stdio",
-      command: invocation.command,
-      args: [...invocation.args, "mcp", "serve"],
-      env: getMcpRelayEnv(env, electronRunAsNodeEnv(invocation.command)),
-    };
-  } catch {
-    debugLog("mcp", "Cloud tool discovery unavailable");
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
+  const catalog = await discoverCloudTools(env, client);
+  if (!catalog?.tools.length) return null;
+  const invocation = resolveLettaInvocation(env) ?? {
+    command: "letta",
+    args: [],
+  };
+  return {
+    name: catalog.serverName,
+    transport: "stdio",
+    command: invocation.command,
+    args: [...invocation.args, "mcp", "serve"],
+    env: getMcpRelayEnv(env, electronRunAsNodeEnv(invocation.command)),
+  };
 }
 
 export async function discoverMcpServers(env: NodeJS.ProcessEnv) {
@@ -182,4 +167,27 @@ export async function codexMcpConfigArgs(
         : []),
     ];
   });
+}
+
+export async function discoverCodexMcpConfig(
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+  discover = discoverMcpServers,
+) {
+  const load = async () => {
+    const servers = await discover(env);
+    const { ELECTRON_RUN_AS_NODE: _, ...browserEnv } =
+      servers.browser?.env ?? {};
+    return {
+      browserEnv,
+      browserConfig: JSON.stringify(servers.browser),
+      args: await codexMcpConfigArgs(servers, env, cwd),
+    };
+  };
+  try {
+    return await withMcpTimeout(load(), 5_000, "Worker MCP configuration");
+  } catch {
+    debugLog("mcp", "Worker MCP configuration unavailable");
+    return undefined;
+  }
 }
