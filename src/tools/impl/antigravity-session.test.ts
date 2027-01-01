@@ -13,12 +13,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   clearAllSubagents,
+  clearSubagentsByIds,
   registerSubagent,
   updateSubagent,
 } from "@/agent/subagent-state";
 import { updateCommandPolicy } from "@/permissions/org-command-policy";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { withFakeAgy } from "@/test-utils/antigravity-fixture";
+import { clearPendingMessages } from "@/utils/message-queue-bridge";
 import { handleSubagentStopCommand } from "@/websocket/listener/commands/subagent-control";
 import { createRuntime } from "@/websocket/listener/lifecycle";
 import { createConversationRuntime } from "@/websocket/listener/runtime";
@@ -29,7 +31,7 @@ import {
   sendAntigravityMessage,
 } from "./antigravity-session";
 import { persistNativeSessionOwner } from "./native-session-owner";
-import { backgroundTasks } from "./process_manager";
+import { backgroundTasks, clearBackgroundTaskCleanup } from "./process_manager";
 import { handoff } from "./subagent-tools";
 
 test("a different agent cannot resume or enqueue a turn on an owned Antigravity conversation", async () => {
@@ -620,9 +622,16 @@ test.skipIf(process.platform === "win32")(
         const taskId = receipt.content.match(/task ID: (\S+)/)?.[1];
         if (!taskId) throw new Error(receipt.content);
         const task = backgroundTasks.get(taskId);
-        await task?.completion;
-        expect(task?.status).toBe("completed");
-        backgroundTasks.delete(taskId);
+        if (!task) throw new Error(receipt.content);
+        try {
+          await task.completion;
+          expect(task.status).toBe("completed");
+        } finally {
+          clearPendingMessages();
+          clearBackgroundTaskCleanup(taskId);
+          backgroundTasks.delete(taskId);
+          clearSubagentsByIds([task.subagentId]);
+        }
         expect(await readFile(join(cwd, "contents-probe"), "utf8")).toContain(
           "Use probe.",
         );
