@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import type { SubagentResult } from "@/agent/subagents";
 import {
@@ -33,6 +33,7 @@ import type {
   ClaudeTurnOptions,
   ClaudeSession as StreamSession,
 } from "./claude-stream-session-types";
+import { isToolUse, reportText } from "./claude-stream-text";
 import { discoverMcpServers, nativeMcpServers } from "./cloud-tools-config";
 import { resolveBlockedExecutableMap } from "./external-command-policy";
 import { traceClaudeLaunch } from "./external-llm-trace-launch";
@@ -161,25 +162,10 @@ function readRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-function reportText(
-  session: ClaudeSession,
-  message: { id?: unknown; stop_reason?: unknown } | undefined,
-  type: "thinking" | "text",
-  text: unknown,
-): void {
-  if (typeof text !== "string" || !text.trim()) return;
-  const messageId = message?.id;
-  if (typeof messageId === "string") {
-    const key = `${messageId}\u0000${type}\u0000${createHash("sha256").update(text).digest("hex")}`;
-    if (session.seenTextBlocks.has(key)) return;
-    session.seenTextBlocks.add(key);
-  }
-  if (type === "thinking") emitProgress(session.onReasoning, text);
-  else if (message?.stop_reason === "end_turn")
-    emitProgress(session.onText, text, "final_answer");
-  else if (message?.stop_reason === "tool_use")
-    emitProgress(session.onText, text, "commentary");
-  else emitProgress(session.onText, text);
+function streamParent(value: Record<string, unknown>) {
+  return typeof value.parent_tool_use_id === "string"
+    ? value.parent_tool_use_id
+    : "";
 }
 
 function handleStreamEvent(
@@ -188,10 +174,7 @@ function handleStreamEvent(
 ): void {
   const event = readRecord(value.event);
   if (!event) return;
-  const parent =
-    typeof value.parent_tool_use_id === "string"
-      ? value.parent_tool_use_id
-      : "";
+  const parent = streamParent(value);
   if (event.type === "message_start") {
     markTurnStarted(session);
     session.streams.delete(parent);
@@ -205,9 +188,11 @@ function handleStreamEvent(
     stream.stop_reason ??= readRecord(event.delta)?.stop_reason;
   if (event.type === "message_stop") {
     session.streams.delete(parent);
-    if (stream)
-      for (const block of stream.blocks.values())
-        if (block.complete) reportText(session, stream, block.type, block.text);
+    if (!stream) return;
+    for (const block of stream.blocks.values())
+      if (block.complete) reportText(session, stream, block.type, block.text);
+    for (const text of stream.deferredText ?? [])
+      reportText(session, stream, "text", text);
     return;
   }
   const { index } = event;
@@ -221,11 +206,8 @@ function handleStreamEvent(
     ? readRecord(event.content_block)
     : readRecord(event.delta);
   if (!part) return;
-  if (
-    part.type === "tool_use" ||
-    part.type === "server_tool_use" ||
-    part.type === "mcp_tool_use"
-  ) {
+  if (isToolUse(part.type)) {
+    if (stream) stream.stop_reason ??= "tool_use";
     if (typeof part.id === "string" && typeof part.name === "string")
       session.lifecycle.handle({ type: "model_output" });
     return;
@@ -252,13 +234,27 @@ function handleAssistant(
   value: Record<string, unknown>,
 ): void {
   const message = readRecord(value.message);
-  const content = message?.content;
-  if (!Array.isArray(content)) return;
+  if (!message || !Array.isArray(message.content)) return;
+  const content = message.content;
+  const current = session.streams.get(streamParent(value));
+  const stream = current?.id === message.id ? current : undefined;
+  const stopReason = content.some((block) => isToolUse(readRecord(block)?.type))
+    ? "tool_use"
+    : (message.stop_reason ?? stream?.stop_reason);
+  if (stream) stream.stop_reason = stopReason;
+  const source = { id: message.id, stop_reason: stopReason };
   for (const entry of content) {
     const block = readRecord(entry);
     if (!block) continue;
+    if (block.type === "text" && stream && stopReason == null) {
+      if (typeof block.text === "string") {
+        stream.deferredText ??= new Set();
+        stream.deferredText.add(block.text);
+      }
+      continue;
+    }
     if (block.type === "text" || block.type === "thinking") {
-      reportText(session, message, block.type, block[block.type]);
+      reportText(session, source, block.type, block[block.type]);
       continue;
     }
     if (typeof block.type === "string" && block.type.endsWith("_tool_result")) {
@@ -266,9 +262,7 @@ function handleAssistant(
       continue;
     }
     if (
-      (block.type !== "tool_use" &&
-        block.type !== "server_tool_use" &&
-        block.type !== "mcp_tool_use") ||
+      !isToolUse(block.type) ||
       typeof block.id !== "string" ||
       typeof block.name !== "string" ||
       session.seenToolCallIds.has(block.id)
@@ -602,11 +596,7 @@ async function launchSession(
           value.subtype === "compact_boundary" ||
           value.subtype === "api_retry"
         ) {
-          session.streams.delete(
-            typeof value.parent_tool_use_id === "string"
-              ? value.parent_tool_use_id
-              : "",
-          );
+          session.streams.delete(streamParent(value));
           debugLog("claude", "Claude Code %s", value.subtype);
         } else if (
           value.subtype === "status" &&

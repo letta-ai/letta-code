@@ -52,7 +52,15 @@ function recordRemoteRunProgress(
   state: ExecutionState,
   subagentId: string,
 ): void {
-  for (const message of messages) {
+  const lastStep = messages.findLastIndex(
+    ({ message_type }) =>
+      message_type === "tool_call_message" ||
+      message_type === "approval_request_message" ||
+      message_type === "tool_return_message" ||
+      message_type === "reasoning_message" ||
+      message_type === "assistant_message",
+  );
+  for (const [index, message] of messages.entries()) {
     if (
       message.message_type === "tool_call_message" ||
       message.message_type === "approval_request_message"
@@ -83,10 +91,17 @@ function recordRemoteRunProgress(
           { at: message.date, key: `${message.id}:notification` },
         );
       }
-    } else if (message.message_type === "assistant_message") {
+    } else if (
+      message.message_type === "assistant_message" &&
+      index < lastStep
+    ) {
       recordTaskEvent(
         subagentId,
-        { type: "text", text: messageText(message.content) },
+        {
+          type: "text",
+          text: messageText(message.content),
+          phase: "commentary",
+        },
         { at: message.date, key: `${message.id}:assistant` },
       );
     }
