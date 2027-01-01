@@ -127,8 +127,19 @@ export class QueueRuntime {
       this.safeCallback("onEnqueued", item, this.store.length);
       return item;
     }
-    if (this.isFull) return null;
+    return this.isFull ? null : this.append(input);
+  }
 
+  enqueueLocalEvent(
+    input: Extract<
+      QueueItemInput,
+      { kind: "task_notification" | "mod_continue" }
+    >,
+  ): QueueItem {
+    return this.enqueue(input) ?? this.append(input);
+  }
+
+  private append(input: QueueItemInput): QueueItem {
     const item = this.makeItem(input);
     this.store.push(item);
     this.safeCallback("onEnqueued", item, this.store.length);

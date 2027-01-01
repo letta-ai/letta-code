@@ -158,7 +158,7 @@ export function installProcessEventRouting(params: {
     );
     if (!targetRuntime?.queueRuntime) return;
 
-    targetRuntime.queueRuntime.enqueue({
+    targetRuntime.queueRuntime.enqueueLocalEvent({
       kind: "task_notification",
       source: "task_notification",
       text: queuedMessage.text,
@@ -168,10 +168,7 @@ export function installProcessEventRouting(params: {
       agentId: agentId ?? undefined,
       conversationId:
         queuedMessage.conversationId ?? targetRuntime.conversationId,
-    } as Omit<
-      import("@/queue/queue-runtime").TaskNotificationQueueItem,
-      "id" | "enqueuedAt"
-    >);
+    });
     scheduleQueuePump(targetRuntime, processTransport, opts, processQueuedTurn);
   });
 
