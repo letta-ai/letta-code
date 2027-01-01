@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -8,22 +9,24 @@ import { ACTING_USER_ID_ENV } from "@/agent/acting-user";
 import type { SubagentResult } from "@/agent/subagents";
 import { getCurrentSubagentDepth } from "@/agent/subagents/subagent-depth";
 import { spawnManagedWorkloadProcess } from "@/agent/subagents/subagent-process";
+import { withMcpTimeout } from "@/backend/api/unified-mcp";
+import { permissionMode } from "@/permissions/mode";
+import { isCommandPolicyProtectionActive } from "@/permissions/org-command-policy";
+import { isFilePolicyProtectionActive } from "@/permissions/org-file-policy";
 import {
   getRuntimeActingUserAttribution,
   getRuntimeContext,
 } from "@/runtime-context";
+import { settingsManager } from "@/settings-manager";
 import { scrubSecretsFromString } from "@/tools/secret-substitution";
 import { electronRunAsNodeEnv } from "@/utils/letta-cli-launcher";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
 import { discoverMcpServers, nativeMcpServers } from "./cloud-tools-config";
+import { createCursorProgress } from "./cursor-progress";
 import type { CursorWorkerEvent, CursorWorkerStart } from "./cursor-worker";
 import { withCommandPolicyNotice } from "./external-command-policy";
-import {
-  type ExternalToolCallListener,
-  type ExternalWorkerListeners,
-  parseToolInput,
-} from "./external-tool-call";
+import type { ExternalWorkerListeners } from "./external-tool-call";
 import { withExternalWorkerSessionId } from "./external-worker-session-prompt";
 
 import {
@@ -31,8 +34,7 @@ import {
   readNativeSessionOwner,
 } from "./native-session-owner";
 
-interface CursorTurnOptions
-  extends Pick<ExternalWorkerListeners, "onText" | "onReasoning"> {
+interface CursorTurnOptions extends ExternalWorkerListeners {
   prompt: string;
   parentAgentId: string;
   parentConversationId?: string;
@@ -46,7 +48,6 @@ interface CursorTurnOptions
   resumeSessionId?: string;
   sessionName?: string;
   onStarted?: (sessionId: string) => void;
-  onToolCall?: ExternalToolCallListener;
 }
 
 interface ActiveTurn {
@@ -60,7 +61,7 @@ const queued = new Map<
   string,
   { completion: Promise<SubagentResult>; started: boolean }
 >();
-const followupControllers = new Set<AbortController>();
+let shutdown = new AbortController();
 const locks = new Map<string, Promise<unknown>>();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -107,21 +108,40 @@ export async function runCursorTurn(
 ): Promise<SubagentResult> {
   const id = options.resumeSessionId ?? randomUUID();
   const startedAt = Date.now();
-  const redact = (text: string) =>
-    scrubSecretsFromString(text, {
-      ...secrets,
-      ...(env.CURSOR_API_KEY ? { CURSOR_API_KEY: env.CURSOR_API_KEY } : {}),
-    });
+  const sensitive = {
+    ...secrets,
+    ...(env.CURSOR_API_KEY ? { CURSOR_API_KEY: env.CURSOR_API_KEY } : {}),
+  };
+  const redact = (text: string) => scrubSecretsFromString(text, sensitive);
   const base = {
     agentId: `cursor_${id}`,
     runtimeSessionId: id,
     model: options.model,
   };
-  let sessionKey: string | undefined;
-  let active: ActiveTurn | undefined;
+  const lifetime = new AbortController();
+  const signal = options.signal
+    ? AbortSignal.any([lifetime.signal, options.signal])
+    : lifetime.signal;
+  let steer: ActiveTurn["steer"] = async () => false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timeout: string | undefined;
+  const watch = (ms: number, message: string) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timeout = message;
+      lifetime.abort();
+    }, ms);
+  };
+  const failure = (error: unknown): SubagentResult => ({
+    ...base,
+    success: false,
+    report: "",
+    error: redact(error instanceof Error ? error.message : String(error)),
+    durationMs: Date.now() - startedAt,
+  });
   try {
     options.signal?.throwIfAborted();
-    sessionKey = key(options, id);
+    const sessionKey = key(options, id);
     if (sessions.has(sessionKey))
       throw new Error("Cursor session already has an active turn");
     if (!env.CURSOR_API_KEY)
@@ -147,7 +167,83 @@ export async function runCursorTurn(
     });
     if (readNativeSessionOwner("cursor", id)?.agentId !== options.parentAgentId)
       throw new Error("Cursor session does not belong to this agent");
-    const lifetime = new AbortController();
+    const stateDir = join(
+      resolveGlobalConfigDir(),
+      "cursor-sessions",
+      sessionKey,
+    );
+    const completion = execute(stateDir)
+      .catch(failure)
+      .finally(() => {
+        clearTimeout(timer);
+        sessions.delete(sessionKey);
+      });
+    sessions.set(sessionKey, {
+      completion,
+      steer: (prompt) => steer(prompt),
+      interrupt: async () => {
+        lifetime.abort();
+        await completion;
+      },
+    });
+    return completion;
+  } catch (error) {
+    return failure(error);
+  }
+
+  async function execute(stateDir: string): Promise<SubagentResult> {
+    const stored:
+      | Pick<
+          CursorWorkerStart,
+          "cwd" | "model" | "reasoningEffort" | "cloudSkillRepositories"
+        >
+      | undefined = options.resumeSessionId
+      ? JSON.parse(
+          await readFile(join(stateDir, "config.json"), {
+            encoding: "utf8",
+            signal,
+          }),
+        )
+      : undefined;
+    const cwd = stored?.cwd ?? options.cwd;
+    const model = options.model ?? stored?.model;
+    if (!model) throw new Error("Cursor session is missing its model");
+    base.model = model;
+    signal.throwIfAborted();
+    const discovery = await withMcpTimeout(
+      discoverMcpServers(env),
+      5_000,
+      "Cursor MCP configuration",
+    );
+    signal.throwIfAborted();
+    const context = getRuntimeContext();
+    const command: CursorWorkerStart = {
+      type: "start",
+      sessionId: id,
+      resume: !!options.resumeSessionId,
+      stateDir,
+      cwd,
+      trusted: settingsManager.isWorkspaceTrusted(cwd),
+      unrestricted:
+        (context?.permissionMode ?? permissionMode.getMode()) ===
+          "unrestricted" &&
+        !context?.workspaceSandbox &&
+        !isCommandPolicyProtectionActive() &&
+        !isFilePolicyProtectionActive(),
+      parentAgentId: options.parentAgentId,
+      cloudSkillRepositories:
+        stored?.cloudSkillRepositories ?? options.cloudSkillRepositories,
+      model,
+      reasoningEffort: options.reasoningEffort ?? stored?.reasoningEffort,
+      mcpServers: nativeMcpServers(discovery, "cursor"),
+      reminder: withCommandPolicyNotice(options.mcpReminder),
+      prompt: options.resumeSessionId
+        ? options.prompt
+        : withExternalWorkerSessionId(options.prompt, id),
+      name: options.sessionName,
+    };
+    const start = JSON.stringify(command);
+    const progress = createCursorProgress(options, sensitive);
     const actor =
       options.actingUserId !== undefined
         ? options.actingUserId
@@ -156,14 +252,12 @@ export async function runCursorTurn(
     if (typeof actor === "string") workerEnv[ACTING_USER_ID_ENV] = actor;
     else if (actor === null || getRuntimeContext()?.suppressActingUserFallback)
       delete workerEnv[ACTING_USER_ID_ENV];
-    const abort = () => lifetime.abort();
-    options.signal?.addEventListener("abort", abort, { once: true });
-    if (options.signal?.aborted) abort();
+    watch(120_000, "Cursor startup timed out");
     const running = await spawnManagedWorkloadProcess(
       process.execPath,
       [resolveCursorWorkerPath()],
       {
-        cwd: options.cwd,
+        cwd,
         env: {
           ...workerEnv,
           ...electronRunAsNodeEnv(process.execPath),
@@ -174,11 +268,13 @@ export async function runCursorTurn(
           LETTA_CODE_AGENT_ROLE: "subagent",
           [SUBAGENT_DEPTH_ENV]: String(getCurrentSubagentDepth() + 1),
         },
-        signal: lifetime.signal,
+        signal,
       },
     );
     let result: SubagentResult | undefined;
     let stderr = "";
+    let workerError: string | undefined;
+    let ready = false;
     let requestId = 0;
     const pending = new Map<
       number,
@@ -192,7 +288,7 @@ export async function runCursorTurn(
       stderr = error.message;
     });
     running.process.stdin.on("error", (error) => {
-      stderr = error.message;
+      workerError = error.message;
       lifetime.abort();
     });
     output.on("line", (line) => {
@@ -201,18 +297,23 @@ export async function runCursorTurn(
         const event = JSON.parse(
           line.slice("letta-cursor:".length),
         ) as CursorWorkerEvent;
+        if (event.type === "ready") ready = true;
+        if (
+          event.type === "ended" ||
+          event.type === "result" ||
+          event.type === "error"
+        ) {
+          ready = false;
+          watch(45_000, "Cursor worker did not exit");
+        } else if (ready) watch(900_000, "Cursor run stopped making progress");
         if (event.type === "started") options.onStarted?.(id);
-        else if (event.type === "text") options.onText?.(redact(event.text));
-        else if (event.type === "reasoning")
-          options.onReasoning?.(redact(event.text));
-        else if (event.type === "tool") {
-          const args = redact(JSON.stringify(event.args ?? {}));
-          options.onToolCall?.({
-            id: event.id,
-            name: event.name,
-            args: args.slice(0, 1000),
-            input: parseToolInput(args),
-          });
+        else if (
+          event.type === "text" ||
+          event.type === "reasoning" ||
+          event.type === "tool" ||
+          event.type === "tool_result"
+        ) {
+          progress.update(event);
         } else if (event.type === "steer") {
           const waiter = pending.get(event.id);
           pending.delete(event.id);
@@ -228,7 +329,10 @@ export async function runCursorTurn(
         else if (event.type === "result")
           result = {
             ...base,
-            model: event.result.model?.id ?? options.model,
+            model: event.result.model?.id ?? model,
+            totalTokens: event.result.usage?.totalTokens,
+            errorCode:
+              event.result.error?.code && redact(event.result.error.code),
             success: event.result.status === "finished",
             report: redact(event.result.result ?? ""),
             ...(event.result.status !== "finished"
@@ -241,13 +345,55 @@ export async function runCursorTurn(
               : {}),
           };
       } catch (error) {
-        stderr = String(error);
+        workerError = String(error);
         lifetime.abort();
       }
     });
-    const completion = running.completion.then(({ exitCode }) => {
+    steer = async (prompt) => {
+      if (!ready || signal.aborted) return false;
+      const request = ++requestId;
+      const ack = Promise.withResolvers<boolean>();
+      pending.set(request, ack);
+      const deadline = setTimeout(
+        () =>
+          ack.reject(new Error("Cursor steer timed out; delivery is unknown.")),
+        30_000,
+      );
+      try {
+        running.process.stdin.write(
+          `${JSON.stringify({ type: "steer", id: request, prompt })}\n`,
+        );
+        return await ack.promise;
+      } finally {
+        clearTimeout(deadline);
+        pending.delete(request);
+      }
+    };
+    try {
+      if (!signal.aborted) running.process.stdin.write(`${start}\n`);
+      const { exitCode, error } = await running.completion;
+      if (error) throw error;
+      if (signal.aborted || exitCode !== 0 || !result)
+        return {
+          ...failure(
+            signal.aborted
+              ? (timeout ?? workerError ?? "Cursor turn cancelled")
+              : stderr || `Cursor exited (${exitCode}) without a result`,
+          ),
+          report: result?.report ?? "",
+        };
+      return { ...result, durationMs: Date.now() - startedAt };
+    } finally {
+      ready = false;
+      if (
+        running.process.exitCode === null &&
+        running.process.signalCode === null
+      ) {
+        lifetime.abort();
+        await running.completion;
+      }
       output.close();
-      options.signal?.removeEventListener("abort", abort);
+      progress.flush();
       for (const waiter of pending.values())
         waiter.reject(
           new Error(
@@ -255,64 +401,7 @@ export async function runCursorTurn(
           ),
         );
       pending.clear();
-      if (lifetime.signal.aborted || exitCode !== 0 || !result)
-        return {
-          ...base,
-          success: false,
-          report: result?.report ?? "",
-          error: lifetime.signal.aborted
-            ? "Cursor turn cancelled"
-            : redact(stderr || `Cursor exited (${exitCode}) without a result`),
-          durationMs: Date.now() - startedAt,
-        };
-      return { ...result, durationMs: Date.now() - startedAt };
-    });
-    active = {
-      completion,
-      steer: (prompt) =>
-        new Promise<boolean>((resolve, reject) => {
-          const request = ++requestId;
-          pending.set(request, { resolve, reject });
-          running.process.stdin.write(
-            `${JSON.stringify({ type: "steer", id: request, prompt })}\n`,
-          );
-        }),
-      interrupt: async () => {
-        lifetime.abort();
-        await completion;
-      },
-    };
-    sessions.set(sessionKey, active);
-    const command: CursorWorkerStart = {
-      type: "start",
-      sessionId: id,
-      resume: !!options.resumeSessionId,
-      stateDir: join(resolveGlobalConfigDir(), "cursor-sessions", sessionKey),
-      cwd: options.cwd,
-      parentAgentId: options.parentAgentId,
-      cloudSkillRepositories: options.cloudSkillRepositories,
-      model: options.model,
-      reasoningEffort: options.reasoningEffort,
-      mcpServers: nativeMcpServers(await discoverMcpServers(env), "cursor"),
-      reminder: withCommandPolicyNotice(options.mcpReminder),
-      prompt: options.resumeSessionId
-        ? options.prompt
-        : withExternalWorkerSessionId(options.prompt, id),
-      name: options.sessionName,
-    };
-    running.process.stdin.write(`${JSON.stringify(command)}\n`);
-    return await completion;
-  } catch (error) {
-    return {
-      ...base,
-      success: false,
-      report: "",
-      error: redact(error instanceof Error ? error.message : String(error)),
-      durationMs: Date.now() - startedAt,
-    };
-  } finally {
-    if (sessionKey && active && sessions.get(sessionKey) === active)
-      sessions.delete(sessionKey);
+    }
   }
 }
 
@@ -334,11 +423,17 @@ export async function sendCursorMessage(
   interrupt?: () => Promise<void>;
 }> {
   const sessionKey = key(options, options.sessionId);
+  const controller = new AbortController();
+  const signal = AbortSignal.any([
+    controller.signal,
+    shutdown.signal,
+    ...(options.signal ? [options.signal] : []),
+  ]);
   const previousLock = locks.get(sessionKey) ?? Promise.resolve();
   const operation = previousLock
     .catch(() => undefined)
     .then(async () => {
-      options.signal?.throwIfAborted();
+      signal.throwIfAborted();
       if (!ownsCursorSession(options.parentAgentId, options.sessionId))
         throw new Error("Cursor session does not belong to this agent");
       const active = sessions.get(sessionKey);
@@ -349,11 +444,7 @@ export async function sendCursorMessage(
         (await active.steer(options.prompt))
       )
         return { mode: "steered" as const };
-      const controller = new AbortController();
-      const signal = options.signal
-        ? AbortSignal.any([controller.signal, options.signal])
-        : controller.signal;
-      followupControllers.add(controller);
+      signal.throwIfAborted();
       const waitingFor =
         tail?.completion ?? active?.completion ?? Promise.resolve();
       const scheduled = waitingFor.then(() => {
@@ -371,7 +462,6 @@ export async function sendCursorMessage(
       const next = { completion: scheduled, started: false };
       queued.set(sessionKey, next);
       void scheduled.finally(() => {
-        followupControllers.delete(controller);
         if (queued.get(sessionKey) === next) queued.delete(sessionKey);
       });
       const cancelled = new Promise<SubagentResult>((resolve) => {
@@ -417,7 +507,6 @@ export async function listCursorModels(
       "Cursor is not signed in: add CURSOR_API_KEY to the agent's secrets or the selected computer's environment.",
     );
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
   const running = await spawnManagedWorkloadProcess(
     process.execPath,
     [resolveCursorWorkerPath()],
@@ -427,12 +516,18 @@ export async function listCursorModels(
       signal: controller.signal,
     },
   );
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   let event: CursorWorkerEvent | undefined;
   let stderr = "";
   const output = createInterface({ input: running.process.stdout });
   output.on("line", (line) => {
-    if (line.startsWith("letta-cursor:"))
+    if (!line.startsWith("letta-cursor:")) return;
+    try {
       event = JSON.parse(line.slice("letta-cursor:".length));
+    } catch {
+      event = { type: "error", error: "Cursor did not return a model catalog" };
+      controller.abort();
+    }
   });
   running.process.stderr.on("data", (chunk) => {
     stderr = (stderr + chunk).slice(-2000);
@@ -454,16 +549,20 @@ export async function listCursorModels(
     return event.models;
   }
   throw new Error(
-    controller.signal.aborted
-      ? "Cursor model discovery timed out"
-      : event?.type === "error"
+    scrubSecretsFromString(
+      event?.type === "error"
         ? event.error
-        : `Cursor exited without a model catalog: ${stderr}`,
+        : controller.signal.aborted
+          ? "Cursor model discovery timed out"
+          : `Cursor exited without a model catalog: ${stderr}`,
+      { CURSOR_API_KEY: env.CURSOR_API_KEY },
+    ),
   );
 }
 
 export async function closeCursorSessions(): Promise<void> {
-  for (const controller of followupControllers) controller.abort();
+  shutdown.abort();
+  shutdown = new AbortController();
   await Promise.all(
     [...sessions.values()].map((session) => session.interrupt()),
   );

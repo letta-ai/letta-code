@@ -1,4 +1,5 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import {
@@ -6,12 +7,14 @@ import {
   type AgentOptions,
   Cursor,
   JsonlLocalAgentStore,
+  type McpServerConfig,
   type ModelListItem,
   type Run,
   type RunResult,
 } from "@cursor/sdk";
 
 import { getMcpRelayEnv } from "@/utils/mcp-relay-env";
+import { type CursorProgressEvent, createCursorTools } from "./cursor-progress";
 import { resolveCursorReasoningParams } from "./cursor-reasoning-param";
 import { isCursorModelRejection, retryCursorStart } from "./cursor-start-retry";
 import {
@@ -24,21 +27,23 @@ export interface CursorWorkerStart {
   sessionId: string;
   stateDir: string;
   resume: boolean;
+  unrestricted: boolean;
+  trusted: boolean;
   cwd: string;
   parentAgentId: string;
   cloudSkillRepositories?: string[];
-  model?: string;
+  model: string;
   reasoningEffort?: string;
   reminder?: string;
-  mcpServers?: AgentOptions["mcpServers"];
+  mcpServers: Record<string, Extract<McpServerConfig, { command: string }>>;
   prompt: string;
   name?: string;
 }
 
 export type CursorWorkerEvent =
   | { type: "started"; sessionId: string }
-  | { type: "text" | "reasoning"; text: string }
-  | { type: "tool"; id: string; name: string; args: unknown }
+  | CursorProgressEvent
+  | { type: "ready" | "ended" | "compacted" }
   | { type: "steer"; id: number; delivered: boolean; error?: string }
   | { type: "result"; result: RunResult }
   | { type: "models"; models: ModelListItem[] }
@@ -51,64 +56,67 @@ function emit(event: CursorWorkerEvent): void {
 let run: Run | undefined;
 let cancelled = false;
 let started = false;
+let canReplay = true;
 const steering = new Set<Promise<void>>();
 const input = createInterface({ input: process.stdin });
 
 async function cancel(): Promise<void> {
   cancelled = true;
-  await run?.cancel();
+  await run?.cancel().catch(() => undefined);
 }
 
 async function start(command: CursorWorkerStart): Promise<void> {
   await mkdir(command.stateDir, { recursive: true, mode: 0o700 });
   const configPath = join(command.stateDir, "config.json");
-  const config: {
-    cwd: string;
-    model: string;
-    reminder?: string;
-    cloudSkillRepositories?: string[];
-  } = command.resume
-    ? JSON.parse(await readFile(configPath, "utf8"))
-    : {
-        cwd: command.cwd,
-        model: command.model,
-        reminder: command.reminder,
-        cloudSkillRepositories: command.cloudSkillRepositories,
-      };
-  if (!config.model)
-    throw new Error(
-      "Cursor requires an explicit model on the first Agent call; pick an ID from `letta model list --worker cursor`.",
-    );
+  const {
+    cwd,
+    model: modelId,
+    reasoningEffort: effort,
+    cloudSkillRepositories,
+  } = command;
   if (!command.resume) {
-    await writeFile(configPath, JSON.stringify(config), {
-      mode: 0o600,
-      flag: "wx",
-    });
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        cwd,
+        model: modelId,
+        reasoningEffort: effort,
+        cloudSkillRepositories,
+      }),
+      {
+        mode: 0o600,
+        flag: "wx",
+      },
+    );
   }
+  const sandbox =
+    !command.unrestricted ||
+    !!(await stat(join(homedir(), ".cursor", "sandbox.json")).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+    }));
+  const loadProject = !sandbox && command.trusted;
   await using skills = await stageExternalSkillWorkspaces(
-    resolveExternalCodingAgentSkillRoots(
-      config.cwd,
-      command.parentAgentId,
-      config.cloudSkillRepositories ?? command.cloudSkillRepositories,
-      process.env,
-      "cursor",
-    ),
+    loadProject
+      ? resolveExternalCodingAgentSkillRoots(
+          cwd,
+          command.parentAgentId,
+          cloudSkillRepositories,
+          process.env,
+          "cursor",
+        )
+      : [],
     ".cursor",
   );
-  const modelId = command.model ?? config.model;
-  const effort = command.reasoningEffort;
   const params = await resolveCursorReasoningParams(modelId, effort, () =>
     Cursor.models.list({ apiKey: process.env.CURSOR_API_KEY }),
   );
+  const mcpServers = Object.fromEntries(
+    Object.entries(command.mcpServers).map(([name, config]) => [
+      name,
+      { ...config, env: getMcpRelayEnv(process.env, config.env) },
+    ]),
+  );
   const options: AgentOptions = {
-    mcpServers: Object.fromEntries(
-      Object.entries(command.mcpServers ?? {}).map(([name, config]) => [
-        name,
-        "command" in config
-          ? { ...config, env: getMcpRelayEnv(process.env, config.env) }
-          : config,
-      ]),
-    ),
     apiKey: process.env.CURSOR_API_KEY,
     model: { id: modelId, params },
     tools: [
@@ -120,12 +128,16 @@ async function start(command: CursorWorkerStart): Promise<void> {
       "ls",
       "web_search_tool_call",
       "web_fetch_tool_call",
+      ...(Object.keys(mcpServers).length ? ["mcp" as const] : []),
     ],
     local: {
-      cwd: config.cwd,
+      cwd,
       dirs: skills.directories,
       store: new JsonlLocalAgentStore(join(command.stateDir, "store")),
-      settingSources: ["project"],
+      settingSources: loadProject ? ["project"] : [],
+      sandboxOptions: { enabled: sandbox },
+      autoReview: sandbox,
+      enableAgentRetries: true,
     },
   };
   await using agent = command.resume
@@ -136,7 +148,7 @@ async function start(command: CursorWorkerStart): Promise<void> {
         ...(command.name ? { name: command.name } : {}),
       });
   if (cancelled) throw new Error("Cursor startup cancelled");
-  const seen = new Set<string>();
+  const tool = createCursorTools(emit);
   let notified = false;
   const notifyStarted = () => {
     if (notified) return;
@@ -145,37 +157,50 @@ async function start(command: CursorWorkerStart): Promise<void> {
   };
   const result = await retryCursorStart(
     async () => {
+      if (cancelled) throw new Error("Cursor startup cancelled");
       run = await agent.send(
-        [command.reminder ?? config.reminder, command.prompt]
-          .filter(Boolean)
-          .join("\n\n"),
+        [command.reminder, command.prompt].filter(Boolean).join("\n\n"),
+        {
+          mcpServers,
+          onDelta: ({ update }) => {
+            if (update.type === "summary-completed")
+              emit({ type: "compacted" });
+            if (
+              update.type === "tool-call-started" ||
+              update.type === "tool-call-completed" ||
+              update.type === "text-delta" ||
+              update.type === "thinking-delta"
+            )
+              canReplay = false;
+          },
+        },
       );
-      if (cancelled) await run.cancel();
+      if (cancelled) {
+        await cancel();
+        throw new Error("Cursor startup cancelled");
+      }
+      emit({ type: "ready" });
       if (effort === undefined) notifyStarted();
       for await (const event of run.stream()) {
         if (
           event.type === "assistant" ||
           event.type === "thinking" ||
           event.type === "tool_call"
-        )
+        ) {
+          canReplay = false;
           notifyStarted();
+        }
         if (event.type === "assistant") {
           for (const part of event.message.content)
             if (part.type === "text") emit({ type: "text", text: part.text });
         } else if (event.type === "thinking") {
           emit({ type: "reasoning", text: event.text });
         }
-        if (event.type === "tool_call" && !seen.has(event.call_id)) {
-          seen.add(event.call_id);
-          emit({
-            type: "tool",
-            id: event.call_id,
-            name: event.name,
-            args: event.args,
-          });
-        }
+        if (event.type === "tool_call") tool(event);
       }
       const result = await run.wait();
+      run = undefined;
+      emit({ type: "ended" });
       if (result.status === "finished") notifyStarted();
       if (result.status !== "finished" && result.error) {
         const error = new Error(result.error.message);
@@ -183,7 +208,7 @@ async function start(command: CursorWorkerStart): Promise<void> {
       }
       return result;
     },
-    () => !cancelled && seen.size === 0 && steering.size === 0,
+    () => !cancelled && canReplay && !run,
   );
   await Promise.all(steering);
   emit({ type: "result", result });
@@ -204,7 +229,7 @@ input.on("line", (line) => {
         : start(command)
     )
       .catch(async (error: unknown) => {
-        await cancel().catch(() => undefined);
+        await cancel();
         emit({
           type: "error",
           error: error instanceof Error ? error.message : String(error),
@@ -217,7 +242,12 @@ input.on("line", (line) => {
   } else if (command.type === "steer") {
     const pending = (async () => {
       try {
-        const outcome = await run?.steer?.(command.prompt);
+        if (cancelled || !run?.steer || run.status !== "running") {
+          emit({ type: "steer", id: command.id, delivered: false });
+          return;
+        }
+        canReplay = false;
+        const outcome = await run.steer(command.prompt);
         emit({
           type: "steer",
           id: command.id,
@@ -239,5 +269,5 @@ input.on("line", (line) => {
 process.on("SIGINT", () => void cancel());
 process.on("SIGTERM", () => void cancel());
 input.on("close", () => {
-  if (!started || run?.status === "running") void cancel();
+  void cancel();
 });
