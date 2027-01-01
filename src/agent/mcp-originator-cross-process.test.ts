@@ -101,17 +101,17 @@ test("a use arriving after a peer retirement takes its own filesystem observatio
   }
 }, 30_000);
 
-test("the legacy writer lock permits reads; an unreadable snapshot denies just one use", async () => {
+test("the writer lock permits reads; an unreadable snapshot denies just one use", async () => {
   const peer = Bun.spawn(
     [
       process.execPath,
       "-e",
       `
-    import {acquireDurableFileLock} from "./src/websocket/listener/durable-file-lock";
-    const release = acquireDurableFileLock(process.argv[1]);
+    import {acquireDurableFileLock} from "./src/utils/durable-lock-async";
+    const release = await acquireDurableFileLock(process.argv[1]);
     process.stdout.write("locked");
     await Bun.stdin.text();
-    release();
+    await release();
   `,
       path,
     ],

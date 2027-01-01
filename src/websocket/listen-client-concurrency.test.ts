@@ -17,7 +17,6 @@ import * as attachedRepositories from "@/agent/attached-repositories";
 import type { ResumeData } from "@/agent/check-approval";
 import * as memoryPostTurnSync from "@/agent/memory-post-turn-sync";
 import { invalidateAttachedRepositoriesCache } from "@/agent/shared-memory-skills";
-import { STALE_APPROVAL_RECOVERY_DENIAL_REASON } from "@/agent/turn-recovery-policy";
 import { getChannelRegistry } from "@/channels/registry";
 import { permissionMode } from "@/permissions/mode";
 import type { MessageQueueItem } from "@/queue/queue-runtime";
@@ -31,13 +30,11 @@ import {
 } from "@/utils/secrets-store";
 import { handleSecretsCommand } from "@/websocket/listener/commands/secrets";
 import { enqueueInboundUserMessage } from "@/websocket/listener/inbound-queue";
-import { startRecoveredApprovalContinuation } from "@/websocket/listener/recovery";
 import { clearConversationRuntimeState } from "@/websocket/listener/runtime";
 import { injectQueuedSkillContent } from "@/websocket/listener/skill-injection";
 import type {
   ConversationRuntime,
   IncomingMessage,
-  RecoveredApprovalState,
 } from "@/websocket/listener/types";
 
 type MockStream = {
@@ -365,28 +362,6 @@ function createRuntime(
   return { listener, runtime: getRuntime(listener, agentId, conversationId) };
 }
 
-function makeRecoveredApprovalState(params: {
-  agentId: string;
-  conversationId: string;
-  toolCallId: string;
-  toolName: string;
-  toolArgs: string;
-}): RecoveredApprovalState {
-  const approval = {
-    toolCallId: params.toolCallId,
-    toolName: params.toolName,
-    toolArgs: params.toolArgs,
-  };
-  return {
-    agentId: params.agentId,
-    conversationId: params.conversationId,
-    autoDecisions: [
-      { type: "deny", approval, reason: STALE_APPROVAL_RECOVERY_DENIAL_REASON },
-    ],
-    allApprovals: [approval],
-  };
-}
-
 const origSessionContext = sharedReminderProviders["session-context"];
 const origAgentInfo = sharedReminderProviders["agent-info"];
 const originalGetLocalProjectSettings = settingsManager.getLocalProjectSettings;
@@ -687,84 +662,6 @@ describe("listen-client multi-worker concurrency", () => {
     expect(runtimeB.cancelRequested).toBe(false);
   });
 
-  test("recovered denial continuation does not leak across conversation scopes", async () => {
-    const { listener, runtime: runtimeA } = createRuntime(
-      "agent-1",
-      "conv-a",
-      true,
-    );
-    const runtimeB = __listenClientTestUtils.getOrCreateScopedRuntime(
-      listener,
-      "agent-1",
-      "conv-b",
-    );
-
-    runtimeA.recoveredApprovalState = makeRecoveredApprovalState({
-      agentId: "agent-1",
-      conversationId: "conv-a",
-      toolCallId: "call-a",
-      toolName: "Bash",
-      toolArgs: "{}",
-    });
-
-    const loopStatusA = __listenClientTestUtils.buildLoopStatus(listener, {
-      agent_id: "agent-1",
-      conversation_id: "conv-a",
-    });
-    const loopStatusB = __listenClientTestUtils.buildLoopStatus(listener, {
-      agent_id: "agent-1",
-      conversation_id: "conv-b",
-    });
-    const deviceStatusA = __listenClientTestUtils.buildDeviceStatus(listener, {
-      agent_id: "agent-1",
-      conversation_id: "conv-a",
-    });
-    const deviceStatusB = __listenClientTestUtils.buildDeviceStatus(listener, {
-      agent_id: "agent-1",
-      conversation_id: "conv-b",
-    });
-
-    expect(loopStatusA.status).toBe("WAITING_ON_INPUT");
-    expect(loopStatusB.status).toBe("WAITING_ON_INPUT");
-    expect(deviceStatusA.pending_control_requests).toHaveLength(0);
-    expect(deviceStatusB.pending_control_requests).toHaveLength(0);
-    const processTurn = mock(
-      async (
-        message: IncomingMessage,
-        _socket: unknown,
-        ownerRuntime: ConversationRuntime,
-        _onStatusChange: unknown,
-        _connectionId: unknown,
-        _batchId: unknown,
-        lease?: Parameters<ConversationRuntime["turnLifecycle"]["finish"]>[0],
-      ) => {
-        expect(message.agentId).toBe("agent-1");
-        expect(message.conversationId).toBe("conv-a");
-        expect(ownerRuntime).toBe(runtimeA);
-        expect(runtimeB.turnLifecycle.kind).toBe("idle");
-        expect(runtimeB.recoveredApprovalState).toBeNull();
-        if (lease) ownerRuntime.turnLifecycle.finish(lease, "end_turn");
-      },
-    );
-    expect(
-      await startRecoveredApprovalContinuation(
-        runtimeA,
-        new MockSocket() as unknown as WebSocket,
-        processTurn,
-      ),
-    ).toBe(true);
-    expect(processTurn).toHaveBeenCalledTimes(1);
-    expect(runtimeA.recoveredApprovalState).toBeNull();
-    expect(
-      await startRecoveredApprovalContinuation(
-        runtimeB,
-        new MockSocket() as unknown as WebSocket,
-        processTurn,
-      ),
-    ).toBe(false);
-    expect(processTurn).toHaveBeenCalledTimes(1);
-  });
-
   test("interrupt-queue approval continuation appends skill content as trailing user message", async () => {
     const listener = __listenClientTestUtils.createListenerRuntime();
     __listenClientTestUtils.setActiveRuntime(listener);
@@ -832,63 +729,6 @@ describe("listen-client multi-worker concurrency", () => {
       ],
       otid: expect.any(String),
     });
-  });
-
-  test("sync replay suppresses recovered approvals when interrupted cache is active", async () => {
-    const listener = __listenClientTestUtils.createListenerRuntime();
-    __listenClientTestUtils.setActiveRuntime(listener);
-    const runtime = __listenClientTestUtils.getOrCreateScopedRuntime(
-      listener,
-      "agent-1",
-      "conv-sync",
-    );
-
-    runtime.pendingInterruptedResults = [
-      {
-        type: "approval",
-        tool_call_id: "call-sync",
-        approve: false,
-        reason: "User interrupted the stream",
-      },
-    ] as never;
-    runtime.pendingInterruptedContext = {
-      agentId: "agent-1",
-      conversationId: "conv-sync",
-      continuationEpoch: runtime.continuationEpoch,
-    };
-    runtime.pendingInterruptedToolCallIds = null;
-    runtime.recoveredApprovalState = makeRecoveredApprovalState({
-      agentId: "agent-1",
-      conversationId: "conv-sync",
-      toolCallId: "call-sync",
-      toolName: "Bash",
-      toolArgs: '{"command":"sleep 300"}',
-    });
-    beginTestTurn(runtime, { initialStatus: "WAITING_ON_APPROVAL" });
-    getResumeDataMock.mockClear();
-    retrieveAgentMock.mockClear();
-
-    await __listenClientTestUtils.recoverApprovalStateForSync(runtime, {
-      agent_id: "agent-1",
-      conversation_id: "conv-sync",
-    });
-
-    expect(retrieveAgentMock).not.toHaveBeenCalled();
-    expect(getResumeDataMock).not.toHaveBeenCalled();
-    expect(runtime.recoveredApprovalState).toBeNull();
-
-    const deviceStatus = __listenClientTestUtils.buildDeviceStatus(listener, {
-      agent_id: "agent-1",
-      conversation_id: "conv-sync",
-    });
-    const loopStatus = __listenClientTestUtils.buildLoopStatus(listener, {
-      agent_id: "agent-1",
-      conversation_id: "conv-sync",
-    });
-
-    expect(deviceStatus.pending_control_requests).toEqual([]);
-    expect(loopStatus.status).toBe("WAITING_ON_INPUT");
-    expect(loopStatus.active_run_ids).toEqual([]);
   });
 
   test("change_device_state command holds queued input until the tracked command completes", async () => {

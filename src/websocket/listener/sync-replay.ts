@@ -1,199 +1,211 @@
-import { trackBoundaryError } from "@/telemetry/error-reporting";
+import { getResumeDataFromBackend } from "@/agent/check-approval";
+import {
+  buildFreshDenialApprovals,
+  STALE_APPROVAL_RECOVERY_DENIAL_REASON,
+} from "@/agent/turn-recovery-policy";
+import { getBackend } from "@/backend";
 import type { RuntimeScope } from "@/types/protocol_v2";
-import { isDebugEnabled } from "@/utils/debug";
-import { prepareScopeRead } from "@/websocket/listener/state/scoped-journal-read";
 import { getOrCreateProcessTransport, inlineToolOwner } from "./connection";
 import { replaySubscribedConnectionState } from "./connection-state-sync";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
-import { requiresSyncRecovery } from "./interrupted-turn-read";
-import { recoverRecordedTurnForSync } from "./recover-recorded-turn";
+import { getConversationWorkingDirectory } from "./cwd";
+import { bindInlineExternalTools } from "./external-tools";
+import { supportsTurnRecoveryOwner } from "./identity";
+import { runDetachedListenerTask } from "./listener-task";
 import {
-  type RecoveredContinuationDependencies,
-  startRecoveredApprovalContinuation,
-} from "./recovery";
-import { syncRecoveryAuthority } from "./recovery-ownership";
-import { recoverApprovalStateForSync } from "./recovery-sync";
-import { isSidebandOnlyScope } from "./runtime";
-import { SingleFlight } from "./single-flight";
+  getRecoveryEligibility,
+  hasRecoveryHandoff,
+  isSyncRecoveryCurrent,
+} from "./recovery-ownership";
+import { isSidebandOnlyScope, withSyncRecovery } from "./runtime";
 import type { ListenerTransport } from "./transport";
 import { handleIncomingMessage } from "./turn";
+import { finishListenerTurn } from "./turn-terminal";
 import type { ListenerRuntime, SyncReplayOptions } from "./types";
 import { scheduleListenerWarmupsAfterSync } from "./warmup";
 
-const approvalRecovery = new SingleFlight<unknown>();
-
 export async function replaySyncStateForRuntime(
-  listenerRuntime: ListenerRuntime,
+  listener: ListenerRuntime,
   socket: ListenerTransport,
   scope: RuntimeScope<string | null>,
-  opts?: SyncReplayOptions & {
-    recoverApprovalStateForSync?: (
-      ...args: Parameters<typeof recoverApprovalStateForSync>
-    ) => Promise<unknown>;
+  opts: SyncReplayOptions & {
+    getBackend?: typeof getBackend;
+    getResumeDataFromBackend?: typeof getResumeDataFromBackend;
+    getRecoveryEligibility?: typeof getRecoveryEligibility;
     processIncomingMessage?: typeof handleIncomingMessage;
-    recoveredContinuationDependencies?: RecoveredContinuationDependencies;
     scheduleWarmupsAfterSync?: (
-      runtime: ListenerRuntime,
+      listener: ListenerRuntime,
       scope: RuntimeScope<string | null>,
     ) => void;
-  },
+  } = {},
 ): Promise<void> {
-  const connection = opts?.connectionId
-    ? listenerRuntime.connections.get(opts.connectionId)
+  const connection = opts.connectionId
+    ? listener.connections.get(opts.connectionId)
     : undefined;
-  const generation = listenerRuntime.connectionGeneration;
-  const syncScopedRuntime = getOrCreateScopedRuntime(
-    listenerRuntime,
+  const generation = listener.connectionGeneration;
+  const runtime = getOrCreateScopedRuntime(
+    listener,
     scope.agent_id,
     scope.conversation_id,
   );
-  const readable = prepareScopeRead(listenerRuntime, syncScopedRuntime);
-  if (readable) await readable;
-  const syncOwned = requiresSyncRecovery(syncScopedRuntime);
-  const explicit =
-    syncOwned && opts?.resumeInterruptedTurn && opts.recoverApprovals !== false;
-  const declined = opts?.externalTools
-    ? "Inline external tools were not applied to a recovery lease"
-    : "Interrupted turn recovery deferred";
-  const isCurrent = () => {
-    const current =
-      connection &&
-      connection.writer === socket &&
-      (!syncOwned || listenerRuntime.connectionGeneration === generation) &&
-      listenerRuntime.connections.get(connection.id) === connection &&
-      !connection.cancellation.signal.aborted;
-    if ((explicit || opts?.externalTools) && !current)
-      throw new Error(declined);
-    return !connection || current;
-  };
-  if (!isCurrent()) return;
-  if (
-    (explicit || opts?.externalTools) &&
-    syncScopedRuntime.turnLifecycle.kind !== "idle"
-  )
-    throw new Error(declined);
   const replay = async () => {
     await replaySubscribedConnectionState(
-      listenerRuntime,
+      listener,
       socket,
-      syncScopedRuntime,
+      runtime,
       scope,
       opts,
     );
-    if (isCurrent())
-      (opts?.scheduleWarmupsAfterSync ?? scheduleListenerWarmupsAfterSync)(
-        listenerRuntime,
-        scope,
-      );
-  };
-  const recoverFn =
-    opts?.recoverApprovalStateForSync ?? recoverApprovalStateForSync;
-  const resumeInterruptedTurn = opts?.resumeInterruptedTurn === true;
-  const sideband = isSidebandOnlyScope(listenerRuntime, syncScopedRuntime.key);
-  let syncAuthority: ReturnType<typeof syncRecoveryAuthority> | undefined;
-  if (explicit) {
-    if (
-      !connection ||
-      connection.id !== listenerRuntime.connectionId ||
-      !generation ||
-      sideband
-    )
-      throw new Error(declined);
-    const barrier = Promise.withResolvers<boolean>();
-    try {
-      const result = await recoverRecordedTurnForSync(
-        syncScopedRuntime,
-        {
-          connection,
-          generation,
-          externalTools: opts.externalTools,
-          replayReady: barrier.promise,
-        },
-        opts.processIncomingMessage,
-      );
-      if (!isCurrent()) return;
-      if (result === "recovered") {
-        await replay();
-        barrier.resolve(true);
-        return;
-      }
-      if (result !== "absent") throw new Error(declined);
-    } finally {
-      barrier.resolve(false);
-    }
-    syncAuthority = syncRecoveryAuthority(connection, generation);
-  }
-  let canRecover = (!syncOwned || !!syncAuthority) && !sideband;
-  if (canRecover && (opts?.recoverApprovals ?? true)) {
-    try {
-      const result = await approvalRecovery.run(
-        syncScopedRuntime,
-        JSON.stringify([generation, resumeInterruptedTurn]),
-        () =>
-          recoverFn(syncScopedRuntime, scope, undefined, {
-            resumeInterruptedTurn,
-          }),
-      );
-      if (syncOwned && result === "deferred") canRecover = false;
-    } catch (error) {
-      if (syncOwned) canRecover = false;
-      trackBoundaryError({
-        errorType: "listener_sync_recovery_failed",
-        error,
-        context: "listener_sync_recovery",
-      });
-      if (isDebugEnabled()) {
-        console.warn("[Listen] Sync approval recovery failed:", error);
-      }
-    }
-  }
-
-  if (!isCurrent()) return;
-  if (
-    canRecover &&
-    syncScopedRuntime.recoveredApprovalState &&
-    (syncScopedRuntime.recoveredApprovalState.autoDecisions?.length ?? 0) > 0
-  ) {
-    const leaseReady = Promise.withResolvers<boolean>();
-    const leaseBarrier = Promise.withResolvers<void>();
-    const recovery = startRecoveredApprovalContinuation(
-      syncScopedRuntime,
-      getOrCreateProcessTransport(listenerRuntime),
-      opts?.processIncomingMessage ?? handleIncomingMessage,
-      {
-        onStatusChange: opts?.onStatusChange,
-        connectionId: opts?.connectionId,
-        externalTools: opts?.externalTools,
-        inlineToolOwner: inlineToolOwner(listenerRuntime, opts?.connectionId),
-        dependencies: opts?.recoveredContinuationDependencies,
-        syncAuthority,
-        onLeaseAcquired: () => {
-          leaseReady.resolve(true);
-          return leaseBarrier.promise;
-        },
-      },
+    (opts.scheduleWarmupsAfterSync ?? scheduleListenerWarmupsAfterSync)(
+      listener,
+      scope,
     );
-    void recovery.catch((error) => {
-      trackBoundaryError({
-        errorType: "listener_startup_approval_recovery_failed",
-        error,
-        context: "listener_startup_approval_recovery",
-      });
-      if (isDebugEnabled()) {
-        console.error("[Listen] startup approval recovery failed:", error);
+  };
+  const declined = new Error(
+    opts.externalTools
+      ? "Inline external tools were not applied to a recovery lease"
+      : "Interrupted turn recovery deferred",
+  );
+  if (!opts.resumeInterruptedTurn || opts.recoverApprovals === false) {
+    if (opts.externalTools) throw declined;
+    return replay();
+  }
+  const agentId = scope.agent_id;
+  const conversationId = scope.conversation_id;
+  if (
+    !agentId ||
+    !connection ||
+    connection.writer !== socket ||
+    !generation ||
+    !supportsTurnRecoveryOwner(listener) ||
+    runtime.turnLifecycle.kind !== "idle"
+  )
+    throw declined;
+  const current = () =>
+    isSyncRecoveryCurrent(listener, connection, generation) &&
+    listener.conversationRuntimes.get(runtime.key) === runtime;
+  await withSyncRecovery(runtime, async (owner) => {
+    const verify = () => {
+      if (
+        !current() ||
+        !runtime.turnLifecycle.isRecovering(owner) ||
+        runtime.pendingApprovalResolvers.size ||
+        hasRecoveryHandoff(runtime) ||
+        isSidebandOnlyScope(listener, runtime.key)
+      )
+        throw declined;
+    };
+    verify();
+    const backend = (opts.getBackend ?? getBackend)();
+    const agent = await backend.retrieveAgent(agentId);
+    verify();
+    const data = await (
+      opts.getResumeDataFromBackend ?? getResumeDataFromBackend
+    )(agent, conversationId, {
+      includeMessageHistory: false,
+      throwOnReadError: true,
+    });
+    verify();
+    if (
+      data.conversation &&
+      (data.conversation.id !== conversationId ||
+        data.conversation.agent_id !== agentId)
+    )
+      throw declined;
+    const last = await backend.latestConversationRun(conversationId);
+    verify();
+    if (
+      last &&
+      ((last.agent_id && last.agent_id !== agentId) ||
+        (last.conversation_id && last.conversation_id !== conversationId) ||
+        !last.status ||
+        !["completed", "failed", "expired", "cancelled"].includes(last.status))
+    )
+      throw declined;
+    if (!data.pendingApprovals.length) {
+      if (opts.externalTools) throw declined;
+      await replay();
+      verify();
+      return true;
+    }
+    if (
+      !last ||
+      (await (opts.getRecoveryEligibility ?? getRecoveryEligibility)(
+        runtime,
+      )) !== "owned"
+    )
+      throw declined;
+    verify();
+    const approvals = buildFreshDenialApprovals(
+      data.pendingApprovals,
+      STALE_APPROVAL_RECOVERY_DENIAL_REASON,
+    );
+    if (!approvals.length) throw declined;
+    await replay();
+    verify();
+    const inlineExternalTools = bindInlineExternalTools(runtime, {
+      externalTools: opts.externalTools,
+      connectionId: connection.id,
+      inlineToolOwner: inlineToolOwner(listener, connection.id),
+    });
+    if (opts.externalTools && !inlineExternalTools) throw declined;
+    const lease = runtime.turnLifecycle.begin({
+      recoveryOwner: owner,
+      origin: "approval_recovery",
+      workingDirectory: getConversationWorkingDirectory(
+        listener,
+        agentId,
+        conversationId,
+      ),
+      inlineExternalTools,
+    });
+    runtime.pendingInterruptedResults = null;
+    runtime.pendingInterruptedContext = null;
+    runtime.pendingInterruptedToolCallIds = null;
+    const cancel = () => {
+      if (runtime.turnLifecycle.isCurrent(lease))
+        runtime.turnLifecycle.requestCancellation({ cause: "transport" });
+    };
+    connection.cancellation.signal.addEventListener("abort", cancel, {
+      once: true,
+    });
+    runDetachedListenerTask("sync_resume", async () => {
+      try {
+        await (opts.processIncomingMessage ?? handleIncomingMessage)(
+          {
+            type: "message",
+            connectionId: connection.id,
+            agentId,
+            conversationId,
+            suppressActingUserFallback: true,
+            terminalConsumerIds: opts.terminalConsumerId
+              ? [opts.terminalConsumerId]
+              : undefined,
+            messages: [
+              { type: "approval", approvals, otid: crypto.randomUUID() },
+            ],
+          },
+          getOrCreateProcessTransport(listener),
+          runtime,
+          opts.onStatusChange,
+          connection.id,
+          undefined,
+          lease,
+          undefined,
+          current,
+        );
+      } finally {
+        connection.cancellation.signal.removeEventListener("abort", cancel);
+        if (runtime.turnLifecycle.isCurrent(lease)) {
+          cancel();
+          finishListenerTurn(runtime, lease, {
+            stopReason: "cancelled",
+            conversationId,
+            agentId,
+          });
+        }
       }
     });
-    void recovery.finally(() => leaseReady.resolve(false)).catch(() => {});
-    const acquired = await leaseReady.promise;
-    try {
-      if (!isCurrent()) return;
-      if (opts?.externalTools && !acquired) throw new Error(declined);
-      await replay();
-    } finally {
-      leaseBarrier.resolve();
-    }
-  } else {
-    if (opts?.externalTools) throw new Error(declined);
-    await replay();
-  }
+    return true;
+  });
 }

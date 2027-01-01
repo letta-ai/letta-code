@@ -1,6 +1,6 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import WebSocket from "ws";
-import { isolateTurnFiles } from "@/test-utils/listener-journal";
+
 import type { TeleportContinuation } from "@/types/protocol_v2";
 import { finishListenerTurn } from "@/websocket/listener/turn-terminal";
 import {
@@ -26,8 +26,6 @@ import {
 } from "./teleport";
 import { admitTeleportContinueInput } from "./teleport-continue-input";
 import type { IncomingMessage, StartListenerOptions } from "./types";
-
-isolateTurnFiles();
 
 class MockSocket {
   readonly bufferedAmount = 0;

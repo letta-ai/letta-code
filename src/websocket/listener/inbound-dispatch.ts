@@ -4,17 +4,16 @@ import type { InputCreateMessagePayload } from "@/types/protocol_v2";
 import type { ConversationRuntimeScope } from "@/types/runtime-scope";
 import { debugLog, isDebugEnabled } from "@/utils/debug";
 import { stampInboundUserMessageOtids } from "@/websocket/listener/inbound-runtime-scope";
-import { afterInputCommit } from "@/websocket/listener/state/input-output";
 import { getOrCreateProcessTransport } from "./connection";
 import {
   enqueueInboundUserMessage,
   getInboundAdmissionId,
 } from "./inbound-queue";
 import {
-  commitAdmittedInput,
+  commitInputDisposition,
   forgetQueuedInputDisposition,
   ordinaryInputIdentity,
-  reserveAdmittedInput,
+  reserveInputDisposition,
 } from "./input-disposition";
 import {
   attachTerminalConsumerToLiveAcceptedInput,
@@ -22,7 +21,6 @@ import {
 } from "./input-disposition-ownership";
 import { rollbackInputDisposition } from "./input-disposition-rollback";
 import { scheduleQueuePump, shouldQueueInboundMessage } from "./queue";
-import { holdQueuedInputHandoff } from "./queued-input-handoff";
 import {
   emitListenerStatus,
   evictConversationRuntimeIfIdle,
@@ -66,7 +64,6 @@ export function createIncomingMessage(
     connectionId,
     agentId: scope.agent_id,
     conversationId: scope.conversation_id,
-    recoveryOwner: frame?.recovery_owner,
     externalTools: payload.external_tools,
     clientToolAllowlist: payload.client_tool_allowlist,
     clientToolset: payload.client_toolset,
@@ -124,12 +121,8 @@ export function dispatchInboundMessageWhenReady(params: {
     forgetQueuedInput = forgetQueuedInputDisposition,
     enqueueInput = enqueueInboundUserMessage,
   } = params;
-  const incoming = listener.acceptedInputDispositionLedger?.journal
-    ? stampInboundUserMessageOtids(rawInput)
-    : rawInput;
-  const identity = ordinaryInputIdentity(
-    getInboundAdmissionId(incoming, listener),
-  );
+  const incoming = stampInboundUserMessageOtids(rawInput);
+  const identity = ordinaryInputIdentity(getInboundAdmissionId(incoming));
   let inputAcknowledged = false;
   const acknowledgeInput = (result: {
     accepted: boolean;
@@ -137,43 +130,9 @@ export function dispatchInboundMessageWhenReady(params: {
     duplicate?: boolean;
     mayRecreateOwner?: () => boolean;
   }): void | Promise<void> => {
-    if (
-      inputAcknowledged ||
-      listener.acceptedInputDispositionLedger?.journal?.store.failed
-    )
-      return;
+    if (inputAcknowledged) return;
     inputAcknowledged = true;
-    if (
-      result.accepted &&
-      result.mayRecreateOwner &&
-      listener.acceptedInputDispositionLedger?.journal
-    ) {
-      const attached = result.mayRecreateOwner();
-      result.mayRecreateOwner = () =>
-        attached && hasLiveAcceptedInputOwner(runtime, identity);
-    }
-    if (result.accepted)
-      return afterInputCommit(listener, runtime.key, () =>
-        onInputAccepted?.(result),
-      );
     return onInputAccepted?.(result);
-  };
-  const recoverRetainedQueuedInput = (): void => {
-    const retry = () => {
-      if (listener !== getActiveRuntime() || listener.intentionallyClosed)
-        return;
-      try {
-        listener.restoreDurableQueuedInputs?.({
-          agentId: runtime.agentId,
-          conversationId: runtime.conversationId,
-        });
-        scheduleQueuePump(runtime, socket, options, processQueuedTurn);
-      } catch {
-        const timer = setTimeout(retry, 1_000);
-        timer.unref();
-      }
-    };
-    setImmediate(retry);
   };
 
   runtime.pendingInboundDispatches += 1;
@@ -183,7 +142,7 @@ export function dispatchInboundMessageWhenReady(params: {
         acknowledgeInput({ accepted: false });
         return;
       }
-      const admission = reserveAdmittedInput(runtime, identity);
+      const admission = reserveInputDisposition(runtime, identity);
       if (admission.kind === "duplicate") {
         const terminalConsumerId = incoming.terminalConsumerIds?.[0];
         await acknowledgeInput({
@@ -212,7 +171,7 @@ export function dispatchInboundMessageWhenReady(params: {
         ...(actingUserId && incoming.actingUserId !== actingUserId
           ? { actingUserId }
           : {}),
-        ...(identity ? { durableInputIdentities: [identity] } : {}),
+        ...(identity ? { inputIdentities: [identity] } : {}),
       };
       try {
         if (
@@ -227,19 +186,12 @@ export function dispatchInboundMessageWhenReady(params: {
           return;
         }
         if (shouldQueueInboundMessage(incoming)) {
-          const releaseHandoff = holdQueuedInputHandoff(runtime, reservation);
-          let committed: boolean;
-          try {
-            const pending = commitAdmittedInput(
-              runtime,
-              reservation,
-              "queued",
-              { incoming: attributedIncoming, actingUserId },
-            );
-            committed = typeof pending === "boolean" ? pending : await pending;
-          } finally {
-            releaseHandoff();
-          }
+          const committed = commitInputDisposition(
+            runtime,
+            reservation,
+            "queued",
+            { incoming: attributedIncoming, actingUserId },
+          );
           if (listener.intentionallyClosed) return;
           let accepted = false;
           try {
@@ -247,37 +199,24 @@ export function dispatchInboundMessageWhenReady(params: {
               committed &&
               enqueueInput(runtime, attributedIncoming, actingUserId);
           } catch (error) {
-            if (committed && !forgetQueuedInput(runtime, identity)) {
-              recoverRetainedQueuedInput();
-              await acknowledgeInput({ accepted: true, disposition: "queued" });
-              return;
-            }
+            if (committed) forgetQueuedInput(runtime, identity);
             throw error;
           }
-          const durablyAccepted = committed && accepted;
-          if (!durablyAccepted) {
+          const admitted = committed && accepted;
+          if (!admitted) {
             if (committed) {
-              if (!forgetQueuedInput(runtime, identity)) {
-                recoverRetainedQueuedInput();
-                await acknowledgeInput({
-                  accepted: true,
-                  disposition: "queued",
-                });
-                return;
-              }
+              forgetQueuedInput(runtime, identity);
             } else {
               rollbackInputDisposition(runtime, reservation);
             }
           }
           const reply = () =>
             acknowledgeInput({
-              accepted: durablyAccepted,
-              ...(durablyAccepted ? { disposition: "queued" } : {}),
+              accepted: admitted,
+              ...(admitted ? { disposition: "queued" } : {}),
             });
-          if (committed && !durablyAccepted)
-            await afterInputCommit(listener, runtime.key, reply);
-          else await reply();
-          if (durablyAccepted) {
+          await reply();
+          if (admitted) {
             scheduleQueuePump(runtime, socket, options, processQueuedTurn);
           }
           return;
@@ -288,11 +227,16 @@ export function dispatchInboundMessageWhenReady(params: {
           options.onStatusChange,
           options.connectionId,
         );
-        const pending = commitAdmittedInput(runtime, reservation, "started", {
-          incoming: attributedIncoming,
-          actingUserId,
-        });
-        if (!(typeof pending === "boolean" ? pending : await pending)) {
+        const committed = commitInputDisposition(
+          runtime,
+          reservation,
+          "started",
+          {
+            incoming: attributedIncoming,
+            actingUserId,
+          },
+        );
+        if (!committed) {
           rollbackInputDisposition(runtime, reservation);
           acknowledgeInput({ accepted: false });
           return;

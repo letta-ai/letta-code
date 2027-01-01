@@ -53,7 +53,6 @@ import {
   normalizeExecutionResultsForInterruptParity,
   normalizeToolReturnWireMessage,
   populateInterruptQueue,
-  stashRecoveredApprovalInterrupts,
 } from "./interrupts";
 import {
   createRuntime,
@@ -75,9 +74,7 @@ import {
   getApprovalToolCallDesyncErrorText,
   shouldAttemptPostStopApprovalRecovery,
 } from "./recovery";
-import { recoverApprovalStateForSync } from "./recovery-sync";
 import {
-  clearRecoveredApprovalStateForScope,
   getListenerStatus,
   getOrCreateConversationRuntime,
   setActiveRuntime,
@@ -570,7 +567,6 @@ export const __listenClientTestUtils = {
   populateInterruptQueue,
   setConversationWorkingDirectory,
   consumeInterruptQueue,
-  stashRecoveredApprovalInterrupts,
   extractInterruptToolReturns,
   emitInterruptToolReturnMessage,
   emitInterruptedStatusDelta,
@@ -684,10 +680,6 @@ export const __listenClientTestUtils = {
     opts?: {
       recoverApprovals?: boolean;
       resumeInterruptedTurn?: boolean;
-      recoverApprovalStateForSync?: (
-        runtime: ConversationRuntime,
-        scope: { agent_id: string | null; conversation_id: string },
-      ) => Promise<void>;
       scheduleWarmupsAfterSync?: (
         runtime: ListenerRuntime,
         scope: { agent_id: string | null; conversation_id: string },
@@ -699,17 +691,5 @@ export const __listenClientTestUtils = {
       ...opts,
       scheduleWarmupsAfterSync: opts?.scheduleWarmupsAfterSync ?? (() => {}),
     }),
-  recoverApprovalStateForSync,
-  clearRecoveredApprovalStateForScope: (
-    runtime: ListenerRuntime | ConversationRuntime,
-    scope?: {
-      agent_id?: string | null;
-      conversation_id?: string | null;
-    },
-  ) =>
-    clearRecoveredApprovalStateForScope(
-      asListenerRuntimeForTests(runtime),
-      scope,
-    ),
   emitStateSync,
 };

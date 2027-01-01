@@ -18,7 +18,6 @@ import {
   getActiveRuntime,
   setActiveRuntime,
 } from "@/websocket/listener/runtime";
-import { initializeInputJournal } from "@/websocket/listener/state/input-journal-runtime";
 import type { ListenerTransport } from "@/websocket/listener/transport";
 import { handleIncomingMessage } from "@/websocket/listener/turn";
 import { registerTurnObserver } from "@/websocket/listener/turn-observers";
@@ -159,7 +158,6 @@ async function runTurnViaListenerRuntime(
   params: RunTurnParams,
 ): Promise<TurnOutcome> {
   const listener = await ensureListenerRuntime(params.onLog);
-  await initializeInputJournal(listener);
   if (listener.intentionallyClosed)
     throw new Error("Listener stopped during input admission");
   const scopedRuntime = getOrCreateScopedRuntime(

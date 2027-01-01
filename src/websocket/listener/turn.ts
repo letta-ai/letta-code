@@ -29,7 +29,6 @@ import { trackBoundaryError } from "@/telemetry/error-reporting";
 import type { StopReasonType } from "@/types/protocol_v2";
 import { isCloudApiDeploymentInterrupted } from "@/utils/cloud-api-shutdown";
 import { isDebugEnabled } from "@/utils/debug";
-import { clearRecoveredApprovalStateUnlessRetained } from "@/websocket/listener/runtime";
 import { bindTurnDeliveryOwner } from "./approval-delivery-owner";
 import { EMPTY_RESPONSE_MAX_RETRIES } from "./constants";
 import { getConversationWorkingDirectory } from "./cwd";
@@ -48,10 +47,6 @@ import {
   finalizeHandledRecoveryTurn,
   shouldAttemptPostStopApprovalRecovery,
 } from "./recovery";
-import type {
-  RecoveryAuthorityStore,
-  RecoveryEvidenceWriter,
-} from "./recovery-evidence";
 import { getRecoveryEligibility } from "./recovery-ownership";
 import { normalizeCwdAgentId } from "./scope";
 import { markAwaitingAcceptedApprovalContinuationRunId } from "./send";
@@ -65,12 +60,6 @@ import {
   createTurnCorrelation,
   type TurnCorrelation,
 } from "./turn-correlation";
-import {
-  commitFirstSend,
-  createQueuedTurnConsumer,
-  createTurnDurabilityOwnership,
-  type TurnContinuationMetadata,
-} from "./turn-durability-ownership";
 import { createTurnFinalizer } from "./turn-finalizer";
 import {
   rebuildTurnInputWithFreshDenials,
@@ -80,6 +69,11 @@ import {
 import type { TurnLease } from "./turn-lifecycle";
 import { finishTurnIfMaxTurnsReached } from "./turn-max-turns";
 import { observeListenerTurn } from "./turn-observers";
+import {
+  createQueuedTurnConsumer,
+  createTurnOwnership,
+  type TurnContinuationMetadata,
+} from "./turn-ownership";
 import {
   getPostStopErrorDetails,
   sendPostStopRetry,
@@ -94,7 +88,7 @@ import type { ConversationRuntime, IncomingMessage } from "./types";
 export async function handleIncomingMessage(
   ...args: Parameters<typeof handleIncomingMessageInner>
 ): Promise<void> {
-  return observeListenerTurn(args[0], args[2].listener, () =>
+  return observeListenerTurn(args[0], () =>
     handleIncomingMessageInner(...args),
   );
 }
@@ -108,13 +102,6 @@ async function handleIncomingMessageInner(
   existingTurnLease?: TurnLease,
   existingTurnCorrelation?: TurnCorrelation,
   terminalCommitGuard?: () => boolean,
-  retainRecoveredApprovalState: boolean = false,
-  initialInterruptedRevision?: string,
-  deferInterruptedCleanup: boolean = false,
-  recoveryLineageId?: string,
-  recoveryTerminalRevision?: string,
-  recoveryAuthorityStore?: RecoveryAuthorityStore,
-  recoveryEvidenceWriter?: RecoveryEvidenceWriter,
 ): Promise<void> {
   const agentId = normalizeCwdAgentId(msg.agentId);
   const requestedConversationId = msg.conversationId || undefined;
@@ -147,9 +134,8 @@ async function handleIncomingMessageInner(
     lastExecutingToolCallIds: [],
     lastNeedsUserInputToolCallIds: [],
   };
-  const durabilityOwnership = createTurnDurabilityOwnership();
-  const interruptedRevisionRef = { current: initialInterruptedRevision };
-  durabilityOwnership.recordInput(msg);
+  const ownership = createTurnOwnership();
+  ownership.recordInput(msg);
   const turnLease =
     existingTurnLease ??
     runtime.turnLifecycle.begin({
@@ -175,18 +161,13 @@ async function handleIncomingMessageInner(
     runtime,
     turnLease,
     socket,
-    ownership: durabilityOwnership,
+    ownership: ownership,
     turnCorrelation,
     getCachedAgent: () => cachedTitleAgent,
     buffers,
     agentId,
     conversationId,
     terminalCommitGuard,
-    interruptedRevisionRef,
-    deferInterruptedCleanup,
-    recoveryLineageId,
-    recoveryTerminalRevision,
-    recoveryAuthorityStore,
     mcpOriginatorSuperRunId: msg.mcpOriginatorSuperRunId,
   });
   const {
@@ -207,10 +188,6 @@ async function handleIncomingMessageInner(
       agent_id: agentId ?? null,
       conversation_id: conversationId,
     });
-    clearRecoveredApprovalStateUnlessRetained(
-      runtime,
-      retainRecoveredApprovalState,
-    );
     emitRuntimeStateUpdates(runtime, {
       agent_id: agentId ?? null,
       conversation_id: conversationId,
@@ -222,10 +199,7 @@ async function handleIncomingMessageInner(
         parkedInput: msg,
         turnToolContextId,
         runtime,
-        ownership: durabilityOwnership,
-        interruptedRevisionRef,
-        recoveryLineageId,
-        recoveryEvidenceWriter,
+        ownership: ownership,
       });
     const setup = await prepareListenerTurn({
       msg,
@@ -275,20 +249,7 @@ async function handleIncomingMessageInner(
       preparedToolContext: setup.preparedToolContext.preparedToolContext,
       overrideModel,
       responseFormat: msg.responseFormat,
-      getActingUserId: () => durabilityOwnership.actingUserId,
-      recoveryLineageId,
-      beforeFirstSend: runtime.listener.acceptedInputDispositionLedger?.journal
-        ? (messages) =>
-            commitFirstSend(
-              runtime,
-              turnLease,
-              messages,
-              durabilityOwnership,
-              interruptedRevisionRef,
-              recoveryLineageId,
-              terminalCommitGuard,
-            )
-        : undefined,
+      getActingUserId: () => ownership.actingUserId,
       getInput: () => turnInput,
       getInterruptedToolCallIds: () =>
         pendingNormalizationInterruptedToolCallIds,
@@ -344,12 +305,7 @@ async function handleIncomingMessageInner(
           turnCorrelation,
           msgRunIds,
           runId,
-          durableInputIdentities: durabilityOwnership.durableInputIdentities,
-          terminalConsumerIds: durabilityOwnership.terminalConsumerIds,
           authorityGuard: terminalCommitGuard,
-          interruptedRevisionRef,
-          recoveryLineageId,
-          recoveryEvidenceWriter,
         },
       );
       const result = drained.result;
@@ -404,7 +360,6 @@ async function handleIncomingMessageInner(
               finishClaimedTurn,
               {
                 canCommit: terminalCommitGuard,
-                expectedInterruptedRevision: interruptedRevisionRef.current,
               },
             ),
           );
@@ -418,7 +373,7 @@ async function handleIncomingMessageInner(
           conversationId,
           workingDirectory: turnWorkingDirectory,
           permissionMode: turnPermissionModeState.mode,
-          actingUserId: durabilityOwnership.actingUserId,
+          actingUserId: ownership.actingUserId,
           assistantMessage: findLastAssistantText(transcriptLines),
           transcriptLines,
           getCachedAgent: setup.getCachedAgent,
@@ -734,8 +689,6 @@ async function handleIncomingMessageInner(
             finishIfInterrupted,
             turnCorrelation,
             noCoalesce: msg.noCoalesce,
-            recoveryLineageId,
-            parkedOriginator: msg.mcpOriginatorSuperRunId ?? null,
             onConsumeQueuedTurn: queuedConsumer().onConsumeQueuedTurn,
             onDequeued: (batchId) => {
               activeDequeuedBatchId = batchId;
@@ -823,17 +776,11 @@ async function handleIncomingMessageInner(
         originConnectionId: msg.connectionId,
         originConnectionCanResume,
         authorityGuard: terminalCommitGuard,
-        interruptedRevisionRef,
-        recoveryLineageId,
-        recoveryAuthorityStore,
         buildSendOptions,
         onContinuationSendError: (progress) => {
           continuationSendFailed = true;
-          approvalProgress = durabilityOwnership.record(progress);
+          approvalProgress = ownership.record(progress);
         },
-        dependencies: recoveryEvidenceWriter
-          ? { recordListenerWork: recoveryEvidenceWriter }
-          : undefined,
       });
       if (approvalResult.kind === "error") {
         const terminalRunId = runId || runtime.activeRunId;
@@ -855,7 +802,7 @@ async function handleIncomingMessageInner(
       pendingNormalizationInterruptedToolCallIds =
         approvalResult.pendingNormalizationInterruptedToolCallIds;
       turnToolContextId = approvalResult.turnToolContextId;
-      approvalProgress = durabilityOwnership.record(approvalResult);
+      approvalProgress = ownership.record(approvalResult);
       lastApprovalContinuationAccepted =
         approvalResult.lastApprovalContinuationAccepted;
 
@@ -864,7 +811,6 @@ async function handleIncomingMessageInner(
         noteFinalization(
           tp.finishClaimedTeleport(runtime, pending, finishClaimedTurn, {
             canCommit: terminalCommitGuard,
-            expectedInterruptedRevision: interruptedRevisionRef.current,
           }),
         );
         return;

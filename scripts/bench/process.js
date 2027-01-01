@@ -7,7 +7,6 @@ import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { trackChild } from "./child-process.js";
-import { journalEvidence, terminalNamespace } from "./journal-evidence.js";
 
 const probePath = fileURLToPath(new URL("./loop-probe.js", import.meta.url));
 
@@ -37,7 +36,6 @@ export async function startProcess({
   floor,
   trace,
   generation,
-  journal,
   signal,
 }) {
   const cwd = join(root, "cwd");
@@ -56,7 +54,6 @@ export async function startProcess({
     GIT_CEILING_DIRECTORIES: root,
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_TERMINAL_PROMPT: "0",
-    LETTA_LISTENER_STATE_JOURNAL: journal ? "1" : "0",
     LETTA_CONFIG_DIR: join(root, "config"),
     LETTA_SCRATCHPAD: join(root, "background"),
     LETTA_BASE_URL: baseUrl,
@@ -231,37 +228,4 @@ export function fileSystem(root) {
   } catch {
     return "unknown";
   }
-}
-
-export async function readPendingTerminals(
-  root,
-  baseUrl,
-  journal = false,
-  scope,
-) {
-  if (journal)
-    return [
-      ...(await journalEvidence(root, baseUrl, "terminals", scope)).values(),
-    ];
-  const dir = join(
-    root,
-    "config",
-    "listener-terminal-state",
-    terminalNamespace(baseUrl, scope),
-  );
-  const files = await readdir(dir).catch((error) => {
-    if (error.code === "ENOENT") return [];
-    throw error;
-  });
-  const rows = [];
-  for (const file of files.filter((name) => name.endsWith(".json"))) {
-    try {
-      rows.push(
-        ...JSON.parse(await readFile(join(dir, file), "utf8")).terminals,
-      );
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error;
-    }
-  }
-  return rows;
 }

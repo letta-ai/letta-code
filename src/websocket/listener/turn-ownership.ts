@@ -1,17 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
 import type { ApprovalResult } from "@/agent/approval-execution";
 import { retireMcpOriginatorTokensOnOriginSwap } from "@/agent/mcp-originator-tokens";
 import { rebindTurnToolContextMcpOriginator } from "@/tools/execution-context-mcp-originator";
 import { runDetachedListenerTask } from "@/websocket/listener/listener-task";
-import { inputOtids } from "@/websocket/listener/state/turn-input-header";
-import { pendingTurnCommit } from "@/websocket/listener/state/turn-scope";
-import type { TurnLease } from "@/websocket/listener/turn-lifecycle";
-import {
-  createInterruptedTurnStore,
-  type recordListenerWork,
-  recordListenerWorkRetriably,
-} from "./interrupted-turn-record";
 import { getEffectiveMcpOriginatorId } from "./mcp-originator-scope";
 import type {
   ConversationRuntime,
@@ -19,53 +10,17 @@ import type {
   InputIdentity,
 } from "./types";
 
-type OwnershipEvidenceWriter = (
-  ...args: Parameters<typeof recordListenerWork>
-) => unknown;
-
 export type TurnContinuationMetadata = {
   lastExecutionResults: ApprovalResult[] | null;
   lastExecutingToolCallIds: string[];
   lastNeedsUserInputToolCallIds: string[];
 };
 
-export async function checkpointTurnInputOwnership(
-  runtime: ConversationRuntime,
-  ownership: ReturnType<typeof createTurnDurabilityOwnership>,
-  expectedRevision?: string,
-  actingUserId?: string,
-  recoveryLineageId?: string,
-  recoveryEvidenceWriter?: OwnershipEvidenceWriter,
-): Promise<string | undefined> {
-  const update = {
-    durableInputIdentities: [...ownership.durableInputIdentities],
-    terminalConsumerIds: [...ownership.terminalConsumerIds],
-    actingUserId,
-  };
-  if (recoveryEvidenceWriter) {
-    const revision = await recoveryEvidenceWriter(
-      runtime,
-      update,
-      "run_observed",
-      expectedRevision,
-      recoveryLineageId,
-    );
-    return typeof revision === "string" ? revision : undefined;
-  }
-  return recordListenerWorkRetriably(
-    runtime,
-    update,
-    "run_observed",
-    expectedRevision,
-    recoveryLineageId,
-  );
-}
-
-export function createTurnDurabilityOwnership() {
+export function createTurnOwnership() {
   const resultsByToolCallId = new Map<string, ApprovalResult>();
   const executingToolCallIds = new Set<string>();
   const needsUserInputToolCallIds = new Set<string>();
-  const durableInputIdentities = new Map<string, InputIdentity>();
+  const inputIdentities = new Map<string, InputIdentity>();
   let actingUserId: string | null | undefined;
   const terminalConsumerIds = new Set<string>();
   return {
@@ -73,7 +28,7 @@ export function createTurnDurabilityOwnership() {
     recordInput(
       input: Pick<
         IncomingMessage,
-        | "durableInputIdentities"
+        | "inputIdentities"
         | "terminalConsumerIds"
         | "actingUserId"
         | "suppressActingUserFallback"
@@ -83,11 +38,8 @@ export function createTurnDurabilityOwnership() {
         : input.actingUserId,
     ): void {
       actingUserId = inputActor;
-      for (const identity of input.durableInputIdentities ?? []) {
-        durableInputIdentities.set(
-          `${identity.domain}\0${identity.id}`,
-          identity,
-        );
+      for (const identity of input.inputIdentities ?? []) {
+        inputIdentities.set(`${identity.domain}\0${identity.id}`, identity);
       }
       for (const consumerId of input.terminalConsumerIds ?? []) {
         terminalConsumerIds.add(consumerId);
@@ -96,8 +48,8 @@ export function createTurnDurabilityOwnership() {
     get actingUserId() {
       return actingUserId;
     },
-    get durableInputIdentities(): InputIdentity[] {
-      return [...durableInputIdentities.values()];
+    get inputIdentities(): InputIdentity[] {
+      return [...inputIdentities.values()];
     },
     get terminalConsumerIds(): string[] {
       return [...terminalConsumerIds];
@@ -169,16 +121,12 @@ export function createQueuedTurnConsumer(params: {
   parkedInput: IncomingMessage;
   turnToolContextId: string | null;
   runtime: ConversationRuntime;
-  ownership: ReturnType<typeof createTurnDurabilityOwnership>;
-  interruptedRevisionRef: { current: string | undefined };
-  recoveryLineageId?: string;
-  recoveryEvidenceWriter?: OwnershipEvidenceWriter;
+  ownership: ReturnType<typeof createTurnOwnership>;
 }) {
   const lease = params.runtime.turnLifecycle.currentLease;
   return {
-    parkedOriginator: params.parkedInput.mcpOriginatorSuperRunId ?? null,
     allowQueuedContinuation: params.parkedInput.messages.some(
-      (message) => "content" in message,
+      (message) => message.type !== "approval",
     ),
     onConsumeQueuedTurn: async (queuedTurn: IncomingMessage) => {
       const cronOccurrences = params.runtime.listener.cronOccurrences;
@@ -208,73 +156,6 @@ export function createQueuedTurnConsumer(params: {
         params.turnToolContextId,
       );
       params.ownership.recordInput(queuedTurn, queuedTurn.actingUserId ?? null);
-      params.interruptedRevisionRef.current =
-        await checkpointTurnInputOwnership(
-          params.runtime,
-          params.ownership,
-          params.interruptedRevisionRef.current,
-          queuedTurn.actingUserId,
-          params.recoveryLineageId,
-          params.recoveryEvidenceWriter,
-        );
     },
   };
-}
-
-export async function commitFirstSend(
-  runtime: ConversationRuntime,
-  lease: TurnLease,
-  messages: IncomingMessage["messages"],
-  ownership: ReturnType<typeof createTurnDurabilityOwnership>,
-  revision: { current: string | undefined },
-  recoveryLineageId?: string,
-  guard?: () => boolean,
-): Promise<boolean> {
-  const state = runtime.listener.acceptedInputDispositionLedger.journal?.store;
-  if (!state) return true;
-  const current = () =>
-    runtime.turnLifecycle.isCurrent(lease) &&
-    !lease.signal.aborted &&
-    !runtime.listener.intentionallyClosed &&
-    guard?.() !== false;
-  if (!current()) return false;
-  const prior = runtime.agentId
-    ? createInterruptedTurnStore().read(runtime.agentId, runtime.conversationId)
-    : null;
-  const otids = inputOtids(messages);
-  const update = {
-    firstSendOtids: otids,
-    requestOtid: otids[0] ?? prior?.requestOtid ?? randomUUID(),
-    durableInputIdentities: ownership.durableInputIdentities,
-    terminalConsumerIds: ownership.terminalConsumerIds,
-    actingUserId: ownership.actingUserId ?? undefined,
-  };
-  if (
-    !recoveryLineageId &&
-    (!prior ||
-      prior.recoveryClaimCompletion ||
-      prior.requestOtid !== update.requestOtid ||
-      prior.actingUserId !== update.actingUserId ||
-      !isDeepStrictEqual(prior.firstSendOtids, otids) ||
-      !isDeepStrictEqual(
-        prior.durableInputIdentities,
-        update.durableInputIdentities,
-      ) ||
-      !isDeepStrictEqual(prior.terminalConsumerIds, update.terminalConsumerIds))
-  ) {
-    revision.current = await recordListenerWorkRetriably(
-      runtime,
-      update,
-      "run_observed",
-      revision.current,
-      undefined,
-      { shouldContinue: current },
-    );
-  } else {
-    if (!recoveryLineageId && prior) revision.current = prior.revision;
-    const gate = pendingTurnCommit(state, runtime);
-    if (gate) await gate;
-  }
-  state.assertReadable();
-  return current();
 }

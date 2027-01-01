@@ -10,17 +10,13 @@ import {
   subscribeListenerConnection,
   suspendListenerConnection,
 } from "./connection";
-import {
-  cleanupListenerConnection,
-  createConnectionTurnProcessor,
-} from "./connection-lifecycle";
+import { cleanupListenerConnection } from "./connection-lifecycle";
 import { connectionOwners } from "./connection-owners";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { enqueueInboundUserMessage } from "./inbound-queue";
 import {
   commitInputDisposition,
   createAcceptedInputDispositionLedger,
-  loadDurableQueuedInputEntries,
   ordinaryInputIdentity,
   reserveInputDisposition,
 } from "./input-disposition";
@@ -64,55 +60,6 @@ function makeOptions(connectionId: string): StartListenerOptions {
 }
 
 describe("listener connection lifecycle", () => {
-  test("a disconnected queued turn requeues its durable input", async () => {
-    const runtime = createRuntime();
-    runtime.acceptedInputDispositionLedger =
-      createAcceptedInputDispositionLedger();
-    runtime.restoreDurableQueuedInputs = () => 0;
-    const scopedRuntime = getOrCreateScopedRuntime(
-      runtime,
-      "agent-1",
-      "conversation-1",
-    );
-    const identity = ordinaryInputIdentity("cm-1");
-    if (!identity) throw new Error("expected durable identity");
-    const reservation = reserveInputDisposition(scopedRuntime, identity);
-    if (reservation.kind !== "reserved")
-      throw new Error("expected reservation");
-    commitInputDisposition(scopedRuntime, reservation.reservation, "started", {
-      incoming: {
-        type: "message",
-        agentId: "agent-1",
-        conversationId: "conversation-1",
-        messages: [{ role: "user", content: "hello" }],
-        durableInputIdentities: [identity],
-      },
-    });
-    scopedRuntime.dequeuedClientMessageIdsByBatchId.set("batch-1", ["cm-1"]);
-    scopedRuntime.dequeuedInputIdentitiesByBatchId.set("batch-1", [identity]);
-
-    await createConnectionTurnProcessor(runtime)(
-      {
-        type: "message",
-        connectionId: "missing",
-        agentId: "agent-1",
-        conversationId: "conversation-1",
-        messages: [{ role: "user", content: "hello" }],
-      },
-      {
-        batchId: "batch-1",
-        items: [],
-        mergedCount: 1,
-        queueLenAfter: 0,
-      },
-    );
-
-    expect(scopedRuntime.dequeuedClientMessageIdsByBatchId.size).toBe(0);
-    expect(loadDurableQueuedInputEntries(runtime)).toMatchObject([
-      { disposition: "queued", payload: { identity } },
-    ]);
-  });
-
   test("disconnect detaches a queued origin without forgetting accepted input", () => {
     const runtime = createRuntime();
     runtime.acceptedInputDispositionLedger =
@@ -146,7 +93,7 @@ describe("listener connection lifecycle", () => {
           client_message_id: "cm-queued",
         },
       ],
-      durableInputIdentities: [identity],
+      inputIdentities: [identity],
     };
     const reservation = reserveInputDisposition(scopedRuntime, identity);
     if (reservation.kind !== "reserved")
@@ -162,12 +109,23 @@ describe("listener connection lifecycle", () => {
     expect([...scopedRuntime.queuedMessagesByItemId.values()][0]).toMatchObject(
       {
         connectionId: undefined,
-        durableInputIdentities: [identity],
+        inputIdentities: [identity],
       },
     );
-    expect(loadDurableQueuedInputEntries(runtime)).toMatchObject([
-      { disposition: "queued", payload: { identity } },
-    ]);
+    const wake = mock(() => {});
+    runtime.scheduleRestoredQueuePumps = wake;
+    openListenerConnection({
+      runtime,
+      connectionId: "replacement",
+      writer: new MockSocket() as never,
+      options: makeOptions("replacement"),
+    });
+    markListenerConnectionInitialized(runtime, "replacement");
+    subscribeListenerConnection(runtime, "replacement", scope);
+    expect(
+      [...scopedRuntime.queuedMessagesByItemId.values()][0]?.connectionId,
+    ).toBe("replacement");
+    expect(wake).toHaveBeenCalledWith(scopedRuntime.key);
   });
 
   test("connection cleanup preserves other subscribers", () => {

@@ -1,14 +1,12 @@
 import type { ApprovalCreate } from "@letta-ai/letta-client/resources/agents/messages";
 import { gateMcpOriginatorDeliveryAdmission } from "@/agent/mcp-originator-tokens";
 import type { InputCommand } from "@/types/protocol_v2";
-import { scheduleDurableQueueRestore } from "@/websocket/listener/conversation-runtime";
 import {
   evictConversationRuntimeIfIdle,
   getActiveRuntime,
   getConversationRuntimeKey,
 } from "@/websocket/listener/runtime";
 import {
-  afterInputCommit,
   inputConnectionGuard,
   serializeInputAdmission,
 } from "@/websocket/listener/state/input-output";
@@ -35,17 +33,16 @@ import {
   MCP_ORIGINATOR_DENIED_PERMANENT_ABORT_REASON,
 } from "./input-ack";
 import {
-  commitAdmittedInput,
+  commitInputDisposition,
   forgetQueuedInputDisposition,
   getInputDisposition,
   ordinaryInputIdentity,
-  reserveAdmittedInput,
+  reserveInputDisposition,
 } from "./input-disposition";
 import { rollbackInputDisposition } from "./input-disposition-rollback";
 import type { MessageRouterParams } from "./message-router-types";
 import { logV2Command } from "./protocol-logging";
 import { scheduleQueuePump, shouldQueueInboundMessage } from "./queue";
-import { holdQueuedInputHandoff } from "./queued-input-handoff";
 import { emitLoopErrorNotice } from "./recoverable-notices";
 import { validateResponseFormat } from "./structured-output";
 import { isRuntimeTeleportPending } from "./teleport";
@@ -73,38 +70,6 @@ export interface InputFrameRouterDeps
   >;
 }
 
-const admissions = new WeakMap<
-  InputFrameRouterDeps["runtime"],
-  Map<string, Promise<void>>
->();
-
-function routeLegacyInputFrame(deps: InputFrameRouterDeps): Promise<void> {
-  const { runtime, parsed, connectionId } = deps;
-  const scope = getConversationRuntimeKey(
-    parsed.runtime.agent_id,
-    parsed.runtime.conversation_id,
-  );
-  const current = inputConnectionGuard(runtime, connectionId);
-  const admit = () =>
-    current() ? routeScopedInputFrame(deps, scope, current) : Promise.resolve();
-  let scopes = admissions.get(runtime);
-  if (!scopes) {
-    if (!parsed.super_run_id) return admit();
-    scopes = new Map();
-    admissions.set(runtime, scopes);
-  }
-  const previous = scopes.get(scope);
-  if (!previous && !parsed.super_run_id) return admit();
-  const result = previous ? previous.then(admit, admit) : admit();
-  scopes.set(scope, result);
-  return result.finally(() => {
-    if (scopes.get(scope) === result) {
-      scopes.delete(scope);
-      if (!scopes.size) admissions.delete(runtime);
-    }
-  });
-}
-
 export async function routeInputFrame(
   deps: InputFrameRouterDeps,
 ): Promise<void> {
@@ -112,11 +77,9 @@ export async function routeInputFrame(
     deps.parsed.runtime.agent_id,
     deps.parsed.runtime.conversation_id,
   );
-  if (!deps.runtime.acceptedInputDispositionLedger?.journal)
-    return routeLegacyInputFrame(deps);
   const current = inputConnectionGuard(deps.runtime, deps.connectionId);
   if (deps.parsed.payload.kind !== "create_message") {
-    if (current()) await routeScopedInputFrame(deps, key, current);
+    if (current()) await routeScopedInputFrame(deps, current);
     return;
   }
   return serializeInputAdmission(
@@ -133,7 +96,7 @@ export async function routeInputFrame(
       );
       scoped.pendingInboundDispatches++;
       try {
-        await routeScopedInputFrame(deps, key, current, scoped);
+        await routeScopedInputFrame(deps, current, scoped);
       } finally {
         scoped.pendingInboundDispatches--;
         evictConversationRuntimeIfIdle(scoped);
@@ -144,7 +107,6 @@ export async function routeInputFrame(
 
 async function routeScopedInputFrame(
   deps: InputFrameRouterDeps,
-  key: string,
   current: () => boolean,
   pinnedRuntime?: ConversationRuntime,
 ): Promise<void> {
@@ -164,10 +126,8 @@ async function routeScopedInputFrame(
     processIncomingMessage,
   } = deps;
   let ackExtras: InputAckExtras | undefined;
-  const gate = (send: () => void) =>
-    afterInputCommit(runtime, key, send, current);
+  const gate = (send: () => void) => (current() ? send() : undefined);
   const acknowledgeInput = (...args: InputAckArgs): void | Promise<void> => {
-    if (runtime.acceptedInputDispositionLedger?.journal?.store.failed) return;
     return acknowledgeInputFrame(
       safeSocketSend,
       socket,
@@ -195,7 +155,7 @@ async function routeScopedInputFrame(
   ) {
     acknowledgeInput(
       false,
-      "Sync recovery requires a new turn on the paired journal listener",
+      "Sync recovery requires a new turn on the paired listener",
     );
     return;
   }
@@ -357,7 +317,7 @@ async function routeScopedInputFrame(
   if (shouldQueueInboundMessage(incoming)) {
     const stampedIncoming = stampInboundUserMessageOtids(incoming);
     const identity = ordinaryInputIdentity(
-      getInboundAdmissionId(stampedIncoming, runtime),
+      getInboundAdmissionId(stampedIncoming),
     );
     const disposition = () => getInputDisposition(scopedRuntime, identity);
     const switching = () =>
@@ -387,7 +347,7 @@ async function routeScopedInputFrame(
       acknowledgeInput(false, "Conversation is switching computers");
       return;
     }
-    const admission = reserveAdmittedInput(scopedRuntime, identity);
+    const admission = reserveInputDisposition(scopedRuntime, identity);
     if (admission.kind === "duplicate") {
       await acknowledgeAdmissionDuplicate(
         ackTransport,
@@ -407,72 +367,44 @@ async function routeScopedInputFrame(
     }
     const reservation =
       admission.kind === "reserved" ? admission.reservation : undefined;
-    const durableIncoming = identity
-      ? { ...stampedIncoming, durableInputIdentities: [identity] }
+    const queuedIncoming = identity
+      ? { ...stampedIncoming, inputIdentities: [identity] }
       : stampedIncoming;
-    const releaseHandoff = holdQueuedInputHandoff(scopedRuntime, reservation);
     try {
-      let committed: boolean;
-      try {
-        const pending = commitAdmittedInput(
-          scopedRuntime,
-          reservation,
-          "queued",
-          {
-            incoming: durableIncoming,
-            actingUserId: parsed.runtime.acting_user_id,
-          },
-        );
-        committed = typeof pending === "boolean" ? pending : await pending;
-      } finally {
-        releaseHandoff();
-      }
-      if (committed && runtime.acceptedInputDispositionLedger?.journal) {
-        if (runtime.intentionallyClosed) return;
-        if (!current()) {
-          scheduleDurableQueueRestore(runtime, false, scopedRuntime);
-          return;
-        }
-      }
+      const committed = commitInputDisposition(
+        scopedRuntime,
+        reservation,
+        "queued",
+        {
+          incoming: queuedIncoming,
+          actingUserId: parsed.runtime.acting_user_id,
+        },
+      );
       let enqueued = false;
       try {
         enqueued =
           committed &&
           enqueueInboundUserMessage(
             scopedRuntime,
-            durableIncoming,
+            queuedIncoming,
             parsed.runtime.acting_user_id,
           );
       } catch (error) {
         if (committed) forgetQueuedInputDisposition(scopedRuntime, identity);
         throw error;
       }
-      const durablyAccepted = committed && enqueued;
-      if (durablyAccepted) {
+      const accepted = committed && enqueued;
+      if (accepted) {
         scheduleQueuePump(scopedRuntime, socket, opts, processQueuedTurn);
       } else if (committed) {
-        const forgotten = forgetQueuedInputDisposition(scopedRuntime, identity);
-        if (runtime.acceptedInputDispositionLedger?.journal) {
-          if (!forgotten)
-            scheduleDurableQueueRestore(runtime, false, scopedRuntime);
-          await gate(() =>
-            acknowledgeInput(
-              !forgotten,
-              forgotten ? "Input was rejected by the queue" : undefined,
-              forgotten ? undefined : "queued",
-            ),
-          );
-          return;
-        }
+        forgetQueuedInputDisposition(scopedRuntime, identity);
       } else {
         rollbackInputDisposition(scopedRuntime, reservation);
       }
       await acknowledgeInput(
-        durablyAccepted,
-        durablyAccepted
-          ? undefined
-          : "Input was rejected by the queue or durable ledger",
-        durablyAccepted ? "queued" : undefined,
+        accepted,
+        accepted ? undefined : "Input was rejected by the queue",
+        accepted ? "queued" : undefined,
       );
     } catch (error) {
       rollbackInputDisposition(scopedRuntime, reservation);

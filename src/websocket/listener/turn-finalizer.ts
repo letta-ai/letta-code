@@ -6,50 +6,35 @@ import { evictConversationRuntimeIfIdle } from "@/websocket/listener/runtime";
 import { runListenerTurnCleanup } from "@/websocket/listener/turn-cleanup";
 import { releaseListenerTurnContext } from "@/websocket/listener/turn-context";
 import { titleUntitledConversation } from "./conversation-title";
-import { createInterruptedTurnStore } from "./interrupted-turn-record";
-import type { RecoveryAuthorityStore } from "./recovery-evidence";
 import {
   claimPendingTeleportAtBoundary,
   finishClaimedTeleport,
 } from "./teleport";
 import type { ListenerTransport } from "./transport";
 import type { TurnCorrelation } from "./turn-correlation";
-import type { createTurnDurabilityOwnership } from "./turn-durability-ownership";
 import type { TurnLease } from "./turn-lifecycle";
+import type { createTurnOwnership } from "./turn-ownership";
 import { buildTurnUsage, finishListenerTurn } from "./turn-terminal";
 import type { ConversationRuntime } from "./types";
 
 export {
   applyTurnOriginSwap,
   createQueuedTurnConsumer,
-} from "./turn-durability-ownership";
+} from "./turn-ownership";
 
 export function createTurnFinalizer(params: {
   runtime: ConversationRuntime;
   turnLease: TurnLease;
   socket: ListenerTransport;
-  ownership: ReturnType<typeof createTurnDurabilityOwnership>;
+  ownership: ReturnType<typeof createTurnOwnership>;
   turnCorrelation: TurnCorrelation;
   buffers: ReturnType<typeof createBuffers>;
   agentId: string | null;
   conversationId: string;
   getCachedAgent?: () => AgentState | null;
   terminalCommitGuard?: () => boolean;
-  interruptedRevisionRef?: { current: string | undefined };
-  deferInterruptedCleanup?: boolean;
-  recoveryLineageId?: string;
-  recoveryTerminalRevision?: string;
-  recoveryAuthorityStore?: RecoveryAuthorityStore;
   mcpOriginatorSuperRunId?: string;
 }) {
-  const recoveryLineageId = params.recoveryLineageId;
-  if (recoveryLineageId && !params.recoveryAuthorityStore) {
-    throw new Error(
-      "Recovered finalizer requires its recovery authority store",
-    );
-  }
-  const recoveryAuthorityStore =
-    params.recoveryAuthorityStore ?? createInterruptedTurnStore();
   let finalized = false;
   const noteFinalization = (
     transition: ReturnType<typeof finishListenerTurn>,
@@ -65,38 +50,9 @@ export function createTurnFinalizer(params: {
         turnId: params.ownership.terminalTurnId,
         mcpOriginatorSuperRunId: params.mcpOriginatorSuperRunId,
         terminalConsumerIds: params.ownership.terminalConsumerIds,
-        durableInputIdentities: params.ownership.durableInputIdentities,
-        expectedInterruptedRevision:
-          options.expectedInterruptedRevision ??
-          params.recoveryTerminalRevision ??
-          params.interruptedRevisionRef?.current,
-        ...(recoveryLineageId
-          ? {
-              persistTerminalWithoutConsumers:
-                options.persistTerminalWithoutConsumers ?? true,
-              expectedInterruptedAuthorityRevision:
-                params.interruptedRevisionRef?.current,
-              recoveryLineageId,
-              readInterruptedAuthorityRevision: () =>
-                recoveryAuthorityStore.readRecoverySnapshot(
-                  params.runtime.agentId ?? "",
-                  params.runtime.conversationId,
-                  recoveryLineageId,
-                )?.revisionToken,
-              readInterruptedRevision: () =>
-                recoveryAuthorityStore.readRecoverySnapshot(
-                  params.runtime.agentId ?? "",
-                  params.runtime.conversationId,
-                  recoveryLineageId,
-                )?.record.revision,
-              recoveryAuthorityGuard: recoveryAuthorityStore,
-            }
-          : {}),
+        inputIdentities: params.ownership.inputIdentities,
         ...(params.terminalCommitGuard
           ? { canCommit: params.terminalCommitGuard }
-          : {}),
-        ...(params.deferInterruptedCleanup && !options.forgetWork
-          ? { forgetWork: () => {} }
           : {}),
         ...(options.errorNotice
           ? {
@@ -151,7 +107,6 @@ export function createTurnFinalizer(params: {
           {
             stopReason: options.stopReason,
             canCommit: params.terminalCommitGuard,
-            expectedInterruptedRevision: params.interruptedRevisionRef?.current,
           },
         )
       : commitTurn(options);

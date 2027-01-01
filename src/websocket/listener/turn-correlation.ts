@@ -50,7 +50,7 @@ export function createTurnCorrelation(
 ): TurnCorrelation {
   const clientMessageIds = new Set([
     ...getInboundClientMessageIds(message),
-    ...(message.durableInputIdentities ?? []).flatMap((identity) =>
+    ...(message.inputIdentities ?? []).flatMap((identity) =>
       identity.domain === "input" ? [identity.id] : [],
     ),
     ...takeDequeuedClientMessageIds(runtime, batchId),
