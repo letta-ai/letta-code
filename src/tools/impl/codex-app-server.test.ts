@@ -83,8 +83,14 @@ describe("Codex app-server lifecycle", () => {
     expect(admitted).toBe("thread-1");
     expect(started).toBe("thread-1");
     expect(
+      fake.requests.find(({ method }) => method === "thread/start")?.params,
+    ).toMatchObject({
+      config: { "features.concurrent_reasoning_summaries": true },
+    });
+    expect(
       fake.requests.find(({ method }) => method === "turn/start")?.params,
     ).toMatchObject({
+      summary: "auto",
       input: [
         {
           type: "text",
@@ -171,6 +177,28 @@ describe("Codex app-server lifecycle", () => {
       { createTransport: () => fake.transport() },
     );
   }
+
+  test("reads the current reasoning summary preference for each resumed turn", async () => {
+    const fake = new FakeCodexTransport();
+    for (const summary of ["none", "concise", "auto"]) {
+      fake.configRead =
+        summary === "auto"
+          ? null
+          : { config: { model_reasoning_summary: summary } };
+      const receipt = await resume(fake);
+      expect(
+        fake.requests.findLast((r) => r.method === "config/read")?.params,
+      ).toEqual({
+        cwd: "/repo",
+        includeLayers: false,
+      });
+      expect(
+        fake.requests.findLast((r) => r.method === "turn/start")?.params,
+      ).toMatchObject({ summary });
+      fake.complete();
+      expect((await receipt.completion)?.success).toBe(true);
+    }
+  });
 
   test.each(["continue", "cancel"])(
     "cancelling the first resume lets the second caller %s independently",
@@ -260,7 +288,6 @@ describe("Codex app-server lifecycle", () => {
     "probes while MCP discovery is pending and applies servers only to the worker (trace accepted: %p)",
     async (accepted) => {
       const probe = new FakeCodexTransport();
-      probe.configRead = { config: {} };
       const worker = new FakeCodexTransport();
       const probed = Promise.withResolvers<void>();
       const discovered = Promise.withResolvers<void>();
@@ -324,6 +351,7 @@ describe("Codex app-server lifecycle", () => {
 
   test("rejects a signed-out account before a pending trace config read", async () => {
     const fake = new FakeCodexTransport();
+    fake.configRead = undefined;
     fake.account = { account: null, requiresOpenaiAuth: true };
     await expect(
       startCodexTurn(
@@ -355,6 +383,7 @@ describe("Codex app-server lifecycle", () => {
     async (phase) => {
       const controller = new AbortController();
       const probe = new FakeCodexTransport();
+      probe.configRead = undefined;
       const replacement = new FakeCodexTransport();
       const ready = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
