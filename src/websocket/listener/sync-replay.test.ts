@@ -143,12 +143,14 @@ test("ordinary sync does not discover or execute pending work", async () => {
   expect(read).not.toHaveBeenCalled();
 });
 test("explicit resume closes an unverified call without executing it", async () => {
-  const { processed, sync, read } = setup();
+  const { processed, sync, read, options } = setup();
+  options.terminalConsumerId = "consumer-1";
   await sync();
   expect(read).toHaveBeenCalledTimes(1);
   expect(processed).toMatchObject([
     {
       suppressActingUserFallback: true,
+      terminalConsumerIds: ["consumer-1"],
       messages: [
         {
           type: "approval",

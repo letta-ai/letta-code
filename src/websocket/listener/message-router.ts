@@ -341,6 +341,7 @@ export function createListenerMessageHandler(
           await replaySyncStateForRuntime(runtime, socket, parsed.runtime, {
             recoverApprovals: parsed.recover_approvals !== false,
             resumeInterruptedTurn: parsed.resume_interrupted_turn === true,
+            terminalConsumerId: parsed.terminal_consumer_id,
             externalTools: parsed.external_tools,
             forceDeviceStatus: parsed.force_device_status === true,
             onStatusChange: opts.onStatusChange,

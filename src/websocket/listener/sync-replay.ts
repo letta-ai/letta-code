@@ -178,6 +178,9 @@ export async function replaySyncStateForRuntime(
             agentId,
             conversationId,
             suppressActingUserFallback: true,
+            terminalConsumerIds: opts.terminalConsumerId
+              ? [opts.terminalConsumerId]
+              : undefined,
             messages: [
               { type: "approval", approvals, otid: crypto.randomUUID() },
             ],

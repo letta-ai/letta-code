@@ -94,6 +94,7 @@ export interface StartListenerOptions {
 export type SyncReplayOptions = {
   recoverApprovals?: boolean;
   resumeInterruptedTurn?: boolean;
+  terminalConsumerId?: string;
   externalTools?: InlineExternalTools;
   forceDeviceStatus?: boolean;
   onStatusChange?: StartListenerOptions["onStatusChange"];
