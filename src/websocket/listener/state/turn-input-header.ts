@@ -23,6 +23,15 @@ export function inputOtids(messages: IncomingMessage["messages"]): string[] {
     typeof message.otid === "string" ? [message.otid] : [],
   );
 }
+function batchRecoveryOwner(inputs: readonly IncomingMessage[]) {
+  let owner: IncomingMessage["recoveryOwner"];
+  for (const input of inputs) {
+    if (input.recoveryOwner === "sync") return "sync";
+    owner ??= input.recoveryOwner;
+  }
+  return owner;
+}
+
 export function planTurnInput(
   runtime: ConversationRuntime,
   inputs: readonly IncomingMessage[],
@@ -105,6 +114,7 @@ export function planTurnInput(
       rows,
       {
         ...prior,
+        recoveryOwner: owner ? owner.recoveryOwner : batchRecoveryOwner(inputs),
         agentId,
         conversationId: runtime.conversationId,
         runId: owner?.runId ?? null,

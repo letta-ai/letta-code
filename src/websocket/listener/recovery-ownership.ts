@@ -1,6 +1,7 @@
 import { getAgentRuntimeStatus } from "@/backend/api/agents";
 import { ApiRequestError, apiRequest } from "@/backend/api/request";
 import { debugWarn } from "@/utils/debug";
+import { requiresSyncRecovery } from "./interrupted-turn-read";
 import {
   isInboundTeleportExpected,
   isRuntimeTeleportPending,
@@ -365,7 +366,7 @@ export async function acquireRecoveryClaim(
   const connectionGeneration = runtime.listener.connectionGeneration;
   if (!connectionId?.startsWith("conn-")) return null;
   if (!connectionGeneration) return null;
-  if (!runtime.agentId) return null;
+  if (!runtime.agentId || requiresSyncRecovery(runtime)) return null;
   const request = dependencies.request ?? defaultRecoveryClaimRequest;
   const now = dependencies.now ?? Date.now;
   try {

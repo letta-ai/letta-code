@@ -272,6 +272,7 @@ export function recoveryView(
   return {
     ...current,
     revision: effect.sourceMainRevision,
+    recoveryOwner: marker.effectRecoveryOwner,
     runId: effect.runId,
     toolCallIds: [...effect.toolCallIds],
     unstartedToolCallIds: effect.unstartedToolCallIds

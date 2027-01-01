@@ -10,7 +10,6 @@ import {
   resendPendingExternalToolCallsForConnection,
 } from "./external-tools";
 import { startListenerPongHeartbeat } from "./heartbeat";
-import { usesSyncTurnRecovery } from "./identity";
 import { trackListenerError } from "./listener-task";
 import {
   recoverRecordedTurns,
@@ -47,11 +46,6 @@ function startConnectionRecovery(
     restore();
     if (journal) coldRestored.add(runtime);
   };
-  if (usesSyncTurnRecovery(runtime)) {
-    runtime.scheduleRecordedRecovery = undefined;
-    restoreInputs();
-    return;
-  }
   runtime.scheduleRecordedRecovery = (scope) => {
     if (!scope || !runtime.acceptedInputDispositionLedger?.journal) {
       scheduleRecordedTurnRecovery(runtime, recover);

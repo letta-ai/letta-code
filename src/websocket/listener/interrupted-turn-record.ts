@@ -340,6 +340,7 @@ export function recordListenerWork(
     unstartedToolCallIds: previous?.unstartedToolCallIds,
     results: previous?.results ?? [],
     settledRecoveryEffects: previous?.settledRecoveryEffects,
+    recoveryOwner: previous?.recoveryOwner,
     pendingSend: previous?.pendingSend,
     mcpOriginatorIds: previous?.mcpOriginatorIds,
     firstSendOtids: previous?.firstSendOtids,

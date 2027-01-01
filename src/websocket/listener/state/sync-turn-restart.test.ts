@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const runtime = { agent_id: "agent-fixture", conversation_id: "conv-fixture" };
+const directRuntime = { ...runtime, conversation_id: "conv-direct" };
 const group = {
   hash: "lookup-v1",
   tools: [
@@ -28,7 +29,15 @@ const approval = {
   },
 };
 
-test.each(["dispatching", "completed", "approval", "inline approval"])(
+test.each([
+  "dispatching",
+  "completed",
+  "approval",
+  "inline approval",
+  "mixed owners",
+  "legacy approval",
+  "legacy mixed owners",
+])(
   "explicit sync after SIGKILL during %s releases the next input",
   async (scenario) => {
     const root = await mkdtemp(join(tmpdir(), "sync-restart-"));
@@ -37,6 +46,8 @@ test.each(["dispatching", "completed", "approval", "inline approval"])(
     const interrupted = Promise.withResolvers<void>();
     const finished = Promise.withResolvers<void>();
     const isApproval = scenario.endsWith("approval");
+    const mixed = scenario.endsWith("mixed owners");
+    const legacy = scenario.startsWith("legacy");
     const inline = scenario === "inline approval";
     const inputs: string[] = [];
     const calls: string[] = [];
@@ -49,16 +60,18 @@ test.each(["dispatching", "completed", "approval", "inline approval"])(
     let explicit = false;
     let resumed = false;
     let runReads = 0;
+    let directReads = 0;
     let control: Bun.ServerWebSocket<string> | undefined;
     function send(command: object) {
       control?.send(JSON.stringify(command));
     }
-    function submit(id: string) {
+    function submit(id: string, recovery_owner?: "listener" | "sync") {
       send({
         type: "input",
         request_id: id,
-        runtime,
-        terminal_consumer_id: "test",
+        runtime: id.startsWith("direct") ? directRuntime : runtime,
+        recovery_owner,
+        terminal_consumer_id: id,
         payload: {
           kind: "create_message",
           external_tools: isApproval && id === "first" ? group : undefined,
@@ -82,17 +95,33 @@ test.each(["dispatching", "completed", "approval", "inline approval"])(
             supportsPairedListenerGenerations: true,
           });
         if (path.includes("/recovery-claim")) {
-          claims.push(path);
-          return new Response(null, { status: 404 });
+          const claim = (await request.json()) as {
+            conversation_id: string;
+            action: string;
+          };
+          if (!mixed || claim.conversation_id !== directRuntime.conversation_id)
+            finished.reject(new Error("Unexpected HTTP claim"));
+          claims.push(claim.action);
+          return json({
+            token: "fixture",
+            fence: 1,
+            expires_at: Date.now() + 15000,
+            released: true,
+          });
         }
         if (path.endsWith("/runtime-status")) {
-          if (restarted && !explicit)
+          const conversation = url.searchParams.get("conversation_ids");
+          if (
+            restarted &&
+            !explicit &&
+            conversation !== directRuntime.conversation_id
+          )
             finished.reject(new Error("Autonomous recovery"));
           return json({
             agent_id: runtime.agent_id,
             statuses: [
               {
-                conversation_id: runtime.conversation_id,
+                conversation_id: conversation,
                 state: "IDLE",
                 active_harness: null,
                 active_run_ids: [],
@@ -108,6 +137,13 @@ test.each(["dispatching", "completed", "approval", "inline approval"])(
             memory: { blocks: [] },
             tools: [],
             llm_config: { model: "fixture" },
+          });
+        if (path.endsWith(directRuntime.conversation_id))
+          return json({
+            id: directRuntime.conversation_id,
+            ...directRuntime,
+            tags: [],
+            in_context_message_ids: [],
           });
         if (path.endsWith(runtime.conversation_id))
           return json({
@@ -126,6 +162,16 @@ test.each(["dispatching", "completed", "approval", "inline approval"])(
         if (path.endsWith("/subagent-tools/list"))
           return json({ serverName: "test", instructions: "", tools: [] });
         if (path.endsWith("/message-call")) return json([approval]);
+        if (path.endsWith("/run-direct")) {
+          if (explicit)
+            finished.reject(new Error("Direct input waited for sync"));
+          directReads++;
+          return json({
+            id: "run-direct",
+            status: "completed",
+            stop_reason: "end_turn",
+          });
+        }
         if (path.endsWith("/run-first")) {
           if (!explicit) finished.reject(new Error("Premature run read"));
           runReads++;
@@ -161,7 +207,8 @@ test.each(["dispatching", "completed", "approval", "inline approval"])(
           };
           const input = body.messages[0];
           if (!input) throw new Error("Missing input");
-          if (restarted && !explicit)
+          const direct = path.includes(directRuntime.conversation_id);
+          if (restarted && !explicit && !direct)
             finished.reject(new Error("Premature dispatch"));
           if (input.approvals) {
             continuations.push(...input.approvals.map((a) => a.tool_call_id));
@@ -176,7 +223,11 @@ test.each(["dispatching", "completed", "approval", "inline approval"])(
             return new Response(new ReadableStream(), { headers });
           }
           pending = isApproval && !restarted;
-          const run_id = restarted ? "run-next" : "run-first";
+          const run_id = direct
+            ? `run-${input.otid}`
+            : restarted
+              ? "run-next"
+              : "run-first";
           const chunk = frame(
             pending
               ? approval
@@ -187,7 +238,7 @@ test.each(["dispatching", "completed", "approval", "inline approval"])(
                   run_id,
                 },
           );
-          if (!restarted && scenario === "completed")
+          if (!restarted && (scenario === "completed" || mixed))
             return new Response(
               new ReadableStream({
                 start(controller) {
@@ -226,9 +277,13 @@ test.each(["dispatching", "completed", "approval", "inline approval"])(
         message(_, raw) {
           const message = JSON.parse(String(raw));
           if (message.type === "app_server_info_response") {
-            if (!message.capabilities.sync_turn_recovery)
-              finished.reject(new Error("Missing sync capability"));
-            if (!restarted) submit("first");
+            if (
+              message.capabilities.turn_recovery_owner !== true ||
+              !!message.capabilities.sync_turn_recovery !== legacy
+            )
+              finished.reject(new Error("Unexpected recovery capabilities"));
+            if (!restarted) submit("first", legacy ? undefined : "sync");
+            else if (mixed) submit("direct-next");
             else if (isApproval)
               send({ type: "sync", request_id: "passive", runtime });
             else submit("next");
@@ -245,11 +300,14 @@ test.each(["dispatching", "completed", "approval", "inline approval"])(
           }
           if (
             !restarted &&
-            scenario === "completed" &&
+            (scenario === "completed" || mixed) &&
             message.type === "stream_delta" &&
             message.delta?.message_type === "assistant_message"
-          )
-            interrupted.resolve();
+          ) {
+            if (mixed && message.delta.run_id === "run-first")
+              submit("direct", legacy ? "listener" : undefined);
+            else interrupted.resolve();
+          }
           if (
             message.type === "sync_response" &&
             message.request_id === "passive"
@@ -274,6 +332,13 @@ test.each(["dispatching", "completed", "approval", "inline approval"])(
             resumed = true;
           }
           if (message.type === "turn_finished") {
+            if (message.terminal_consumer_ids?.includes("direct")) return;
+            if (message.terminal_consumer_ids?.includes("direct-next")) {
+              if (directReads !== 1 || message.stop_reason !== "end_turn")
+                finished.reject(new Error("Direct input failed to recover"));
+              submit("next");
+              return;
+            }
             if (!explicit || message.stop_reason !== "end_turn")
               finished.reject(new Error("Unexpected terminal"));
             if (terminals.has(message.turn_id)) return;
@@ -308,7 +373,7 @@ test.each(["dispatching", "completed", "approval", "inline approval"])(
               LETTA_CONFIG_DIR: join(root, "config"),
               LETTA_LISTENER_STATE_JOURNAL: "1",
               LETTA_LISTENER_INSTANCE_ID: "sandbox:test",
-              LETTA_LISTENER_TURN_RECOVERY: "sync",
+              ...(legacy && { LETTA_LISTENER_TURN_RECOVERY: "sync" }),
               LETTA_CODE_TELEM: "0",
               LETTA_TELEMETRY_DISABLED: "1",
               DISABLE_AUTOUPDATER: "1",
@@ -352,8 +417,10 @@ test.each(["dispatching", "completed", "approval", "inline approval"])(
         }
       }
       expect(resumed).toBe(true);
-      expect(claims).toEqual([]);
-      expect(inputs).toEqual(["first", "next"]);
+      expect(claims).toEqual(mixed ? ["acquire", "release"] : []);
+      expect(inputs).toEqual(
+        mixed ? ["first", "direct", "direct-next", "next"] : ["first", "next"],
+      );
       expect(lookups).toEqual(scenario === "dispatching" ? ["first"] : []);
       expect(calls).toEqual(isApproval ? ["call-first"] : []);
       expect(continuations).toEqual(calls);

@@ -167,19 +167,16 @@ import type { InvalidInputCommand, ParsedServerMessage } from "./types";
 
 export type { ServerLifecycleMessage } from "./wire-json";
 
+function isOptionalRecoveryOwner(value: unknown): boolean {
+  return value === undefined || value === "listener" || value === "sync";
+}
+
 function isInputCommand(value: unknown): value is InputCommand {
-  if (!value || typeof value !== "object") {
-    return false;
-  }
-  const candidate = value as {
-    type?: unknown;
-    request_id?: unknown;
-    terminal_consumer_id?: unknown;
-    runtime?: unknown;
-    payload?: unknown;
-  };
+  if (!isObjectRecord(value)) return false;
+  const candidate = value;
   if (
     candidate.type !== "input" ||
+    !isOptionalRecoveryOwner(candidate.recovery_owner) ||
     !isRuntimeScope(candidate.runtime) ||
     (candidate.terminal_consumer_id !== undefined &&
       !isTerminalConsumerId(candidate.terminal_consumer_id))
@@ -277,16 +274,17 @@ function getInvalidInputReason(value: unknown): {
   runtime: RuntimeScope;
   reason: string;
 } | null {
-  if (!value || typeof value !== "object") {
-    return null;
-  }
-  const candidate = value as {
-    type?: unknown;
-    runtime?: unknown;
-    payload?: unknown;
-  };
+  if (!isObjectRecord(value)) return null;
+  const candidate = value;
   if (candidate.type !== "input" || !isRuntimeScope(candidate.runtime)) {
     return null;
+  }
+  if (!isOptionalRecoveryOwner(candidate.recovery_owner)) {
+    return {
+      runtime: candidate.runtime,
+      reason:
+        "Protocol violation: input.recovery_owner must be listener or sync",
+    };
   }
   if (!candidate.payload || typeof candidate.payload !== "object") {
     return {

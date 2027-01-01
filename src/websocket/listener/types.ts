@@ -24,6 +24,7 @@ import type { RuntimeExecutionSettings } from "@/runtime-execution-settings";
 import type { TurnToolSelection } from "@/tools/tool-policy";
 import type { ToolsetName, ToolsetPreference } from "@/tools/toolset";
 import type { AppServerProtocolCommand } from "@/types/app-server-protocol";
+import type { TurnRecoveryOwner } from "@/types/input-command";
 import type { UsageStatistics } from "@/types/protocol";
 import type {
   ApprovalResponseBody,
@@ -104,6 +105,7 @@ export type SyncReplayOptions = {
 };
 
 export interface IncomingMessage extends TurnToolSelection {
+  recoveryOwner?: TurnRecoveryOwner;
   cronOccurrenceIds?: string[];
   receivedAt?: number;
   [inputRequestId]?: string;
