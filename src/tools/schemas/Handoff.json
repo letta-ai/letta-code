@@ -32,7 +32,7 @@
     "start_fresh": {
       "type": "boolean",
       "default": false,
-      "description": "Leave false (default) for almost all work, including follow-ups, parallel splits, and tasks on a connected laptop or fresh cloud sandbox. A worker on another machine still inherits this conversation's full history when start_fresh is false. Set true ONLY when the worker must not see this conversation (an independent review or a genuinely unrelated task). Never set start_fresh: true just because the worker runs on another computer or needs a clean repo checkout."
+      "description": "Leave false (default) for almost all new tasks, including parallel splits and tasks on a connected laptop or fresh cloud sandbox. The new worker then starts with a recent excerpt of this conversation, wherever it runs. It does not get an earlier worker's session, so send revisions and follow-ups to the worker that did the task with SendAgentMessage. Set true ONLY when the worker must not see this conversation (an independent review or a genuinely unrelated task). Never set start_fresh: true just because the worker runs on another computer or needs a clean repo checkout."
     },
     "model": {
       "type": "string",
@@ -44,11 +44,11 @@
     },
     "agent_id": {
       "type": "string",
-      "description": "Reserved for compatibility. Use SendAgentMessage with the Agent ID from the launch receipt to continue an external session."
+      "description": "Reserved for compatibility. Use SendAgentMessage with the worker's Agent ID to continue an external session."
     },
     "conversation_id": {
       "type": "string",
-      "description": "Reserved for compatibility. Use SendAgentMessage with the Agent ID from the launch receipt to continue an external session."
+      "description": "Reserved for compatibility. Use SendAgentMessage with the worker's Agent ID to continue an external session."
     },
     "computer": {
       "type": "string",
