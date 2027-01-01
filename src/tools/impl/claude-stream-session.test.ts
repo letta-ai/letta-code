@@ -305,3 +305,150 @@ describe("Claude stream sessions", () => {
     expect(await running).toMatchObject({ success: false, error: "cancelled" });
   });
 });
+
+test("reconciles completed stream blocks with assistant replays and drops abandoned deltas", async () => {
+  const fixture = trackedFixture();
+  const text: string[] = [];
+  const summaries: string[] = [];
+  const receipt = await sendClaudeMessage(
+    {
+      ...base,
+      prompt: "work",
+      sessionId: SESSION_ID,
+      onText: (t) => text.push(t),
+      onReasoning: (t) => summaries.push(t),
+    },
+    { createTransport: () => fixture.transport },
+  );
+  const stream = (type: string, fields = {}) =>
+    fixture.emit({ type: "stream_event", event: { type, ...fields } });
+  const start = (id: string) => stream("message_start", { message: { id } });
+  const thinking = (index: number, parts: string[]) => {
+    stream("content_block_start", {
+      index,
+      content_block: { type: "thinking", thinking: "" },
+    });
+    for (const part of parts)
+      stream("content_block_delta", {
+        index,
+        delta: { type: "thinking_delta", thinking: part },
+      });
+    stream("content_block_stop", { index });
+  };
+  start("retry");
+  thinking(0, ["discard"]);
+  start("answer");
+  thinking(0, ["part", " one"]);
+  thinking(1, ["part two"]);
+  stream("message_stop");
+  const prefix = "x".repeat(1000);
+  const message = {
+    id: "answer",
+    content: [
+      { type: "thinking", thinking: "part one" },
+      { type: "text", text: `${prefix}a` },
+      { type: "text", text: `${prefix}b` },
+    ],
+  };
+  fixture.emit({ type: "assistant", message });
+  fixture.emit({ type: "assistant", message });
+  fixture.emit({ type: "result", result: "ok" });
+  expect((await receipt.completion)?.success).toBe(true);
+  expect(summaries).toEqual(["part one", "part two"]);
+  expect(text).toEqual([`${prefix}a`, `${prefix}b`]);
+});
+
+test("a replay from before resume does not turn on acknowledgements for a no-echo CLI", async () => {
+  const fixture = trackedFixture();
+  const receipt = await sendClaudeMessage(
+    { ...base, prompt: "work", sessionId: SESSION_ID },
+    { createTransport: () => fixture.transport },
+  );
+  fixture.emit({ type: "user", isReplay: true, uuid: "old-message" });
+  fixture.emit({ type: "result", result: "ok" });
+  fixture.finish({ exitCode: 0, exitSignal: null });
+  expect(await receipt.completion).toMatchObject({
+    success: true,
+    report: "ok",
+  });
+});
+
+test("a CLI error before input acknowledgement preserves the resume failure", async () => {
+  const fixture = trackedFixture();
+  const receipt = await sendClaudeMessage(
+    { ...base, prompt: "work", sessionId: SESSION_ID },
+    { createTransport: () => fixture.transport },
+  );
+  fixture.emit({
+    type: "result",
+    subtype: "error_during_execution",
+    is_error: true,
+    errors: ["No conversation found"],
+  });
+  expect(await receipt.completion).toMatchObject({
+    success: false,
+    error: "No conversation found",
+  });
+});
+
+test("matches server tools to their failed results once across retries and compaction", async () => {
+  const fixture = trackedFixture();
+  const results: unknown[] = [];
+  const summaries: string[] = [];
+  const receipt = await sendClaudeMessage(
+    {
+      ...base,
+      prompt: "work",
+      sessionId: SESSION_ID,
+      onReasoning: (t) => summaries.push(t),
+      onToolResult: (result) => results.push(result),
+    },
+    { createTransport: () => fixture.transport },
+  );
+  fixture.emit({ type: "system", subtype: "init", model: "claude-sonnet-4-6" });
+  const call = {
+    type: "server_tool_use",
+    id: "tool_1",
+    name: "web_search",
+    input: { query: "example" },
+  };
+  const result = {
+    type: "web_search_tool_result",
+    tool_use_id: "tool_1",
+    content: {
+      type: "web_search_tool_result_error",
+      error_code: "unavailable",
+    },
+  };
+  const message = { id: "m1", content: [call, result] };
+  fixture.emit({ type: "assistant", message });
+  fixture.emit({ type: "assistant", message });
+  for (const subtype of ["api_retry", "compact_boundary"]) {
+    for (const event of [
+      { type: "message_start", message: { id: "retry" } },
+      {
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "thinking", thinking: "abandoned" },
+      },
+      { type: "content_block_stop", index: 0 },
+    ])
+      fixture.emit({ type: "stream_event", event });
+    fixture.emit({ type: "system", subtype });
+    fixture.emit({ type: "stream_event", event: { type: "message_stop" } });
+  }
+  fixture.emit({ type: "result", result: "ok" });
+  expect(await receipt.completion).toMatchObject({
+    success: true,
+    model: "claude-sonnet-4-6",
+  });
+  expect(results).toEqual([
+    {
+      id: "tool_1",
+      name: "web_search",
+      isError: true,
+      output: JSON.stringify(result.content),
+    },
+  ]);
+  expect(summaries).toEqual([]);
+});

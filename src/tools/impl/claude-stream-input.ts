@@ -21,7 +21,7 @@ export function writeInput(
 ): Promise<void> {
   const uuid = randomUUID();
   session.latestInputUuid = uuid;
-  session.latestInputStarted = false;
+  session.unacknowledgedInputs.add(uuid);
   return writeRaw(
     session.transport.process.stdin,
     `${JSON.stringify({ type: "user", uuid, message: { role: "user", content: [{ type: "text", text: prompt }, ...images] } })}\n`,
