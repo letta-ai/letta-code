@@ -19,7 +19,7 @@ export function assistantPhase(value: unknown): AssistantPhase | undefined {
 
 export type ExternalTextListener = (
   text: string,
-  phase?: AssistantPhase,
+  phase?: AssistantPhase | "notice",
 ) => void;
 
 export interface ExternalToolResult {

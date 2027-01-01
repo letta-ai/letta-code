@@ -348,7 +348,11 @@ export function externalWorkerProgressListeners(
       addToolCall(subagentId, call.id, call.name, call.args);
       recordTaskProgressToolCall(subagentId, call);
     },
-    onText: (text, phase) => recordTaskProgressText(subagentId, text, phase),
+    onText: (text, phase) => {
+      if (phase === "notice")
+        recordTaskEvent(subagentId, { type: "notification", text });
+      else recordTaskProgressText(subagentId, text, phase);
+    },
     onToolResult: (result) =>
       recordTaskEvent(subagentId, {
         type: "tool_result",

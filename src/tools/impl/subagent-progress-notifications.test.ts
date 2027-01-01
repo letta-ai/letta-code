@@ -93,8 +93,9 @@ test("delivers whole messages before the next heartbeat and reserves final answe
   expect(getSubagentById(id)?.progressTexts?.at(-1)?.text).toBe(
     `${"a".repeat(300)}…`,
   );
+  onText("Config loaded", "notice");
   onText("final", "final_answer");
-  advance(1);
+  advance(300);
   expect(messages).toHaveLength(2);
   lifecycle.settle({ success: true, report: "final" });
   lifecycle.deliverTerminal();

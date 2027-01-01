@@ -124,7 +124,7 @@ export function createTurnProgress(
         const notice = [update.title, update.description]
           .filter((value) => typeof value === "string")
           .join("\n");
-        if (notice) emitProgress(options.onText, scrub(notice));
+        if (notice) emitProgress(options.onText, scrub(notice), "notice");
         return;
       }
       if (
