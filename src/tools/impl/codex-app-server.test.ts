@@ -548,6 +548,115 @@ describe("Codex app-server lifecycle", () => {
     });
   });
 
+  test("a closed thread fails its live turn even if the server stays open", async () => {
+    const fake = new FakeCodexTransport();
+    const receipt = await resume(fake);
+    fake.send({ method: "thread/closed", params: { threadId: "other" } });
+    expect(fake.killed).toBe(false);
+    fake.send({ method: "thread/closed", params: { threadId: "thread-1" } });
+    expect(fake.killed).toBe(true);
+    expect(await receipt.completion).toMatchObject({
+      success: false,
+      error: "Codex thread closed",
+    });
+  });
+
+  test("an idle client rechecks sign-in before sending more input", async () => {
+    const fake = new FakeCodexTransport();
+    const first = await resume(fake);
+    fake.complete();
+    await first.completion;
+    fake.account = { account: null, requiresOpenaiAuth: true };
+    await expect(resume(fake)).rejects.toThrow(CODEX_NOT_SIGNED_IN_ERROR);
+    expect(fake.killed).toBe(true);
+  });
+
+  test("only an idle worker reloads changed MCP configuration", async () => {
+    const first = new FakeCodexTransport();
+    const second = new FakeCodexTransport();
+    let cloud = false;
+    const options = {
+      threadId: "thread-1",
+      prompt: "work",
+      parentAgentId: "parent",
+      cwd: "/repo",
+    };
+    const send = () =>
+      sendCodexMessage(options, {
+        createTransport: () =>
+          first.killed ? second.transport() : first.transport(),
+        discoverMcpServers: async () => ({
+          browser: null,
+          cloud: cloud
+            ? {
+                name: "example",
+                transport: "stdio",
+                command: "letta",
+                args: ["mcp", "serve"],
+              }
+            : null,
+        }),
+      });
+    const receipt = await send();
+    cloud = true;
+    expect((await send()).mode).toBe("steered");
+    first.complete();
+    await receipt.completion;
+    const next = await send();
+    expect(first.killed).toBe(true);
+    expect(
+      second.requests.find((r) => r.method === "thread/resume")?.params,
+    ).toMatchObject({ config: { mcp_optional_startup_grace_ms: 10000 } });
+    second.complete();
+    expect((await next.completion)?.success).toBe(true);
+  });
+
+  test("recovers unfinished text and ordered summaries without exposing raw reasoning", async () => {
+    const fake = new FakeCodexTransport();
+    const summaries: string[] = [];
+    const texts: string[] = [];
+    const handle = await startCodexTurn(
+      {
+        parentAgentId: "parent",
+        cwd: "/repo",
+        prompt: "work",
+        onText: (text) => texts.push(text),
+        onReasoning: (text) => summaries.push(text),
+      },
+      { createTransport: () => fake.transport() },
+    );
+    const delta = (
+      method: string,
+      itemId: string,
+      delta: string,
+      summaryIndex = 0,
+    ) =>
+      fake.send({
+        method,
+        params: { turnId: handle.turnId, itemId, delta, summaryIndex },
+      });
+    delta("item/reasoning/summaryTextDelta", "r", "second", 1);
+    delta("item/agentMessage/delta", "a", "Done");
+    delta("item/reasoning/summaryTextDelta", "r", "first");
+    delta("item/reasoning/textDelta", "raw", "private");
+    fake.item("item/completed", {
+      id: "raw",
+      type: "reasoning",
+      summary: [],
+      content: ["private"],
+    });
+    fake.send({
+      method: "turn/completed",
+      params: { turn: { id: handle.turnId, status: "completed", items: [] } },
+    });
+    expect(await handle.completion).toMatchObject({
+      report: "Done",
+      success: true,
+    });
+    expect(summaries).toEqual(["first\n\nsecond"]);
+    expect(texts).toEqual(["Done"]);
+  });
+
   test("settles a non-retrying error before a later completion frame", async () => {
     const fake = new FakeCodexTransport();
     const handle = await startCodexTurn(
@@ -749,30 +858,33 @@ describe("Codex capacity failures", () => {
     expect(texts).toEqual(["Checking the repo.", "Tests pass."]);
   });
 
-  test("does not retry once a tool item has run in the turn", async () => {
-    const fake = new FakeCodexTransport();
-    let slept = false;
-    const handle = await startCodexTurn(
-      { prompt: "Implement it", parentAgentId: "parent", cwd: "/repo" },
-      {
-        createTransport: () => fake.transport(),
-        sleep: async () => {
-          slept = true;
+  test.each(["commandExecution", "collabAgentToolCall", "subAgentActivity"])(
+    "does not retry after %s",
+    async (type) => {
+      const fake = new FakeCodexTransport();
+      let slept = false;
+      const handle = await startCodexTurn(
+        { prompt: "Implement it", parentAgentId: "parent", cwd: "/repo" },
+        {
+          createTransport: () => fake.transport(),
+          sleep: async () => {
+            slept = true;
+          },
         },
-      },
-    );
-    fake.item("item/started", {
-      type: "commandExecution",
-      id: "cmd-1",
-      command: "touch file",
-      status: "inProgress",
-    });
-    fake.fail();
-    const result = await handle.completion;
-    expect(result.error).toStartWith(CODEX_CAPACITY_ERROR);
-    expect(slept).toBe(false);
-    expect(turnStarts(fake)).toHaveLength(1);
-  });
+      );
+      fake.item("item/started", {
+        type,
+        id: "cmd-1",
+        command: "touch file",
+        status: "inProgress",
+      });
+      fake.fail();
+      const result = await handle.completion;
+      expect(result.error).toStartWith(CODEX_CAPACITY_ERROR);
+      expect(slept).toBe(false);
+      expect(turnStarts(fake)).toHaveLength(1);
+    },
+  );
 
   test("stops retrying when the turn is cancelled during backoff", async () => {
     const fake = new FakeCodexTransport();
@@ -795,7 +907,7 @@ describe("Codex capacity failures", () => {
     expect(turnStarts(fake)).toHaveLength(1);
   });
 
-  test("interrupting a follow-up turn targets the retry and stops further retries", async () => {
+  test("interrupting during backoff skips the retry and leaves the finished turn alone", async () => {
     const fake = new FakeCodexTransport();
     const initial = await startCodexTurn(
       { prompt: "Initial", parentAgentId: "parent", cwd: "/repo" },
@@ -818,8 +930,7 @@ describe("Codex capacity failures", () => {
       input: [{ type: "text", text: "Follow up" }],
     });
     expect(
-      fake.requests.find((request) => request.method === "turn/interrupt")
-        ?.params,
-    ).toMatchObject({ turnId: "failed-turn-1" });
+      fake.requests.find((request) => request.method === "turn/interrupt"),
+    ).toBeUndefined();
   });
 });

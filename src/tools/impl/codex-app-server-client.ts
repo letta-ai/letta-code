@@ -82,7 +82,7 @@ export class CodexAppServerClient {
     });
     transport.stderr?.setEncoding("utf8");
     transport.stderr?.on("data", (chunk: string) => {
-      this.stderr += chunk;
+      this.stderr = (this.stderr + chunk).slice(-4096);
     });
     transport.stdout.once("close", stdoutClosed);
     void transport.childExit?.then((exit) => this.close(exit));
@@ -163,7 +163,11 @@ export class CodexAppServerClient {
             if (mode === "required" && !interrupt) this.close(undefined, error);
             else reject(error);
           },
-          mode === "optional" ? 10_000 : APP_SERVER_RPC_TIMEOUT_MS,
+          mode === "optional"
+            ? 10_000
+            : method === "thread/start" || method === "thread/resume"
+              ? 120_000
+              : APP_SERVER_RPC_TIMEOUT_MS,
         );
       }
       this.transport.stdin.write(
@@ -194,8 +198,8 @@ export class CodexAppServerClient {
     this.close();
   }
 
-  dispose(): void {
-    this.close();
+  dispose(reason?: Error): void {
+    this.close(undefined, reason);
   }
 
   private onStdoutClosed(): void {
