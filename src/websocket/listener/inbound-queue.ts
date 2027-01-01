@@ -47,26 +47,22 @@ export function enqueueInboundUserMessage(
     return false;
   }
 
-  if (!options.preserveExisting) runtime.queueRuntime.resume();
-  const enqueuedItem = runtime.queueRuntime.enqueue(
-    {
-      kind: "message",
-      source: "user",
-      content: firstUserPayload.content,
-      clientMessageId:
-        firstUserPayload.client_message_id ??
-        `cm-submit-${crypto.randomUUID()}`,
-      agentId: incoming.agentId,
-      conversationId: incoming.conversationId || "default",
-      ...(incoming.noCoalesce ? { noCoalesce: true } : {}),
-      actingUserId,
-    } as Parameters<typeof runtime.queueRuntime.enqueue>[0],
-    options,
-  );
+  const enqueuedItem = runtime.queueRuntime.enqueue({
+    kind: "message",
+    source: "user",
+    content: firstUserPayload.content,
+    clientMessageId:
+      firstUserPayload.client_message_id ?? `cm-submit-${crypto.randomUUID()}`,
+    agentId: incoming.agentId,
+    conversationId: incoming.conversationId || "default",
+    ...(incoming.noCoalesce ? { noCoalesce: true } : {}),
+    actingUserId,
+  } as Parameters<typeof runtime.queueRuntime.enqueue>[0]);
   if (!enqueuedItem) {
     return false;
   }
 
+  if (!options.preserveExisting) runtime.queueRuntime.resume();
   markLocalTurnScope(runtime);
   runtime.queuedMessagesByItemId.set(enqueuedItem.id, incoming);
   return true;

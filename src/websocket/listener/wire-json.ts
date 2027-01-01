@@ -11,6 +11,13 @@ import { isRecord } from "@/utils/type-guards";
 
 export const MAX_INBOUND_FRAME_BYTES = 24 * 1024 * 1024;
 
+export function commandRejection(type: string | undefined) {
+  if (type === "input") return { type: "input_accepted", accepted: false };
+  if (type === "input_batch")
+    return { type: "input_batch_accepted", results: [] };
+  return { type: type ? `${type}_response` : "error", success: false };
+}
+
 export function rawDataByteLength(data: WebSocket.RawData | string): number {
   if (typeof data === "string") return Buffer.byteLength(data);
   if (Array.isArray(data))

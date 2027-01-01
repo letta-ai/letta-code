@@ -13,6 +13,7 @@ import type {
   StartupFrameHandoff,
   StartupIngressOwner,
 } from "./types";
+import { commandRejection } from "./wire-json";
 
 export function createReportedIngressHandler(
   handleMessage: (data: WebSocket.RawData) => Promise<void>,
@@ -207,15 +208,16 @@ export function activateStartupIngress(
         if (!socket || !isCurrentAndOpen()) return;
         const { command, scope } = decodeListenerFrame(frame);
         if (!command) return;
-        const input = command.type === "input";
         safeSocketSend(
           socket,
           {
-            type: input ? "input_accepted" : `${command.type}_response`,
+            ...commandRejection(command.type),
             request_id:
               "request_id" in command ? command.request_id : undefined,
             runtime: scope,
-            ...(input ? { accepted: false } : { success: false }),
+            ...(command.type === "input" || command.type === "input_batch"
+              ? { retryable: true }
+              : {}),
             error,
           },
           "listener_startup_admission_failed",

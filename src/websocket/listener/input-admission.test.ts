@@ -9,6 +9,7 @@ import {
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import {
   getInputDisposition,
+  MAX_ACCEPTED_INPUT_DISPOSITIONS_PER_SCOPE,
   ordinaryInputIdentity,
   teleportInputIdentity,
 } from "./input-disposition";
@@ -141,28 +142,200 @@ function setupRouter(params: {
   });
 }
 
+function messageInput(requestId: string, clientMessageId: string) {
+  return {
+    type: "input",
+    request_id: requestId,
+    runtime: { agent_id: "agent-1", conversation_id: "conversation-1" },
+    payload: {
+      kind: "create_message",
+      messages: [
+        {
+          role: "user",
+          content: requestId,
+          client_message_id: clientMessageId,
+        },
+      ],
+    },
+  };
+}
+
 function createMessageFrame(
   requestId: string,
   clientMessageId: string,
 ): Buffer {
-  return Buffer.from(
-    JSON.stringify({
-      type: "input",
-      request_id: requestId,
-      runtime: { agent_id: "agent-1", conversation_id: "conversation-1" },
-      payload: {
-        kind: "create_message",
-        messages: [
-          {
-            role: "user",
-            content: requestId,
-            client_message_id: clientMessageId,
-          },
-        ],
-      },
-    }),
-  );
+  return Buffer.from(JSON.stringify(messageInput(requestId, clientMessageId)));
 }
+
+function batchRouter() {
+  const listener = createRuntime();
+  const scope = { agent_id: "agent-1", conversation_id: "conversation-1" };
+  const runtime = getOrCreateScopedRuntime(
+    listener,
+    scope.agent_id,
+    scope.conversation_id,
+  );
+  const sent: unknown[] = [];
+  const wire: string[] = [];
+  const turns: IncomingMessage[] = [];
+  const handle = setupRouter({
+    listener,
+    runtime,
+    sent,
+    wire,
+    tasks: [],
+    trackListenerError: (_type, error) => {
+      throw error;
+    },
+    processIncomingMessage: async () => {
+      throw new Error("Expected a queued turn");
+    },
+    processQueuedTurn: async (incoming) => {
+      turns.push(incoming);
+    },
+  });
+  subscribeListenerConnection(listener, "conn-admission", scope);
+  const batch = (inputs: unknown[]) =>
+    handle(
+      Buffer.from(
+        JSON.stringify({
+          type: "input_batch",
+          request_id: "batch",
+          runtime: scope,
+          inputs,
+        }),
+      ),
+    );
+  return { runtime, sent, wire, turns, handle, batch };
+}
+
+test("one batch produces one turn, separate chat dequeues and independent retry identities", async () => {
+  const { runtime, sent, wire, turns, batch } = batchRouter();
+  const ids = ["cm-a", "cm-b", "cm-c"];
+  const inputs = ids.map((id, i) => messageInput(`r${i}`, id));
+  await batch(inputs);
+  await runtime.messageQueue;
+  expect(sent).toMatchObject([
+    {
+      type: "input_batch_accepted",
+      request_id: "batch",
+      results: ids.map((id, i) => ({
+        request_id: `r${i}`,
+        client_message_id: id,
+        accepted: true,
+        disposition: "queued",
+      })),
+    },
+  ]);
+  expect(turns).toHaveLength(1);
+  expect(turns[0]?.messages).toMatchObject(
+    ids.map((id) => ({ client_message_id: id, otid: id })),
+  );
+  expect(turns[0]?.inputIdentities).toEqual(
+    ids.map((id) => ({ domain: "input", id })),
+  );
+  const frames = wire.map((data) => JSON.parse(data));
+  expect(
+    frames.flatMap((frame) =>
+      frame.type === "update_queue" ? frame.removed : [],
+    ),
+  ).toMatchObject(
+    ids.map((id) => ({ client_message_id: id, disposition: "dequeued" })),
+  );
+  expect(
+    frames
+      .filter((frame) => frame.delta?.message_type === "user_message")
+      .map((frame) => frame.delta.otid),
+  ).toEqual(ids);
+  await batch([messageInput("retry", "cm-b")]);
+  await runtime.messageQueue;
+  expect(sent[1]).toMatchObject({
+    results: [{ accepted: true, disposition: "started" }],
+  });
+  expect(turns).toHaveLength(1);
+});
+
+test("a malformed, wrong-scope or duplicate input cannot suppress its batch siblings", async () => {
+  const { runtime, sent, turns, batch } = batchRouter();
+  const first = messageInput("first", "cm-first");
+  await batch([
+    null,
+    first,
+    { ...first, runtime: { ...first.runtime, conversation_id: "other" } },
+    messageInput("duplicate", "cm-first"),
+    { ...first, payload: { ...first.payload, messages: [null] } },
+    messageInput("last", "cm-last"),
+  ]);
+  await runtime.messageQueue;
+  expect(sent[0]).toMatchObject({
+    results: [
+      { accepted: false },
+      { accepted: true },
+      { accepted: false, client_message_id: "cm-first" },
+      { accepted: true, duplicate_owner_live: true },
+      { accepted: false },
+      { accepted: true },
+    ],
+  });
+  expect(turns).toHaveLength(1);
+  expect(turns[0]?.messages).toMatchObject([
+    { content: "first" },
+    { content: "last" },
+  ]);
+});
+
+test("an oversized batch cannot bypass the admission backlog limit or block a later retry", async () => {
+  const { runtime, sent, batch, turns } = batchRouter();
+  const input = messageInput("r", "cm-later");
+  await batch(Array(MAX_ACCEPTED_INPUT_DISPOSITIONS_PER_SCOPE + 1).fill(input));
+  expect(sent[0]).toMatchObject({
+    type: "input_batch_accepted",
+    request_id: "batch",
+    retryable: true,
+    results: [],
+  });
+  expect(turns).toHaveLength(0);
+  await batch([input]);
+  await runtime.messageQueue;
+  expect(turns).toHaveLength(1);
+});
+
+test("a full queue rejects new single and batched inputs without cancelling accepted work or consuming retry IDs", async () => {
+  const { runtime, sent, wire, handle, batch } = batchRouter();
+  const blocked = Promise.withResolvers<void>();
+  runtime.messageQueue = blocked.promise;
+  for (let i = 0; i < 99; i++) parkQueueItem(runtime, String(i));
+  await batch([
+    messageInput("fits", "cm-fits"),
+    messageInput("full", "cm-full"),
+    messageInput("dup", "cm-fits"),
+  ]);
+  await handle(createMessageFrame("single", "cm-single"));
+  expect(runtime.queueRuntime.items[0]?.clientMessageId).toBe("cm-0");
+  expect(runtime.queueRuntime.items.at(-1)?.clientMessageId).toBe("cm-fits");
+  expect(sent[0]).toMatchObject({
+    results: [
+      { accepted: true },
+      { accepted: false, retryable: true },
+      { accepted: true },
+    ],
+  });
+  expect(sent[1]).toMatchObject({ accepted: false, retryable: true });
+  expect(wire.some((data) => data.includes('"cancelled"'))).toBe(false);
+  blocked.resolve();
+  await runtime.messageQueue;
+  await batch([
+    messageInput("retry", "cm-full"),
+    messageInput("retry2", "cm-single"),
+  ]);
+  await runtime.messageQueue;
+  expect(sent[2]).toMatchObject({
+    results: [
+      { accepted: true, disposition: "queued" },
+      { accepted: true, disposition: "queued" },
+    ],
+  });
+});
 
 function teleportContinueFrame(requestId: string, teleportId: string): Buffer {
   return Buffer.from(

@@ -26,11 +26,14 @@ export function inputConnectionGuard(
     !owner?.cancellation.signal.aborted;
 }
 
+export class InputBacklogFullError extends Error {}
+
 export function serializeInputAdmission(
   listener: ListenerRuntime,
   scope: string,
   bytes: number,
   run: () => Promise<void>,
+  requests = 1,
 ): Promise<void> {
   const pending = admissions.get(listener) ?? {
     lanes: new Map<string, AdmissionLane>(),
@@ -45,24 +48,27 @@ export function serializeInputAdmission(
   if (
     lane.bytes + bytes > 2 * MAX_QUEUED_INPUT_BYTES ||
     pending.bytes + bytes > MAX_PENDING_INPUT_BYTES ||
-    lane.requests >= MAX_ACCEPTED_INPUT_DISPOSITIONS_PER_SCOPE ||
-    pending.requests >= MAX_ACCEPTED_INPUT_DISPOSITIONS
+    lane.requests + requests > MAX_ACCEPTED_INPUT_DISPOSITIONS_PER_SCOPE ||
+    pending.requests + requests > MAX_ACCEPTED_INPUT_DISPOSITIONS
   )
     return Promise.reject(
-      new Error("Input admission backlog is full. Retry this request."),
+      new InputBacklogFullError(
+        "Input admission backlog is full. Retry this request.",
+      ),
     );
   admissions.set(listener, pending);
   pending.lanes.set(scope, lane);
   pending.bytes += bytes;
-  pending.requests++;
+  pending.requests += requests;
   lane.bytes += bytes;
-  lane.requests++;
+  lane.requests += requests;
   const next = lane.tail.catch(() => {}).then(run);
   lane.tail = next;
   return next.finally(() => {
     pending.bytes -= bytes;
-    pending.requests--;
+    pending.requests -= requests;
     lane.bytes -= bytes;
-    if (--lane.requests === 0) pending.lanes.delete(scope);
+    lane.requests -= requests;
+    if (lane.requests === 0) pending.lanes.delete(scope);
   });
 }

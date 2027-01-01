@@ -54,7 +54,13 @@ import type {
   WriteFileCommand,
   WriteFileResponseMessage,
 } from "./file-write-protocol";
-import type { InputCommand, SyncCommand } from "./input-command";
+import type {
+  InputAcceptedResponseMessage,
+  InputBatchAcceptedResponseMessage,
+  InputBatchCommand,
+  InputCommand,
+  SyncCommand,
+} from "./input-command";
 import type {
   LoopErrorMessage,
   LoopState,
@@ -529,27 +535,8 @@ export interface SubagentStateUpdateMessage extends RuntimeEnvelope {
 }
 
 export type { ClientPreferences } from "./client-preferences";
-export type {
-  ApprovalResponseAllowDecision,
-  ApprovalResponseBody,
-  ApprovalResponseDecision,
-  ApprovalResponseDenyDecision,
-  InputApprovalResponsePayload,
-  InputCommand,
-  InputPayload,
-  SyncCommand,
-} from "./input-command";
+export type * from "./input-command";
 export type * from "./input-create-message";
-export interface InputAcceptedResponseMessage {
-  type: "input_accepted";
-  request_id: string;
-  runtime: ConversationRuntimeScope;
-  accepted: boolean;
-  disposition?: "started" | "queued";
-  duplicate_owner_live?: boolean;
-  error?: string;
-}
-
 export interface ChangeDeviceStatePayload {
   mode?: DevicePermissionMode;
   cwd?: string;
@@ -1909,6 +1896,7 @@ export interface SecretApplyResponse {
 export type WsProtocolCommand =
   | TurnFinishedAckCommand
   | InputCommand
+  | InputBatchCommand
   | ChangeDeviceStateCommand
   | AbortMessageCommand
   | import("./queue-update-protocol").ResumeQueueCommand
@@ -2009,6 +1997,7 @@ export type WsProtocolMessage =
   | TaskControlProtocol.BrowserDeviceMcpOAuthResponseMessage
   | ControlRequest
   | InputAcceptedResponseMessage
+  | InputBatchAcceptedResponseMessage
   | TeleportProtocol.TeleportProtocolMessage
   | TaskControlProtocol.ExecuteCommandResponseMessage
   | DeviceStatusUpdateMessage

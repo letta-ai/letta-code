@@ -26,6 +26,7 @@ import type {
   ControlRequest,
   ExternalToolCallResult,
   InlineExternalTools,
+  InputBatchCommand,
   LoopStatus,
   RuntimeScope,
   StopReasonType,
@@ -189,7 +190,14 @@ export type InvalidInputCommand = {
   reason: string;
 };
 
-export type ParsedServerMessage = ServerMessage | InvalidInputCommand;
+export type InputBatchEnvelope = Omit<InputBatchCommand, "inputs"> & {
+  inputs: unknown[];
+};
+
+export type ParsedServerMessage =
+  | Exclude<ServerMessage, { type: "input_batch" }>
+  | InputBatchEnvelope
+  | InvalidInputCommand;
 
 export type PendingApprovalResolver = {
   requestId: string;

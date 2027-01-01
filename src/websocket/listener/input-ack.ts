@@ -3,7 +3,7 @@ import {
   installPreGatedMcpOriginatorDelivery,
   type McpOriginatorParsedDelivery,
 } from "@/agent/mcp-originator-tokens";
-import type { InputCommand } from "@/types/protocol_v2";
+import type { InputAdmissionResult, InputCommand } from "@/types/input-command";
 import {
   attachTerminalConsumerToLiveAcceptedInput,
   hasLiveAcceptedInputOwner,
@@ -40,6 +40,8 @@ export const MCP_ORIGINATOR_DENIED_PERMANENT_ABORT_REASON =
 
 export type InputAckExtras = {
   gate?: (send: () => void) => void | Promise<void>;
+  onResult?: (result: InputAdmissionResult) => void;
+  retryable?: boolean;
   preGated?: McpOriginatorParsedDelivery | null;
   abortReason?: string;
 };
@@ -71,6 +73,19 @@ export function acknowledgeInputFrame(
       mayRecreateOwner: trackRecreateOwnerProof,
     });
   }
+  const result: InputAdmissionResult = {
+    accepted,
+    ...(disposition ? { disposition } : {}),
+    ...(duplicateOwnerLive === undefined
+      ? {}
+      : { duplicate_owner_live: duplicateOwnerLive }),
+    ...(error ? { error } : {}),
+    ...(extras?.abortReason !== undefined && !accepted
+      ? { abortReason: extras.abortReason }
+      : {}),
+    ...(extras?.retryable ? { retryable: true } : {}),
+  };
+  if (extras?.onResult) return extras.onResult(result);
   if (!frame.request_id) return;
   const write = () => {
     send(
@@ -79,15 +94,7 @@ export function acknowledgeInputFrame(
         type: "input_accepted",
         request_id: frame.request_id,
         runtime: frame.runtime,
-        accepted,
-        ...(disposition ? { disposition } : {}),
-        ...(duplicateOwnerLive === undefined
-          ? {}
-          : { duplicate_owner_live: duplicateOwnerLive }),
-        ...(error ? { error } : {}),
-        ...(extras?.abortReason !== undefined && !accepted
-          ? { abortReason: extras.abortReason }
-          : {}),
+        ...result,
       },
       "input_accepted_response",
       "input",
