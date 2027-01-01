@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
@@ -127,6 +127,7 @@ export interface CodexAppServerDependencies {
 
 const sessions = new Map<string, CodexSession>();
 const sessionCreations = new SessionCreations<CodexSession>();
+const processFingerprintKey = randomBytes(32);
 const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
 
 export { listCodexModels } from "./codex-model-catalog";
@@ -209,7 +210,7 @@ async function configKey(
       return info && [info.ino, info.mtimeMs, info.size];
     }),
   );
-  return createHash("sha256")
+  return createHmac("sha256", processFingerprintKey)
     .update(
       JSON.stringify([
         home,
