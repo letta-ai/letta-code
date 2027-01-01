@@ -1,6 +1,8 @@
 import { markManagedCloudRuntimeFromListenerIdentity } from "@/managed-cloud-runtime";
 import type { ListenerRuntime } from "./types";
 
+export const PROCESS_BOOT_ID = crypto.randomUUID();
+
 export const LISTENER_INSTANCE_ID_ENV = "LETTA_LISTENER_INSTANCE_ID";
 
 const INSTANCE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/;

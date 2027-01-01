@@ -124,7 +124,7 @@ describe("OpenAI bridge admission", () => {
         agentId,
         conversation.id,
       );
-      runtime.queueRuntime = new QueueRuntime({ maxItems: 1, hardMaxItems: 1 });
+      runtime.queueRuntime = new QueueRuntime({ maxItems: 1 });
       runtime.queueRuntime.enqueue({
         kind: "message",
         source: "user",

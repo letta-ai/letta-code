@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { MessageCreate } from "@letta-ai/letta-client/resources/agents/agents";
 import type { SkillSource } from "@/agent/skills";
 import { discoverCloudTools } from "@/backend/api/cloud-tools";
@@ -172,6 +173,7 @@ async function buildSecretsInfoReminder(
 export interface McpServerReminderEntry {
   name: string;
   toolCount: number | null;
+  description?: string;
 }
 
 export interface McpServersReminderDependencies {
@@ -213,14 +215,17 @@ async function defaultListServerSideServers(
   return servers.map((server) => ({
     name: server.serverName,
     toolCount: server.cachedNumTools ?? null,
+    description: server.description,
   }));
 }
 
 function formatMcpServerEntry(entry: McpServerReminderEntry): string {
-  if (entry.toolCount === null) {
-    return entry.name;
-  }
-  return `${entry.name} (${entry.toolCount} ${entry.toolCount === 1 ? "tool" : "tools"})`;
+  const count =
+    entry.toolCount === null
+      ? ""
+      : ` (${entry.toolCount} ${entry.toolCount === 1 ? "tool" : "tools"})`;
+  const description = entry.description ? ` - ${entry.description}` : "";
+  return `${entry.name}${count}${description}`;
 }
 
 const MCP_MEMORY_GUIDANCE =
@@ -296,7 +301,12 @@ export async function buildMcpServersInfoReminderText(
         deps,
       );
     const namesKey = uniqueEntries
-      .map((entry) => `${entry.name}\u0001${entry.toolCount ?? ""}`)
+      .map(({ name, toolCount, description }) => {
+        const key = `${name}\u0001${toolCount ?? ""}`;
+        return description
+          ? `${key}\u0001${createHash("sha256").update(description).digest("hex")}`
+          : key;
+      })
       .join("\0");
     if (
       context.state.hasSentMcpServersInfo &&

@@ -34,6 +34,7 @@ export function mcpConversationHeaders(
 export interface UnifiedMcpServer {
   id: string;
   serverName: string;
+  description?: string;
   serverType: string;
   target: string;
   command?: string;
@@ -88,6 +89,12 @@ function recordField(
   return undefined;
 }
 
+function serverDescription(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const line = value.replace(/[<>\s\p{Cc}]+/gu, " ").trim();
+  return line.match(/^.{1,250}/u)?.[0].trimEnd();
+}
+
 function parseServer(
   value: unknown,
   registered: Record<string, unknown> | undefined,
@@ -103,6 +110,7 @@ function parseServer(
     "unknown";
   if (!id || !serverName) return null;
 
+  const description = serverDescription(value.description);
   const serverUrl =
     stringField(value, "server_url") ??
     (registered ? stringField(registered, "server_url") : null) ??
@@ -119,6 +127,7 @@ function parseServer(
   return {
     id,
     serverName,
+    ...(description ? { description } : {}),
     serverType,
     target,
     ...(typeof value.cached_num_tools === "number" ||

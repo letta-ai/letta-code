@@ -362,6 +362,38 @@ describe("listener message router ownership handoff", () => {
     );
   });
 
+  test.each(["shutdown", "cancelled"] as const)(
+    "queue clear for %s reports only explicit cancellations",
+    async (reason) => {
+      const listener = createRuntime();
+      const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
+      const socket = new MockSocket();
+      initializeMockConnection(listener, socket);
+      listener.transport = listener.connections.get("conn-test")?.writer;
+      enqueueInboundUserMessage(runtime, {
+        type: "message",
+        agentId: "agent-1",
+        conversationId: "conv-1",
+        messages: [
+          { role: "user", content: "queued", client_message_id: "cm-queued" },
+        ],
+      });
+      await runtime.queueRuntime.clear(reason);
+      const updates = socket.sentPayloads
+        .map((payload) => JSON.parse(payload))
+        .filter((frame) => frame.type === "update_queue");
+      expect(updates).toMatchObject([
+        {
+          queue: [],
+          removed:
+            reason === "shutdown"
+              ? []
+              : [{ client_message_id: "cm-queued", disposition: "cancelled" }],
+        },
+      ]);
+    },
+  );
+
   test("resume_queue releases interrupt-parked items and broadcasts paused flags", async () => {
     const listener = createRuntime();
     const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");

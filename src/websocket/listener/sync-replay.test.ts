@@ -130,6 +130,11 @@ function setup() {
     runtime,
     listener,
     read,
+    loopStatuses: () =>
+      transport.sent
+        .map((payload) => JSON.parse(payload))
+        .filter((frame) => frame.type === "update_loop_status")
+        .map((frame) => frame.loop_status.status),
     processed,
     options,
     sync: () => replaySyncStateForRuntime(listener, transport, scope, options),
@@ -220,20 +225,32 @@ test("paired recovery ownership is independent of local state", () => {
   expect(supportsTurnRecoveryOwner(listener)).toBe(false);
 });
 test("explicit sync with no pending work never starts a turn or claims inline tools", async () => {
-  const { sync, options, processed, runtime } = setup();
+  const { sync, options, processed, runtime, loopStatuses } = setup();
   options.getResumeDataFromBackend = async () => ({
     pendingApproval: null,
     pendingApprovals: [],
     messageHistory: [],
   });
-  await expect(sync()).rejects.toThrow(/not applied/);
+  await sync();
+  expect(loopStatuses()).toEqual(["WAITING_ON_INPUT"]);
+  expect(runtime.inlineToolCache).toBeUndefined();
   options.externalTools = undefined;
   await sync();
   expect(processed).toHaveLength(0);
   expect(runtime.turnLifecycle.kind).toBe("idle");
 });
+test("a generation change during replay releases the lease without resuming", async () => {
+  const { sync, options, processed, runtime, listener, loopStatuses } = setup();
+  options.scheduleWarmupsAfterSync = () => {
+    listener.connectionGeneration = "replacement";
+  };
+  await expect(sync()).rejects.toThrow(/not applied/);
+  expect(loopStatuses()).toEqual(["SENDING_API_REQUEST"]);
+  expect(processed).toHaveLength(0);
+  expect(runtime.turnLifecycle.kind).toBe("idle");
+});
 test("disconnect cancels only the acquired resume lease", async () => {
-  const { sync, options, runtime, listener } = setup();
+  const { sync, options, runtime, listener, loopStatuses } = setup();
   const release = Promise.withResolvers<void>();
   let signal: AbortSignal | undefined;
   options.processIncomingMessage = async (...args) => {
@@ -241,6 +258,7 @@ test("disconnect cancels only the acquired resume lease", async () => {
     await release.promise;
   };
   await sync();
+  expect(loopStatuses()).toEqual(["SENDING_API_REQUEST"]);
   expect(signal?.aborted).toBe(false);
   closeListenerConnection(listener, "conn-1");
   expect(signal?.aborted).toBe(true);
