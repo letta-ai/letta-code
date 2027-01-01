@@ -366,11 +366,8 @@ test("a remote Letta launch stages skills through runtime_start and a follow-up 
     "---\nname: selected-guide\ndescription: Different local guide\n---\nThe local copy.",
   );
   server = await startAppServer({ listen: "ws://127.0.0.1:0" });
-  const connect = () =>
-    new AppServerClient({
-      url: server?.controlUrl as string,
-      WebSocket: WebSocket as unknown as AppServerSocketConstructor,
-    }).connect();
+  const url = server.controlUrl;
+  const connect = () => new AppServerClient({ url }).connect();
   client = await connect();
   const observer = client;
   await observer.runtimeStart({ ...scope, cwd, recover_approvals: false });

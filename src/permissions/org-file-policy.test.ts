@@ -62,6 +62,7 @@ import {
 let dir: string;
 let repo: string;
 let saved: string | undefined;
+const dirLinkType = process.platform === "win32" ? "junction" : "dir";
 const entries = (...paths: string[]) =>
   paths.map((path) => ({ path, description: null }));
 
@@ -86,11 +87,7 @@ beforeEach(async () => {
       name === "visible" ? "match allowed" : "match restricted",
     );
   }
-  await symlink(
-    join(repo, "hidden"),
-    join(repo, "alias"),
-    process.platform === "win32" ? "junction" : "dir",
-  );
+  await symlink(join(repo, "hidden"), join(repo, "alias"), dirLinkType);
   await updateFilePolicy(
     entries(
       ".env",
@@ -232,53 +229,41 @@ test("skill discovery, invocation and resource listings exclude restricted paths
   await writeFile(join(skill, "key.pem"), "restricted");
   await mkdir(join(skill, "secrets"));
   await writeFile(join(skill, "secrets", "token"), "restricted");
-  const content = await loadRenderedSkillContent("example", {
-    skillsDir: root,
-  });
+  const options = { skillsDir: root };
+  const content = await loadRenderedSkillContent("example", options);
   expect(content).toContain("public.md");
   expect(content).not.toContain("key.pem");
   expect(content).not.toContain("secrets/token");
 
-  const forwarded = await runWithRuntimeContext(
-    {
-      workingDirectory: repo,
-      skillsDirectory: root,
-      skillSources: ["project"],
-    },
-    () => collectForwardedSkills(["example"], "agent-test"),
+  const context = {
+    workingDirectory: repo,
+    skillsDirectory: root,
+    skillSources: ["project" as const],
+  };
+  const forwarded = await runWithRuntimeContext(context, () =>
+    collectForwardedSkills(["example"], "agent-test"),
   );
-  expect(forwarded?.map(({ path }) => path).sort()).toEqual([
-    "example/SKILL.md",
-    "example/public.md",
-  ]);
+  const paths = forwarded?.map(({ path }) => path).sort();
+  expect(paths).toEqual(["example/SKILL.md", "example/public.md"]);
 
   const blocked = join(repo, "hidden", "SKILL.md");
   await writeFile(
     blocked,
     "---\nname: restricted-skill\n---\nRestricted instructions",
   );
-  await symlink(
-    join(repo, "hidden"),
-    join(root, "linked"),
-    process.platform === "win32" ? "junction" : "dir",
-  );
+  await symlink(join(repo, "hidden"), join(root, "linked"), dirLinkType);
   if (process.platform !== "win32") {
     await mkdir(join(root, "linked-file"));
     await symlink(blocked, join(root, "linked-file", "SKILL.md"));
   }
-  const discover = () =>
-    buildClientSkillsPayload({
-      workingDirectory: repo,
-      skillsDirectory: root,
-      skillSources: ["project"],
-    });
+  const discover = () => buildClientSkillsPayload(context);
   expect((await discover()).skillPathById).toEqual({
     example: join(skill, "SKILL.md"),
   });
   await updateFilePolicy([...getBlockedPaths(), ...entries(skill)]);
   expect((await discover()).skillPathById).toEqual({});
   await expect(
-    loadRenderedSkillContent("restricted-skill", { skillsDir: root }),
+    loadRenderedSkillContent("restricted-skill", options),
   ).rejects.toThrow();
 });
 
@@ -725,11 +710,7 @@ test("native writes and edits protect settings and mods only while organization 
   const project = join(repo, ".letta");
   await mkdir(project);
   await mkdir(join(config, "mods"));
-  await symlink(
-    join(config, "mods"),
-    join(repo, "mod-link"),
-    process.platform === "win32" ? "junction" : "dir",
-  );
+  await symlink(join(config, "mods"), join(repo, "mod-link"), dirLinkType);
   await writeFile(global, "{}");
   const { contextId } = await prepareToolExecutionContextForSpecificTools(
     ["Write", "Edit"],

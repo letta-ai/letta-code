@@ -473,6 +473,7 @@ export async function launchRemoteExternalCodingAgent(
   let follower = createFollower();
   follower.attach(client);
   const { githubRepositories, sandboxSize } = params.cloudOptions ?? {};
+  const skillRepos = githubRepositories?.map(({ repo }) => repo);
   const runtime = toWorkerRuntimeScope(parentScope);
   const sendLaunch = (requestId: string) =>
     client.launchSubagent(
@@ -491,11 +492,7 @@ export async function launchRemoteExternalCodingAgent(
             : {}),
           ...(params.mcp ? { mcp: params.mcp } : {}),
           ...(forwardedSkills && { forwarded_skills: forwardedSkills }),
-          ...(githubRepositories?.length && {
-            cloud_skill_repositories: githubRepositories.map(
-              ({ repo }) => repo,
-            ),
-          }),
+          ...(skillRepos?.length && { cloud_skill_repositories: skillRepos }),
         },
         tool_call_id: toolCallId,
         notify: "caller",

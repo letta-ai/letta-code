@@ -105,7 +105,10 @@ async function start(command: CursorWorkerStart): Promise<void> {
     : [];
   if (command.forwardedSkillRoot)
     skillRoots.unshift(command.forwardedSkillRoot);
-  await using skills = await stageExternalSkillWorkspaces(skillRoots, ".cursor");
+  await using skills = await stageExternalSkillWorkspaces(
+    skillRoots,
+    ".cursor",
+  );
   const params = await resolveCursorReasoningParams(modelId, effort, () =>
     Cursor.models.list({ apiKey: process.env.CURSOR_API_KEY }),
   );

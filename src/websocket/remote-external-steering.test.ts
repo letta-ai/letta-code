@@ -109,6 +109,10 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 const log = (value) => appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify(value) + "\n");
+if (process.argv.includes("--version")) {
+  process.stdout.write("2.1.94 (Claude Code)\n");
+  process.exit(0);
+}
 if (process.argv.includes("auth")) {
   process.stdout.write(JSON.stringify({ loggedIn: true }) + "\n");
   process.exit(0);
