@@ -53,7 +53,7 @@ export interface ClaudeSession {
   exited: boolean;
   exit: Promise<void>;
   latestInputUuid?: string;
-  latestInputStarted: boolean;
+  unacknowledgedInputs: Set<string>;
   acknowledgesInputs: boolean;
   pendingSteers: number;
   queuedSteer: boolean;
@@ -74,6 +74,16 @@ export interface ClaudeSession {
   seenToolCallIds: Set<string>;
   onText?: ExternalTextListener;
   seenTextBlocks: Set<string>;
+  streams: Map<
+    string,
+    {
+      messageId: string;
+      blocks: Map<
+        number,
+        { type: "text" | "thinking"; text: string; complete: boolean }
+      >;
+    }
+  >;
   onToolResult?: ExternalWorkerListeners["onToolResult"];
   onReasoning?: ExternalWorkerListeners["onReasoning"];
   toolNames: Map<string, string>;
