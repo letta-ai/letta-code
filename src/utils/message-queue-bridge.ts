@@ -1,4 +1,5 @@
 import type { MessageCreate } from "@letta-ai/letta-client/resources/agents/agents";
+import { TASK_ASSISTANT_MESSAGE_OPEN } from "@/constants";
 
 export type QueuedMessage = {
   kind: "user" | "task_notification";
@@ -16,6 +17,7 @@ export type QueuedMessage = {
 type QueueEntry = {
   kind: string;
   text?: string;
+  actingUserId?: string | null;
   agentId?: string;
   conversationId?: string;
 };
@@ -37,6 +39,7 @@ export function supersededProgressIndex(
     if (
       !item ||
       item.agentId !== incoming.agentId ||
+      item.actingUserId !== incoming.actingUserId ||
       item.conversationId !== incoming.conversationId
     )
       return false;
@@ -45,13 +48,29 @@ export function supersededProgressIndex(
   });
 }
 
+export function mergeQueuedProgress<T extends QueueEntry>(
+  previous: QueueEntry,
+  incoming: T,
+): T {
+  if (
+    !previous.text?.includes(TASK_ASSISTANT_MESSAGE_OPEN) ||
+    taskHeader(incoming)?.[2] !== "running"
+  )
+    return incoming;
+  const text = incoming.text?.includes(TASK_ASSISTANT_MESSAGE_OPEN)
+    ? `${previous.text}\n${incoming.text}`
+    : previous.text;
+  return { ...incoming, text, content: [{ type: "text", text }] };
+}
+
 export function appendQueuedMessage<T extends QueueEntry>(
   queue: T[],
   message: T,
 ): void {
   const index = supersededProgressIndex(queue, message);
-  if (index !== -1) queue.splice(index, 1);
-  queue.push(message);
+  const previous = queue[index];
+  if (previous) queue.splice(index, 1);
+  queue.push(previous ? mergeQueuedProgress(previous, message) : message);
 }
 
 type QueueAdder = (message: QueuedMessage) => void;

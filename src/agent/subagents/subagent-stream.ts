@@ -5,7 +5,10 @@ import {
 } from "@/agent/subagent-state.js";
 import type { EnqueueReceipt } from "@/backend/api/conversation-enqueue";
 import { buildAgentReference } from "@/cli/helpers/app-urls";
-import { toolOutputText } from "@/tools/impl/external-tool-call";
+import {
+  type AssistantPhase,
+  toolOutputText,
+} from "@/tools/impl/external-tool-call";
 import {
   markTaskModelOutput,
   recordTaskEvent,
@@ -66,11 +69,17 @@ function assistantChunkText(content: unknown): string {
 export function flushPendingProgressText(
   state: ExecutionState,
   subagentId: string,
+  phase: AssistantPhase = "final_answer",
 ): void {
   const pending = state.pendingText;
   if (!pending) return;
   state.pendingText = undefined;
-  recordTaskEvent(subagentId, { type: pending.kind, text: pending.text });
+  recordTaskEvent(
+    subagentId,
+    pending.kind === "text"
+      ? { type: "text", text: pending.text, phase }
+      : { type: "reasoning", text: pending.text },
+  );
 }
 
 function handleTextChunk(
@@ -94,7 +103,7 @@ function handleTextChunk(
   if (text.length) markTaskModelOutput(subagentId);
   const pending = state.pendingText;
   if (pending && (pending.id !== id || pending.kind !== kind)) {
-    flushPendingProgressText(state, subagentId);
+    flushPendingProgressText(state, subagentId, "commentary");
   }
   state.pendingText = {
     id,
@@ -355,8 +364,11 @@ export function processStreamEvent(
           event.message_type === "reasoning_message"
         ) {
           handleTextChunk(event, state, subagentId);
-        } else if (event.message_type !== "usage_statistics") {
-          flushPendingProgressText(state, subagentId);
+        } else if (
+          event.message_type !== "usage_statistics" &&
+          event.message_type !== "stop_reason"
+        ) {
+          flushPendingProgressText(state, subagentId, "commentary");
         }
         if (event.message_type === "tool_call_message") {
           handleToolCallEvent(event, state, subagentId);

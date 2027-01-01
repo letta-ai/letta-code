@@ -27,8 +27,8 @@ acpTest(
           onStarted: (id) => {
             resumeSessionId = id.slice("antigravity_".length);
           },
-          onText: (text) => {
-            if (text === "Config loaded")
+          onText: (text, phase) => {
+            if (phase === "notice" && text === "Config loaded")
               receipt = sendAntigravityMessage(
                 { ...options, resumeSessionId, prompt: "steer" },
                 env,

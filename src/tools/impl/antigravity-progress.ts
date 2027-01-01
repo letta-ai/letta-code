@@ -5,6 +5,7 @@ import {
 } from "@/tools/secret-substitution";
 import { isRecord } from "@/utils/type-guards";
 import {
+  type AssistantPhase,
   type ExternalWorkerListeners,
   emitProgress,
   formatExternalToolCallArgs,
@@ -40,12 +41,42 @@ function messageText(content: unknown) {
     .join("\n");
 }
 
+function insideMarkdownCode(text: string) {
+  let fence = "";
+  let ticks = 0;
+  for (const line of text.split(/\r?\n/)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    const run = marker?.[1];
+    const rest = marker?.[2] ?? "";
+    if (fence) {
+      if (run?.startsWith(fence) && !rest.trim()) fence = "";
+      continue;
+    }
+    if (run && (run.startsWith("~") || !rest.includes("`"))) {
+      fence = run;
+      ticks = 0;
+      continue;
+    }
+    if (!line.trim()) ticks = 0;
+    for (let i = 0; i < line.length; ) {
+      if (!ticks && line[i] === "\\") {
+        i += 2;
+      } else if (line[i] === "`") {
+        const start = i;
+        while (line[i] === "`") i++;
+        if (!ticks) ticks = i - start;
+        else if (ticks === i - start) ticks = 0;
+      } else i++;
+    }
+  }
+  return Boolean(fence || ticks);
+}
+
 export function createTurnProgress(
   options: ExternalWorkerListeners,
   secrets: Record<string, string>,
   controller: AbortController,
 ) {
-  const text = createSecretStreamScrubber(secrets);
   const scrub = (value: string) => scrubSecretsFromString(value, secrets);
   const tools = new Map<
     string,
@@ -62,9 +93,18 @@ export function createTurnProgress(
   let drained: (() => void) | undefined;
   let report = "";
   let messageStart = 0;
-  let messageId: unknown;
+  let messageId: string | undefined;
+  let segmentStart = 0;
   let hasActivity = false;
   let timer: ReturnType<typeof setTimeout>;
+
+  function closeText(phase: AssistantPhase) {
+    const segment = report.slice(segmentStart);
+    segmentStart = report.length;
+    if (!messageId) messageStart = segmentStart;
+    if (segment.trim()) emitProgress(options.onText, scrub(segment), phase);
+  }
+
   function reset() {
     if (drained) return;
     clearTimeout(timer);
@@ -84,9 +124,18 @@ export function createTurnProgress(
         const notice = [update.title, update.description]
           .filter((value) => typeof value === "string")
           .join("\n");
-        if (notice) emitProgress(options.onText, scrub(notice));
+        if (notice) emitProgress(options.onText, scrub(notice), "notice");
         return;
       }
+      if (
+        kind === "user_message" ||
+        kind === "user_message_chunk" ||
+        kind === "agent_thought" ||
+        kind === "agent_thought_chunk" ||
+        kind === "plan" ||
+        kind === "plan_update"
+      )
+        closeText("commentary");
       if (typeof kind !== "string" || !activity.has(kind)) return;
       if (
         kind === "compaction_update" &&
@@ -107,6 +156,8 @@ export function createTurnProgress(
         if (completed.has(id)) return;
         let tool = tools.get(id);
         if (!tool) {
+          if (messageId || !insideMarkdownCode(report.slice(segmentStart)))
+            closeText("commentary");
           const label = update.name ?? update.title;
           const name =
             typeof label === "string" ? scrub(label) : "Antigravity tool";
@@ -156,22 +207,29 @@ export function createTurnProgress(
       }
       reset();
       if (kind === "agent_message_chunk" || kind === "agent_message") {
-        if (update.messageId !== messageId) {
-          messageId = update.messageId;
-          messageStart = report.length;
-        }
         let value = messageText(update.content);
+        if (!value) return;
+        if (!report) emitProgress(options.onModelOutput);
+        const id =
+          (typeof update.messageId === "string" && update.messageId) ||
+          undefined;
+        if (id && messageId && id !== messageId) closeText("commentary");
+        if (segmentStart === report.length && id !== messageId) {
+          messageStart = segmentStart;
+          messageId = id;
+        }
+        messageId ??= id;
         if (kind === "agent_message") {
           const previous = report.slice(messageStart);
           if (value.startsWith(previous)) value = value.slice(previous.length);
-          else if (messageId !== undefined)
+          else if (messageId !== undefined) {
             report = report.slice(0, messageStart);
+            segmentStart = messageStart;
+          }
           if (messageId === undefined)
             messageStart = report.length + value.length;
         }
         report += value;
-        const delta = text.push(value);
-        if (delta) emitProgress(options.onText, delta);
       }
     },
     async drain(signal: AbortSignal) {
@@ -196,8 +254,7 @@ export function createTurnProgress(
     },
     finish() {
       clearTimeout(timer);
-      const tail = text.flush();
-      if (tail) emitProgress(options.onText, tail);
+      closeText("final_answer");
       return scrub(report);
     },
   };

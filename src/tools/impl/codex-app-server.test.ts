@@ -830,13 +830,14 @@ describe("Codex capacity failures", () => {
         prompt: "Implement it",
         parentAgentId: "parent",
         cwd: "/repo",
-        onText: (text) => texts.push(text),
+        onText: (text, phase) => texts.push(`${phase} ${text}`),
       },
       { createTransport: () => fake.transport(), sleep: async () => {} },
     );
     fake.item("item/completed", {
       type: "agentMessage",
       id: "m-1",
+      phase: "commentary",
       text: "Checking the repo.",
     });
     fake.onTurnStarted = () => {
@@ -847,7 +848,14 @@ describe("Codex capacity failures", () => {
       });
       fake.item("item/completed", {
         type: "agentMessage",
+        id: "partial",
+        phase: "partial_answer",
+        text: "Preview ready.",
+      });
+      fake.item("item/completed", {
+        type: "agentMessage",
         id: "m-3",
+        phase: "final_answer",
         text: "Tests pass.",
       });
       fake.complete("Tests pass.");
@@ -855,7 +863,11 @@ describe("Codex capacity failures", () => {
     fake.fail();
     expect(await handle.completion).toMatchObject({ success: true });
     expect(turnStarts(fake)).toHaveLength(2);
-    expect(texts).toEqual(["Checking the repo.", "Tests pass."]);
+    expect(texts).toEqual([
+      "commentary Checking the repo.",
+      "partial_answer Preview ready.",
+      "final_answer Tests pass.",
+    ]);
   });
 
   test.each(["commandExecution", "collabAgentToolCall", "subAgentActivity"])(

@@ -7,7 +7,20 @@ export interface ExternalToolCall {
 
 export type ExternalToolCallListener = (call: ExternalToolCall) => void;
 
-export type ExternalTextListener = (text: string) => void;
+export type AssistantPhase = "commentary" | "partial_answer" | "final_answer";
+
+export function assistantPhase(value: unknown): AssistantPhase | undefined {
+  return value === "commentary" ||
+    value === "partial_answer" ||
+    value === "final_answer"
+    ? value
+    : undefined;
+}
+
+export type ExternalTextListener = (
+  text: string,
+  phase?: AssistantPhase | "notice",
+) => void;
 
 export interface ExternalToolResult {
   id: string;
@@ -17,6 +30,7 @@ export interface ExternalToolResult {
 }
 
 export interface ExternalWorkerListeners {
+  onModelOutput?: () => void;
   onToolCall?: ExternalToolCallListener;
   onText?: ExternalTextListener;
   onToolResult?: (result: ExternalToolResult) => void;
@@ -28,12 +42,13 @@ export function modelOutputListeners(
   onModelOutput: () => void,
 ): ExternalWorkerListeners {
   const afterModelOutput =
-    <T>(listener?: (value: T) => void) =>
-    (value: T) => {
+    <T extends unknown[]>(listener?: (...args: T) => void) =>
+    (...args: T) => {
       onModelOutput();
-      listener?.(value);
+      listener?.(...args);
     };
   return {
+    onModelOutput,
     onText: afterModelOutput(listeners.onText),
     onReasoning: afterModelOutput(listeners.onReasoning),
     onToolCall: afterModelOutput(listeners.onToolCall),
@@ -76,11 +91,11 @@ export function toolOutputText(value: unknown): string {
   return JSON.stringify(value) ?? String(value);
 }
 
-export function emitProgress<T>(
-  listener: ((value: T) => void) | undefined,
-  value: T,
+export function emitProgress<T extends unknown[]>(
+  listener: ((...args: T) => void) | undefined,
+  ...args: T
 ): void {
   try {
-    listener?.(value);
+    listener?.(...args);
   } catch {}
 }

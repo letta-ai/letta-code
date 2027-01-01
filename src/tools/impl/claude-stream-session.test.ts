@@ -315,7 +315,7 @@ test("reconciles completed stream blocks with assistant replays and drops abando
       ...base,
       prompt: "work",
       sessionId: SESSION_ID,
-      onText: (t) => text.push(t),
+      onText: (t, phase) => text.push(`${phase} ${t}`),
       onReasoning: (t) => summaries.push(t),
     },
     { createTransport: () => fixture.transport },
@@ -350,12 +350,31 @@ test("reconciles completed stream blocks with assistant replays and drops abando
       { type: "text", text: `${prefix}b` },
     ],
   };
+  fixture.emit({
+    type: "assistant",
+    message: { ...message, stop_reason: "tool_use" },
+  });
   fixture.emit({ type: "assistant", message });
-  fixture.emit({ type: "assistant", message });
+  start("final");
+  stream("content_block_start", {
+    index: 0,
+    content_block: { type: "text", text: "ok" },
+  });
+  stream("content_block_stop", { index: 0 });
+  stream("message_delta", { delta: { stop_reason: "end_turn" } });
+  stream("message_stop");
+  fixture.emit({
+    type: "assistant",
+    message: { id: "final", content: [{ type: "text", text: "ok" }] },
+  });
   fixture.emit({ type: "result", result: "ok" });
   expect((await receipt.completion)?.success).toBe(true);
   expect(summaries).toEqual(["part one", "part two"]);
-  expect(text).toEqual([`${prefix}a`, `${prefix}b`]);
+  expect(text).toEqual([
+    `commentary ${prefix}a`,
+    `commentary ${prefix}b`,
+    "final_answer ok",
+  ]);
 });
 
 test("a replay from before resume does not turn on acknowledgements for a no-echo CLI", async () => {

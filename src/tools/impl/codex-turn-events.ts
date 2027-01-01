@@ -16,6 +16,7 @@ import type { JsonRpcMessage } from "./codex-app-server-requests";
 import type { TurnMessage, TurnSteers } from "./codex-steer-receipt";
 import type { CodexTurnLifecycle } from "./codex-turn-lifecycle";
 import {
+  assistantPhase,
   type ExternalTextListener,
   type ExternalToolCallListener,
   type ExternalWorkerListeners,
@@ -93,9 +94,7 @@ function recordTextItem(waiter: TurnWaiter, item: Record<string, unknown>) {
     return;
   if (id) reportedText.itemIds.add(id);
   reportedText.texts.add(item.text.trim());
-  try {
-    waiter.onText(item.text);
-  } catch {}
+  emitProgress(waiter.onText, item.text, assistantPhase(item.phase));
 }
 
 function recordItem(

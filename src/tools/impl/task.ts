@@ -299,7 +299,7 @@ export function spawnBackgroundSubagentTask(
   );
   writeTaskTranscriptStart(outputFile, description, subagentType);
   openTaskProgressLog(subagentId, outputFile, resolvedParentScope?.agentId, {
-    stopProgress:
+    progress:
       shouldEmitCompletionNotification && label !== "Dispatch"
         ? startProgressNotifications(bgTask, lifecycle, abortController.signal)
         : undefined,
