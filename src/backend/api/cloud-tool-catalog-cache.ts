@@ -2,6 +2,8 @@ import { isRecord } from "@/utils/type-guards";
 
 export const CLOUD_TOOL_LIST_PATH = "/v1/subagent-tools/list";
 
+export const CLOUD_TOOL_LIST_OPTIONS = { timeout: 3_000, maxRetries: 0 };
+
 const CATALOG_TTL_MS = 5 * 60_000;
 const TOKENLESS_FORBIDDEN_TTL_MS = 15 * 60_000;
 const MAX_CATALOGS = 64;

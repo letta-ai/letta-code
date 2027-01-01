@@ -588,6 +588,7 @@ export function publishPreparedInputTerminalIfCurrent(
   }
   const ledger = getLedger(listener);
   const expected = preparedTerminalWithoutClaim(terminal);
+  if (ledger.journal) publish();
   const publishAndRetire = (
     values: AcceptedInputDispositionEntry[],
     lookup: (key: string) => AcceptedInputDispositionEntry | undefined,
@@ -603,7 +604,7 @@ export function publishPreparedInputTerminalIfCurrent(
         ),
     );
     if (matches.length === 0) return false;
-    publish();
+    if (!ledger.journal) publish();
     const winner = matches[0]?.preparedTerminal;
     if (!winner) return false;
     const resolvedEntries = values.filter((entry) => {

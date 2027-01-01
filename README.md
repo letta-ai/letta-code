@@ -109,12 +109,6 @@ See our guides for using [Railway](https://docs.letta.com/letta-code/remote#rail
 The previous `environments`/`envs`, `--environment`/`--env`, and `--env-name`
 spellings remain available for backwards compatibility.
 
-## AgentFile deprecation
-
-AgentFile (`.af`) export and import are deprecated and have been removed from Letta Code. The `/export` and `/download` slash commands and the `--import` and `--from-af` CLI flags are no longer supported, including imports from the agent registry.
-
-This does not affect memory import/export or conversation transcript export.
-
 ## Installing external skills
 
 Install skills into a specific agent's memory with `letta skills install <skill>`: 
@@ -126,27 +120,6 @@ Install skills into a specific agent's memory with `letta skills install <skill>
 | [Hermes Skills Hub](https://hermes-agent.nousresearch.com/docs/skills/) | `hermes skills install <skill-path>` → `letta skills install <skill-path>` |
 
 To view skills run `letta skills list --agent <agent-id>`, and delete skills with `letta skills delete <skill-name> --agent <agent-id>`.
-
-## Research
-
-Letta Code is developed by the creators of [MemGPT](https://arxiv.org/abs/2310.08560) and [sleep-time compute](https://arxiv.org/abs/2504.13171) (now called "dreaming"), and driven by our [research](https://www.letta.com/research) in AI memory and continual learning.
-
-## Other
-
-Community maintained packages are available for Arch Linux users on the [AUR](https://aur.archlinux.org/packages/letta-code):
-
-```bash
-yay -S letta-code # release
-yay -S letta-code-git # nightly
-```
-
-Nix users can run or install Letta Code through the repository flake:
-```bash
-nix run github:letta-ai/letta-code
-nix profile install github:letta-ai/letta-code
-```
-
-See [docs/nix.md](docs/nix.md) for Home Manager and NixOS service examples.
 
 ---
 

@@ -114,17 +114,17 @@ export function finishListenerTurn(
   if (options.canCommit && !options.canCommit()) {
     return rejectedCommit();
   }
-  const resumeRecordedTurn =
+  const interruptedRecovery =
+    runtime.turnLifecycle.isTransportInterruptedRecovery(lease);
+  const interruptedMessage =
+    !interruptedRecovery &&
     runtime.turnLifecycle.getInterruptionCause(lease) === "transport" &&
     options.expectedInterruptedRevision !== undefined &&
     !options.recoveryLineageId;
-  if (
-    resumeRecordedTurn ||
-    runtime.turnLifecycle.isTransportInterruptedRecovery(lease)
-  ) {
+  if (interruptedMessage || interruptedRecovery) {
     const transition = runtime.turnLifecycle.finish(lease, options.stopReason);
     runtime.activeConnectionId = null;
-    if (resumeRecordedTurn) {
+    if (interruptedMessage) {
       runtime.pendingApprovalBatchByToolCallId.clear();
       runtime.approvalMessageIdByToolCallId.clear();
       runtime.listener.scheduleRecordedRecovery?.(runtime);

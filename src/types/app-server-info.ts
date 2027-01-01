@@ -25,6 +25,8 @@ export interface AppServerInfoResponseMessage {
     runtime_workspace_sandbox?: boolean;
     runtime_external_tools_update?: boolean;
     input_external_tools?: boolean;
+    sync_turn_recovery?: boolean;
+    turn_recovery_owner?: boolean;
     runtime_tool_policy?: boolean;
     runtime_tool_policy_foreground_yield?: boolean;
     external_tool_foreground_yield?: boolean;
@@ -78,6 +80,10 @@ export function isAppServerInfoResponseMessage(
       typeof capabilityRecord.subagent_message_persist_status === "boolean") &&
     (capabilityRecord.runtime_workspace_sandbox === undefined ||
       typeof capabilityRecord.runtime_workspace_sandbox === "boolean") &&
+    (capabilityRecord.turn_recovery_owner === undefined ||
+      typeof capabilityRecord.turn_recovery_owner === "boolean") &&
+    (capabilityRecord.sync_turn_recovery === undefined ||
+      typeof capabilityRecord.sync_turn_recovery === "boolean") &&
     (capabilityRecord.input_external_tools === undefined ||
       typeof capabilityRecord.input_external_tools === "boolean") &&
     (capabilityRecord.runtime_external_tools_update === undefined ||

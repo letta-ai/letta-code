@@ -24,6 +24,7 @@ import type { RuntimeExecutionSettings } from "@/runtime-execution-settings";
 import type { TurnToolSelection } from "@/tools/tool-policy";
 import type { ToolsetName, ToolsetPreference } from "@/tools/toolset";
 import type { AppServerProtocolCommand } from "@/types/app-server-protocol";
+import type { TurnRecoveryOwner } from "@/types/input-command";
 import type { UsageStatistics } from "@/types/protocol";
 import type {
   ApprovalResponseBody,
@@ -41,6 +42,7 @@ import type {
   ServiceCommandResponse,
 } from "@/types/service-protocol";
 import type { GroupedMap } from "@/utils/grouped-map";
+import type { inputRequestId } from "./timing";
 import type { ListenerTransport } from "./transport";
 import type {
   TurnInterruptionCause,
@@ -55,6 +57,11 @@ export interface CronTurnStart {
 }
 
 export interface StartListenerOptions {
+  bootTiming?: {
+    registerStartedAt: number;
+    registeredAt: number;
+    reported?: boolean;
+  };
   originatorIntentLog?: OriginatorIntentLog;
   cronOccurrenceLog?: CronOccurrenceLog<CronTurnStart>;
   connectionId: string;
@@ -102,8 +109,10 @@ export type SyncReplayOptions = {
 };
 
 export interface IncomingMessage extends TurnToolSelection {
+  recoveryOwner?: TurnRecoveryOwner;
   cronOccurrenceIds?: string[];
   receivedAt?: number;
+  [inputRequestId]?: string;
   type: "message";
   connectionId?: ListenerConnectionId;
   agentId?: string | null;
@@ -579,6 +588,7 @@ export type { DequeuedBatch, QueueBlockedReason, QueueItem };
 export type ConnectedListenerOptions = Pick<
   StartListenerOptions,
   | "connectionId"
+  | "bootTiming"
   | "originatorIntentLog"
   | "cronOccurrenceLog"
   | "onConnected"

@@ -683,6 +683,7 @@ export async function runListenSubcommand(
     );
 
     lifecycleOutput?.emit("reconnecting");
+    const registerStartedAt = Math.round(performance.now());
     const {
       connectionId,
       wsUrl,
@@ -690,18 +691,16 @@ export async function runListenSubcommand(
       supportsPairedListenerGenerations,
     } = await registerWithCloudRetry(registerOptions, {
       onRetry: (attempt, delayMs, error) => {
-        sessionLog.log(
+        logListenerMessage(
           `Initial registration retry ${attempt} in ${Math.round(delayMs / 1000)}s: ${error.message}`,
         );
         lifecycleOutput?.emit("reconnecting");
-        if (debugMode) {
-          console.log(
-            `[${formatTimestamp()}] Initial registration retry ${attempt} in ${Math.round(delayMs / 1000)}s: ${error.message}`,
-          );
-        }
       },
     });
-
+    const bootTiming = {
+      registerStartedAt,
+      registeredAt: Math.round(performance.now()),
+    };
     sessionLog.log(`Registered: connectionId=${connectionId}`);
     sessionLog.log(`wsUrl: ${wsUrl}`);
 
@@ -781,6 +780,7 @@ export async function runListenSubcommand(
         replacement?: ListenerClientReplacement,
       ): Promise<void> => {
         await startListenerClient({
+          bootTiming,
           replacement,
           connectionId: connId,
           wsUrl: url,
@@ -906,6 +906,7 @@ export async function runListenSubcommand(
         replacement?: ListenerClientReplacement,
       ): Promise<void> => {
         await startListenerClient({
+          bootTiming,
           replacement,
           connectionId: connId,
           wsUrl: url,

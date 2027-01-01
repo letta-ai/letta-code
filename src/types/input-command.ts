@@ -37,7 +37,10 @@ export type InputPayload =
   | InputApprovalResponsePayload
   | TeleportProtocol.InputTeleportContinuePayload;
 
+export type TurnRecoveryOwner = "listener" | "sync";
+
 export interface InputCommand {
+  recovery_owner?: TurnRecoveryOwner;
   type: "input";
   request_id?: string;
   terminal_consumer_id?: string;

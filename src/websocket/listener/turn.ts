@@ -269,6 +269,7 @@ async function handleIncomingMessageInner(
       setup.pendingNormalizationInterruptedToolCallIds;
     cachedTitleAgent = setup.getCachedAgent();
     const initial = await startTurnInput({
+      onPreparationStart: setup.onPreparationStart,
       conversationId,
       agentId,
       socket,

@@ -26,5 +26,5 @@
   "src/types/protocol_v2.ts": 2127,
   "src/websocket/listen-client-concurrency.test.ts": 1282,
   "src/websocket/listener/commands/memory.ts": 1034,
-  "src/websocket/listener/protocol-inbound.ts": 2037
+  "src/websocket/listener/protocol-inbound.ts": 2035
 }
