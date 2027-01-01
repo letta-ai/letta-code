@@ -240,7 +240,10 @@ export async function externalFileInput(
   harness: string,
 ) {
   const text = agentFilePrompt(prompt, files);
-  if (files.length && harness === "claude-code") {
+  if (
+    files.length &&
+    (harness === "claude-code" || harness === "antigravity")
+  ) {
     const { images, fallback } = await agentImageContent(files);
     return { prompt: text + fallback, images };
   }
