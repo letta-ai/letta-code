@@ -280,7 +280,7 @@ export function recoveryRetryDelay(
   listener: ConversationRuntime["listener"],
   key: string,
   base: number,
-  failedClaim?: RecoveryClaim | null,
+  failedClaim?: RecoveryAuthority | null,
 ): number {
   const scopes = recoveryRetries(listener);
   const state = scopes.get(key) ?? { count: 0, refused: false };
@@ -302,23 +302,32 @@ export function recoveryRetryDelay(
 export type RecoveryAuthority = ActiveRecoveryClaim &
   Pick<RecoveryClaim, "complete">;
 
+export function isSyncRecoveryCurrent(
+  listener: ConversationRuntime["listener"],
+  connection: ListenerConnectionState,
+  generation: string,
+): boolean {
+  return (
+    !listener.intentionallyClosed &&
+    listener.connectionId === connection.id &&
+    listener.connectionGeneration === generation &&
+    listener.connections.get(connection.id) === connection &&
+    !connection.cancellation.signal.aborted &&
+    listener.acceptedInputDispositionLedger.journal?.store.lease.isHeld === true
+  );
+}
+
 export function syncRecoveryAuthority(
   connection: ListenerConnectionState,
   generation: string,
 ) {
   return (
     runtime: ConversationRuntime,
-    onLost: () => void,
+    onLost: () => void = () => {},
   ): RecoveryAuthority | null => {
     const { listener } = runtime;
     const current = () =>
-      !listener.intentionallyClosed &&
-      listener.connectionId === connection.id &&
-      listener.connectionGeneration === generation &&
-      listener.connections.get(connection.id) === connection &&
-      !connection.cancellation.signal.aborted &&
-      listener.acceptedInputDispositionLedger.journal?.store.lease.isHeld ===
-        true;
+      isSyncRecoveryCurrent(listener, connection, generation);
     if (!current() || hasRecoveryHandoff(runtime)) return null;
     listener.activeRecoveryClaims ??= new Set();
     const claims = listener.activeRecoveryClaims;
