@@ -318,18 +318,15 @@ function createContext(
               row.conversationId,
             ),
           );
-          const item = runtime.queueRuntime.enqueue(
-            {
-              kind: "cron_prompt",
-              source: "cron",
-              text: row.text,
-              cronTaskId: task.id,
-              cronOccurrenceId: row.id,
-              agentId: row.agentId,
-              conversationId: row.conversationId,
-            },
-            { preserveExisting: true },
-          );
+          const item = runtime.queueRuntime.enqueue({
+            kind: "cron_prompt",
+            source: "cron",
+            text: row.text,
+            cronTaskId: task.id,
+            cronOccurrenceId: row.id,
+            agentId: row.agentId,
+            conversationId: row.conversationId,
+          });
           if (item) {
             queueItems.set(row.id, {
               queue: runtime.queueRuntime,

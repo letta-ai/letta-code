@@ -106,7 +106,6 @@ export class SubagentLifecycle {
   private readonly turns: string[] = [];
   private readonly turnIds = new Set<string>();
   private readonly listeners: Array<(outcome: SubagentOutcome) => void> = [];
-  private readonly waitingListeners = new Set<() => void>();
   private jobs: SubagentBackgroundJob[] = [];
   private jobCount = 0;
   private hasModelOutput = false;
@@ -161,11 +160,6 @@ export class SubagentLifecycle {
 
   get hasTurns(): boolean {
     return this.turns.length > 0;
-  }
-
-  onWaiting(listener: () => void): () => void {
-    this.waitingListeners.add(listener);
-    return () => this.waitingListeners.delete(listener);
   }
 
   onTerminal(listener: (outcome: SubagentOutcome) => void): void {
@@ -335,7 +329,6 @@ export class SubagentLifecycle {
     this.writeStatus?.("idle", this.assembledReport());
     this.stopWaiting();
     this.isWaiting = true;
-    for (const listener of this.waitingListeners) listener();
     this.timer = setTimeout(
       () => this.waitTimedOut(jobs, jobCount, timeoutMs),
       timeoutMs,

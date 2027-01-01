@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { executeApprovalBatch } from "@/agent/approval-execution";
 import { createLocalEphemeralConversation } from "@/agent/ephemeral-conversation";
 import { configureBackendMode, getBackend } from "@/backend";
+import { __testOverrideGetClient } from "@/backend/api/client";
 import { resolveBackendMode } from "@/backend/backend-mode";
 import { prepareHeadlessToolExecutionContext } from "@/headless-tool-context";
 import {
@@ -515,6 +516,44 @@ test("honors the requested toolset when preparing an agent turn", async () => {
     releaseToolExecutionContext(
       prepared.preparedToolContext.preparedToolContext.contextId,
     );
+  }
+});
+
+test("scripts can select the right MCP server by description and still inspect its schema", async () => {
+  configureBackendMode("api");
+  __testOverrideGetClient(async () => ({
+    get: async (path: string) => {
+      if (path.endsWith("/tools"))
+        return [
+          { id: "search", name: "search", description: "Find documents." },
+        ];
+      if (path.endsWith("/mcp-servers"))
+        return [
+          { id: "one", server_name: "docs", description: "Shared\naccount" },
+          { id: "two", server_name: "other", description: null },
+        ];
+      return [];
+    },
+    post: async () => ({ serverName: "unused", tools: [], instructions: "" }),
+    agents: { retrieve: async () => ({ tools: [] }) },
+  }));
+  try {
+    const result = await run(`
+const matches = (await listTools()).filter(t => t.description.includes("Shared account"));
+return {matches, detail: await describeTool(matches[0].name), other: (await describeTool("mcp__other__search")).description};
+`);
+    expect(result.status).toBe("success");
+    const match = {
+      name: "mcp__docs__search",
+      description: "Find documents.\n\nShared account",
+    };
+    expect(JSON.parse(result.toolReturn as string).result).toEqual({
+      matches: [match],
+      detail: { ...match, inputSchema: { type: "object", properties: {} } },
+      other: "Find documents.",
+    });
+  } finally {
+    __testOverrideGetClient(null);
   }
 });
 

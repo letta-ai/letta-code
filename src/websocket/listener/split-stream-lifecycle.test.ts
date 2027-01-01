@@ -408,6 +408,14 @@ describe("split stream listener lifecycle", () => {
         ) ?? false,
       "control frame buffered during startup was not handled",
     );
+    const info = receivedFrames[controlIndex]?.find(
+      (frame) =>
+        (frame as { request_id?: string }).request_id === "during-startup",
+    );
+    expect(info).toMatchObject({
+      capabilities: { input_batch: true },
+      process_boot_id: controlUrl?.searchParams.get("process_boot_id"),
+    });
   });
 
   test("orphaned Cloud close can recover while a local connection is open", async () => {
@@ -484,6 +492,9 @@ describe("split stream listener lifecycle", () => {
     expect(countConnectionsForChannel("stream")).toBe(0);
     const secondControlIndex = lastConnectionIndexForChannel("control");
     const secondUrl = connectionUrls[secondControlIndex];
+    const bootId = firstUrl?.searchParams.get("process_boot_id");
+    expect(bootId).toBeTruthy();
+    expect(secondUrl?.searchParams.get("process_boot_id")).toBe(bootId);
     expect(secondUrl?.searchParams.get("connectionAttempt")).toBe("2");
     expect(secondUrl?.searchParams.get("connectionGeneration")).not.toBe(
       firstUrl?.searchParams.get("connectionGeneration"),

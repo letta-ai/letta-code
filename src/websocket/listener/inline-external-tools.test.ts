@@ -182,6 +182,32 @@ function sentTools(runtime: RuntimeScope) {
     );
 }
 
+test("a batch of three compatible inline inputs reaches the executor once with three message IDs", async () => {
+  const runtime = await conversation();
+  const done = finished(runtime);
+  const ids = ["cm-first", "cm-second", "cm-third"];
+  const ack = await client.submitInputBatch({
+    runtime,
+    inputs: ids.map((id) => ({
+      type: "input",
+      runtime,
+      payload: {
+        kind: "create_message",
+        external_tools: tools("lookup_record"),
+        messages: [{ role: "user", content: id, client_message_id: id }],
+      },
+    })),
+  });
+  expect(ack.results).toMatchObject(
+    ids.map((id) => ({ accepted: true, client_message_id: id })),
+  );
+  await done;
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.body?.messages?.map((message) => message.otid)).toEqual(
+    ids,
+  );
+});
+
 test("concurrent inputs with the same hash route only their own tools without runtime start", async () => {
   expect((await client.info()).capabilities.input_external_tools).toBe(true);
   const a = await conversation();

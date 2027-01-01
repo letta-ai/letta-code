@@ -1,7 +1,11 @@
 import type WebSocket from "ws";
 import { getParsedRuntimeScope } from "./inbound-runtime-scope";
 import { safeSocketSend } from "./socket-send";
-import { MAX_INBOUND_FRAME_BYTES, rawDataByteLength } from "./wire-json";
+import {
+  commandRejection,
+  MAX_INBOUND_FRAME_BYTES,
+  rawDataByteLength,
+} from "./wire-json";
 
 const MAX_ENVELOPE_MEMBER_CHARS = 8192;
 const DECODE_CHUNK_BYTES = 64 * 1024;
@@ -89,19 +93,13 @@ export function rejectOversizedFrame(
 ): boolean {
   if (rawDataByteLength(data) <= MAX_INBOUND_FRAME_BYTES) return false;
   const envelope = readEnvelope(data);
-  const input = envelope.type === "input";
   const error = `Inbound frame exceeds the ${MAX_INBOUND_FRAME_BYTES}-byte limit`;
   safeSocketSend(
     socket,
     {
-      type: input
-        ? "input_accepted"
-        : envelope.type
-          ? `${envelope.type}_response`
-          : "error",
+      ...commandRejection(envelope.type),
       request_id: envelope.request_id,
       runtime: getParsedRuntimeScope(envelope),
-      ...(input ? { accepted: false } : { success: false }),
       error,
     },
     "oversized_inbound_frame",

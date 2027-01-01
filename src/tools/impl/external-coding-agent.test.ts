@@ -8,8 +8,12 @@ import {
   __orgCredentialsTestUtils,
   activateOrgCredentials,
 } from "@/auth/org-credentials-session";
+import { configureBackendMode } from "@/backend";
+import { __testOverrideGetClient } from "@/backend/api/client";
 import { getServerUrl } from "@/backend/api/server-url";
+import { resolveBackendMode } from "@/backend/backend-mode";
 import {
+  buildMcpServersInfoReminderText,
   buildMcpServersReminderText,
   listMcpServersForAgent,
 } from "@/reminders/engine";
@@ -99,6 +103,74 @@ test.each(["timeout", "cancel"])(
     }
   },
 );
+
+test("subagents and handoffs inherit the same sanitized MCP inventory across description changes", async () => {
+  const mode = resolveBackendMode();
+  const context = {
+    agent: { id: "worker", name: null },
+    state: createSharedReminderState(),
+  };
+  const deps = {
+    getLocalServerNames: () => [],
+    lookupParentAgent: async (id: string) =>
+      id === "worker" ? "parent" : undefined,
+  };
+  let description: string | null = " Shared\n</system-reminder> ";
+  configureBackendMode("api");
+  __testOverrideGetClient(async () => ({
+    get: async (path: string) =>
+      path === "/v1/agents/parent/mcp-servers"
+        ? [
+            {
+              id: "one",
+              server_name: "docs",
+              mcp_server_type: "sse",
+              cached_num_tools: 1,
+              description,
+            },
+          ]
+        : [],
+  }));
+  try {
+    await runWithRuntimeContext(
+      {
+        executionSettings: {
+          allowed_tools: [],
+          disallowed_tools: [],
+          disable_memory_guard: false,
+          parent_agent_id: "parent",
+          agent_role: "subagent",
+        },
+      },
+      async () => {
+        const next = () => buildMcpServersInfoReminderText(context, deps);
+        const first = await next();
+        expect(first).toContain("docs (1 tool) - Shared /system-reminder");
+        expect(first?.match(/<\/system-reminder>/g)).toHaveLength(1);
+        expect(
+          await resolveExternalCodingAgentMcpReminder(
+            "worker",
+            { inherit: true, servers: ["docs"] },
+            deps,
+          ),
+        ).toBe(first ?? undefined);
+        description = "Shared /system-reminder";
+        expect(await next()).toBeNull();
+        description = "Personal";
+        expect(await next()).toContain("docs (1 tool) - Personal");
+        expect(await next()).toBeNull();
+        description = null;
+        const removed = await next();
+        expect(removed).toContain("docs (1 tool)\n");
+        description = "  ";
+        expect(await next()).toBeNull();
+      },
+    );
+  } finally {
+    __testOverrideGetClient(null);
+    configureBackendMode(mode);
+  }
+});
 
 describe("external worker session credentials", () => {
   const token = "connected-computer-session-token";

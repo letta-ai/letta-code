@@ -150,10 +150,7 @@ test("a silent worker reports elapsed time and flushes later text only once", ()
   expect(messages[0]).toContain("duration_ms: 90000");
   advance(120_000);
   const update = "Preview ready.";
-  recordTaskEvent(id, { type: "text", text: update });
-  advance(120_249);
-  expect(messages).toHaveLength(1);
-  advance(120_250);
+  recordTaskEvent(id, { type: "text", text: update, phase: "commentary" });
   expect(messages).toHaveLength(2);
   expect(pending()).toBe(270_000);
   advance(270_000);
@@ -167,55 +164,54 @@ test("a silent worker reports elapsed time and flushes later text only once", ()
   expect(messages[3]).toContain("last event 450s ago");
 });
 
-test("unphased final text followed by completion 50ms later wakes the parent once", () => {
+test("unphased remote chunks update previews and activity without waking the parent", () => {
+  const { advance, messages, pending } = start();
+  advance(60_000);
+  for (let seq = 1; seq <= 100; seq++) {
+    recordRemoteTaskEvent(id, {
+      seq,
+      at: new Date(60_000).toISOString(),
+      type: "text",
+      text: String(seq).padStart(40, "x"),
+    });
+  }
+  expect(getSubagentById(id)?.progressTextCount).toBe(100);
+  advance(89_999);
+  expect(messages).toHaveLength(0);
+  advance(90_000);
+  expect(messages).toHaveLength(1);
+  expect(messages[0]).toContain("last event 30s ago");
+  expect(messages[0]).not.toContain("<assistant-message");
+  expect(pending()).toBe(270_000);
+  stopTaskProgressNotifications(id);
+  expect(pending()).toBeUndefined();
+});
+
+test("an unphased message stays out of progress even when a tool follows", () => {
   const { advance, lifecycle, messages } = start();
-  recordTaskEvent(id, { type: "text", text: "done" });
-  advance(50);
+  const { onText, onToolCall } = externalWorkerProgressListeners(id);
+  onText("checking");
+  onToolCall({ id: "read", name: "Read", args: "{}" });
+  onText("done");
+  advance(2_000);
   lifecycle.handle({ type: "turn_ended", text: "done" });
   lifecycle.deliverTerminal();
-  advance(300);
   expect(messages).toHaveLength(1);
   expect(messages[0]).toContain("<status>completed</status>");
 });
 
-test("a remote final snapshot cancels unphased text across a heartbeat deadline", () => {
-  const { advance, messages, pending } = start();
-  advance(89_975);
-  recordRemoteTaskEvent(id, {
-    seq: 1,
-    at: new Date(89_975).toISOString(),
-    type: "text",
-    text: "done",
-  });
-  advance(90_025);
-  stopTaskProgressNotifications(id);
-  expect(pending()).toBeUndefined();
-  advance(90_300);
-  expect(messages).toHaveLength(0);
-});
-
-test("a tool call immediately flushes unphased text and cancels its timer", () => {
-  const { advance, messages, pending } = start();
-  const { onText, onToolCall } = externalWorkerProgressListeners(id);
-  onText("checking");
-  advance(50);
-  expect(messages).toHaveLength(0);
-  onToolCall({ id: "read", name: "Read", args: "{}" });
-  expect(messages).toHaveLength(1);
-  expect(messages[0]).toContain("checking");
-  expect(pending()).toBe(90_000);
-  advance(300);
-  expect(messages).toHaveLength(1);
-});
-
-test("waiting cancels pending text even if the worker wakes before the deadline", () => {
+test("only active turns deliver commentary", () => {
   const { advance, lifecycle, messages, pending } = start();
-  recordTaskEvent(id, { type: "text", text: "report" });
   lifecycle.handle({
     type: "background_changed",
     jobs: [{ id: "1", label: "build" }],
   });
   lifecycle.handle({ type: "turn_ended", text: "report" });
+  recordTaskEvent(id, {
+    type: "text",
+    phase: "commentary",
+    text: "while waiting",
+  });
   lifecycle.handle({ type: "woke" });
   expect(pending()).toBe(90_000);
   advance(300);
@@ -240,7 +236,7 @@ test.each(["completed", "failed", "stopped", "aborted"])(
       });
     expect(pending()).toBeUndefined();
     advance(200_000);
-    recordTaskEvent(id, { type: "text", text: "late" });
+    recordTaskEvent(id, { type: "text", phase: "commentary", text: "late" });
     expect(messages).toHaveLength(0);
   },
 );
@@ -248,7 +244,13 @@ test.each(["completed", "failed", "stopped", "aborted"])(
 test("remote replay delivers full events once and keeps snapshot previews out of messages", () => {
   const { advance, messages } = start();
   const at = new Date(0).toISOString();
-  const event = { seq: 1, at, type: "text" as const, text: "stream" };
+  const event = {
+    seq: 1,
+    at,
+    type: "text" as const,
+    phase: "commentary",
+    text: "stream",
+  };
   recordRemoteTaskEvent(id, event);
   recordTaskProgressRemoteText(id, { id: "text-2", at, text: "snapshot" });
   recordRemoteTaskEvent(id, event);
@@ -267,6 +269,6 @@ test("remote replay delivers full events once and keeps snapshot previews out of
   expect(getSubagentById(id)?.progressTextCount).toBe(2);
   closeTaskProgressLog(id);
   advance(400_000);
-  recordTaskEvent(id, { type: "text", text: "late" });
+  recordTaskEvent(id, { type: "text", phase: "commentary", text: "late" });
   expect(messages).toHaveLength(2);
 });

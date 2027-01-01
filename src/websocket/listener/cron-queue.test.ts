@@ -96,18 +96,15 @@ async function fixture(
       projected: () => {},
       skipped: async () => {},
       enqueue: (r) =>
-        !!queue.enqueue(
-          {
-            kind: "cron_prompt",
-            source: "cron",
-            agentId: r.agentId,
-            conversationId: r.conversationId,
-            cronTaskId: r.taskId,
-            cronOccurrenceId: r.id,
-            text: r.text,
-          },
-          { preserveExisting: true },
-        ),
+        !!queue.enqueue({
+          kind: "cron_prompt",
+          source: "cron",
+          agentId: r.agentId,
+          conversationId: r.conversationId,
+          cronTaskId: r.taskId,
+          cronOccurrenceId: r.id,
+          text: r.text,
+        }),
     });
     listener.cronOccurrences = fire;
     const responses: unknown[] = [];
@@ -146,15 +143,18 @@ async function fixture(
   return { task, row, log, turns, interrupted, start, ...live };
 }
 
-test("a buffer eviction releases a claimed one-off for the next recovery in the same listener", async () => {
+test("a full buffer retains a claimed one-off without duplicating it on recovery", async () => {
   const { task, row, queue, fire, runtime, turns } = await fixture();
-  for (let n = 0; n < 100; n++)
+  for (let n = 0; n < 99; n++)
     queue.enqueue({ kind: "message", source: "user", content: "message" });
-  expect(queue.peek().some((item) => item.kind === "cron_prompt")).toBe(false);
-  queue.tryDequeue(null);
+  expect(
+    queue.enqueue({ kind: "message", source: "user", content: "overflow" }),
+  ).toBeNull();
   await fire.recover();
-  await fire.recover();
-  expect(queue.peek()).toMatchObject([
+  expect(
+    queue.peek().filter((item) => item.kind === "cron_prompt"),
+  ).toMatchObject([{ cronOccurrenceId: row.id }]);
+  expect(queue.tryDequeue(null)?.items).toMatchObject([
     { kind: "cron_prompt", cronOccurrenceId: row.id },
   ]);
   queue.tryDequeue(null);

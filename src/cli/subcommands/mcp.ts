@@ -61,6 +61,7 @@ type McpTransport = "stdio" | "streamable_http" | "sse" | "unknown";
 interface McpServerSummary {
   name: string;
   transport: McpTransport;
+  description?: string;
 }
 
 type McpServerDetails =
@@ -161,6 +162,9 @@ function serverSummary(target: ServerTarget): McpServerSummary {
     : {
         name: target.server.serverName,
         transport: serverTransport(target.server),
+        ...(target.server.description
+          ? { description: target.server.description }
+          : {}),
       };
 }
 
@@ -229,12 +233,13 @@ function serverDetails(target: ServerTarget): McpServerDetails {
   }
 
   const server = target.server;
+  const summary = serverSummary(target);
   if (server.serverType === "unknown") {
-    return { name: server.serverName, transport: "unknown" };
+    return { ...summary, transport: "unknown" };
   }
   if (server.serverType === "stdio") {
     return {
-      name: server.serverName,
+      ...summary,
       transport: "stdio",
       command: server.command ?? server.target.split(" ")[0] ?? "",
       args: redactArgs(server.args ?? []),
@@ -242,8 +247,8 @@ function serverDetails(target: ServerTarget): McpServerDetails {
     };
   }
   return {
-    name: server.serverName,
-    transport: serverTransport(server) as "streamable_http" | "sse",
+    ...summary,
+    transport: summary.transport as "streamable_http" | "sse",
     url: redactUrl(server.serverUrl ?? server.target),
     headers: {},
   };
@@ -360,6 +365,7 @@ async function buildToolCatalog(
     servers?: ServerTarget[];
     localServers?: McpServerConfig[];
     serverAliasGroup?: string;
+    includeServerDescription?: boolean;
   } = {},
 ): Promise<ToolCatalog> {
   const servers =
@@ -431,11 +437,17 @@ async function buildToolCatalog(
           tools,
           usedNames,
         )) {
+          const description =
+            options.includeServerDescription && server.description
+              ? [tool.description, server.description]
+                  .filter(Boolean)
+                  .join("\n\n")
+              : tool.description;
           catalog.push({
             schema: {
               name,
               ...(tool.title ? { title: tool.title } : {}),
-              ...(tool.description ? { description: tool.description } : {}),
+              ...(description ? { description } : {}),
               inputSchema: tool.inputSchema,
               ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}),
               ...(tool.annotations ? { annotations: tool.annotations } : {}),
@@ -838,6 +850,7 @@ export function createAgentMcpSession(
           return buildToolCatalog(deps, agentId, {
             servers,
             serverAliasGroup: alias,
+            includeServerDescription: true,
           });
         })
         .catch((error: unknown) => {

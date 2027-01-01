@@ -6,7 +6,10 @@ import {
   type AppServerInfoResponseMessage,
 } from "@/types/app-server-info";
 import { getVersion } from "@/version";
-import { supportsTurnRecoveryOwner } from "@/websocket/listener/identity";
+import {
+  PROCESS_BOOT_ID,
+  supportsTurnRecoveryOwner,
+} from "@/websocket/listener/identity";
 import { getActiveRuntime } from "@/websocket/listener/runtime";
 
 export interface AppServerInfoCommandContext {
@@ -29,6 +32,7 @@ export function buildAppServerInfoResponse(
     success: true,
     backend: options.backend,
     letta_code_version: options.version,
+    process_boot_id: PROCESS_BOOT_ID,
     protocol_version: APP_SERVER_PROTOCOL_VERSION,
     capabilities: {
       agent_management: true,
@@ -43,6 +47,7 @@ export function buildAppServerInfoResponse(
       runtime_workspace_sandbox: true,
       runtime_external_tools_update: true,
       input_external_tools: true,
+      input_batch: true,
       ...(supportsTurnRecoveryOwner(getActiveRuntime()) && {
         turn_recovery_owner: true,
         sync_turn_recovery: true,

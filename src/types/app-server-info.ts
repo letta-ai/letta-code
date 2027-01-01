@@ -12,6 +12,7 @@ export interface AppServerInfoResponseMessage {
   backend: "local" | "api";
   letta_code_version: string;
   protocol_version: number;
+  process_boot_id?: string;
   capabilities: {
     agent_management: boolean;
     conversation_management: boolean;
@@ -25,6 +26,7 @@ export interface AppServerInfoResponseMessage {
     runtime_workspace_sandbox?: boolean;
     runtime_external_tools_update?: boolean;
     input_external_tools?: boolean;
+    input_batch?: boolean;
     sync_turn_recovery?: boolean;
     turn_recovery_owner?: boolean;
     runtime_tool_policy?: boolean;
@@ -62,6 +64,11 @@ export function isAppServerInfoResponseMessage(
     candidate.success === true &&
     (candidate.backend === "local" || candidate.backend === "api") &&
     typeof candidate.letta_code_version === "string" &&
+    (candidate.process_boot_id === undefined ||
+      (typeof candidate.process_boot_id === "string" &&
+        candidate.process_boot_id.length > 0)) &&
+    (capabilityRecord.input_batch === undefined ||
+      typeof capabilityRecord.input_batch === "boolean") &&
     typeof candidate.protocol_version === "number" &&
     Number.isInteger(candidate.protocol_version) &&
     typeof capabilityRecord.agent_management === "boolean" &&
