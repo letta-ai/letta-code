@@ -45,19 +45,16 @@ test("five simultaneous real listener turns persist, execute once and retire aft
   expect(result.failures).toEqual([]);
   expect(result.peakLiveScopes).toBe(5);
   expect(result.connectionId).toMatch(/^conn-.+$/);
-  expect(result.durableScopes).toHaveLength(5);
+  expect(result.registeredScopes).toHaveLength(5);
   for (let index = 0; index < 5; index++) {
     const agentId = `agent-bench-${Math.floor(index / 2)}`;
     const conversationId = `conv-bench-${index}`;
-    const key = `input-37-${index}-0`;
-    expect(result.durableScopes).toContainEqual(
+    expect(result.registeredScopes).toContainEqual(
       expect.objectContaining({
         agentId,
         conversationId,
         connectionId: result.connectionId,
         generation: 1,
-        key,
-        runId: `run-${key}`,
       }),
     );
   }

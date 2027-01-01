@@ -15,10 +15,6 @@ const { values } = parseArgs({
     disk: { type: "string", default: "idle" },
     writers: { type: "string", default: "1" },
     "input-bytes": { type: "string", default: "1024" },
-    journal: {
-      type: "boolean",
-      default: process.env.LETTA_LISTENER_STATE_JOURNAL === "1",
-    },
     strace: { type: "boolean" },
     single: { type: "boolean" },
     runtime: { type: "string", default: "bun" },
@@ -27,13 +23,7 @@ const { values } = parseArgs({
   },
 });
 for (const [name, choices] of Object.entries({
-  scenario: [
-    "steady-100",
-    "reconnect-storm",
-    "slow-consumer",
-    "no-io-floor",
-    "crash-recovery",
-  ],
+  scenario: ["steady-100", "reconnect-storm", "slow-consumer", "no-io-floor"],
   runtime: ["bun", "node"],
   disk: ["idle", "contended", "both"],
 })) {

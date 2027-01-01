@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Conversation } from "@letta-ai/letta-client/resources/conversations/conversations";
@@ -14,18 +14,16 @@ import {
 } from "@/websocket/app-server-openai-common";
 import { __testSetRunTurnImpl } from "@/websocket/app-server-openai-turn";
 import { getOrCreateScopedRuntime } from "@/websocket/listener/conversation-runtime";
-import { createAcceptedInputDispositionLedger } from "@/websocket/listener/input-disposition";
 import { getActiveRuntime } from "@/websocket/listener/runtime";
 import type { ListenerRuntime } from "@/websocket/listener/types";
 
-describe("OpenAI bridge durable admission", () => {
+describe("OpenAI bridge admission", () => {
   let directory: string;
   let previousConfigDir: string | undefined;
   let backend: LocalBackend;
   let agentId: string;
   let handle: AppServerHandle;
   let listener: ListenerRuntime;
-  let ledgerPath: string;
 
   beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), "letta-openai-admission-"));
@@ -50,9 +48,6 @@ describe("OpenAI bridge durable admission", () => {
     const active = getActiveRuntime();
     if (!active) throw new Error("Expected the app server runtime");
     listener = active;
-    ledgerPath = join(directory, "input-dispositions-v2.json");
-    listener.acceptedInputDispositionLedger =
-      createAcceptedInputDispositionLedger({ persistentPath: ledgerPath });
   });
 
   afterEach(async () => {
@@ -89,7 +84,7 @@ describe("OpenAI bridge durable admission", () => {
 
   for (const endpoint of ["chat/completions", "responses"]) {
     for (const stream of [false, true]) {
-      test(`${endpoint} completes with a durable ledger (stream=${stream})`, async () => {
+      test(`${endpoint} completes (stream=${stream})`, async () => {
         const response = await submit(endpoint, stream);
         expect(response.status).toBe(200);
         const text = await response.text();
@@ -112,10 +107,6 @@ describe("OpenAI bridge durable admission", () => {
         expect(
           messages.filter((message) => message.message_type === "user_message"),
         ).toHaveLength(1);
-        const store = JSON.parse(await readFile(ledgerPath, "utf8")) as {
-          entries: Record<string, unknown>;
-        };
-        expect(Object.keys(store.entries)).toHaveLength(1);
         expect(listener.streamObservers?.size).toBe(0);
       }, 20_000);
     }
@@ -154,15 +145,4 @@ describe("OpenAI bridge durable admission", () => {
       expect(listener.streamObservers?.size).toBe(0);
     });
   }
-
-  test("an asynchronous admission-store failure finishes the request", async () => {
-    const blocked = join(directory, "not-a-ledger-file");
-    await mkdir(blocked);
-    listener.acceptedInputDispositionLedger =
-      createAcceptedInputDispositionLedger({ persistentPath: blocked });
-    const response = await submit("chat/completions", false);
-    expect(response.status).toBe(500);
-    expect(await response.text()).toContain("rejected before queue admission");
-    expect(listener.streamObservers?.size).toBe(0);
-  });
 });

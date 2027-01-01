@@ -18,12 +18,7 @@ import type {
 } from "@/types/protocol_v2";
 import { debugLog } from "@/utils/debug";
 import { mergeImageFailureModesByMessageOtid } from "@/utils/message-image-normalization";
-import { recoveredApprovalFailureResults } from "@/websocket/listener/recovered-approval-checkpoint";
-import { gateTurnDispatch } from "@/websocket/listener/state/pending-turn-send";
-import {
-  checkpointToolExecution,
-  createTurnCheckpoint,
-} from "@/websocket/listener/turn-checkpoint";
+import { approvalFailureResults } from "@/websocket/listener/approval-failure-results";
 import {
   clearPendingApprovalBatchIds,
   rememberPendingApprovalBatchIds,
@@ -43,7 +38,6 @@ import {
 import { TO_SUBSCRIBERS } from "./connection";
 import { appendQueuedTurnToInput } from "./continuation-input";
 import { isRemoteExternalTool } from "./external-tools";
-import { readInterruptedTurn } from "./interrupted-turn-read";
 import {
   createToolExecutionOutputEmitter,
   emitInterruptToolReturnMessage,
@@ -59,11 +53,7 @@ import {
   emitProtocolV2Message,
   emitRuntimeStateUpdates,
 } from "./protocol-outbound";
-import { consumeQueuedTurn, prepareCommittedQueuedTurn } from "./queue";
-import type {
-  RecoveryAuthorityStore,
-  RecoveryEvidenceWriter,
-} from "./recovery-evidence";
+import { consumeQueuedTurn } from "./queue";
 import { ensureSecretsHydratedForAgent } from "./secrets-sync";
 import {
   type ApprovalContinuationSendResult,
@@ -139,15 +129,11 @@ export async function handleApprovalStop(params: {
   turnLease: TurnLease;
   turnCorrelation?: TurnCorrelation;
   allowQueuedContinuation?: boolean;
-  parkedOriginator?: string | null;
   onConsumeQueuedTurn?: (queuedTurn: IncomingMessage) => void | Promise<void>;
   processOwnedTurn?: boolean;
   originConnectionId?: string;
   originConnectionCanResume?: boolean;
   authorityGuard?: () => boolean;
-  interruptedRevisionRef?: { current: string | undefined };
-  recoveryLineageId?: string;
-  recoveryAuthorityStore?: RecoveryAuthorityStore;
   buildSendOptions: () => Parameters<
     typeof sendApprovalContinuationWithRetry
   >[2];
@@ -158,7 +144,6 @@ export async function handleApprovalStop(params: {
     ensureSecretsHydrated?: typeof ensureSecretsHydratedForAgent;
     sendApprovalContinuation?: typeof sendApprovalContinuationWithRetry;
     waitForApprovalTransportOpen?: WaitForApprovalTransportOpen;
-    recordListenerWork?: RecoveryEvidenceWriter;
   };
 }): Promise<ApprovalBranchResult> {
   const {
@@ -180,8 +165,6 @@ export async function handleApprovalStop(params: {
     originConnectionId,
     originConnectionCanResume = true,
     authorityGuard = () => true,
-    interruptedRevisionRef,
-    recoveryLineageId,
     buildSendOptions,
     dependencies,
   } = params;
@@ -196,12 +179,6 @@ export async function handleApprovalStop(params: {
     dependencies?.sendApprovalContinuation ?? sendApprovalContinuationWithRetry;
   const waitForTransportOpen =
     dependencies?.waitForApprovalTransportOpen ?? waitForApprovalTransportOpen;
-  const checkpoint = createTurnCheckpoint(
-    runtime,
-    interruptedRevisionRef,
-    recoveryLineageId,
-    dependencies?.recordListenerWork,
-  );
   if (approvals.length === 0) {
     return {
       kind: "error",
@@ -301,9 +278,6 @@ export async function handleApprovalStop(params: {
     );
   const waitForDelivery = async () => {
     const result = await waitForTransportOpen(isDeliveryReady, shouldInterrupt);
-    if (result === "interrupted" && recoveryLineageId) {
-      runtime.turnLifecycle.markTransportInterruption(turnLease);
-    }
     return result;
   };
   const interruptTermination = (
@@ -488,12 +462,6 @@ export async function handleApprovalStop(params: {
   if (shouldInterrupt()) {
     return interruptTermination();
   }
-  const effectBoundary = await checkpointToolExecution(
-    decisions,
-    checkpoint,
-    shouldInterrupt,
-  );
-  if (shouldInterrupt()) return interruptTermination();
   const emitToolExecutionOutput = createToolExecutionOutputEmitter(
     socket,
     runtime,
@@ -623,6 +591,9 @@ export async function handleApprovalStop(params: {
       { requestScriptApproval },
       () =>
         executeApprovals(decisions, params.onChunk, {
+          beforeToolExecution: () => {
+            if (shouldInterrupt()) throw new Error("Approval cancelled.");
+          },
           toolContextId: turnToolContextId ?? undefined,
           abortSignal,
           onStreamingOutput: emitToolExecutionOutput,
@@ -630,29 +601,10 @@ export async function handleApprovalStop(params: {
           parentScope:
             agentId && conversationId ? { agentId, conversationId } : undefined,
           onFileWrite,
-          beforeToolExecution: effectBoundary.beforeToolExecution,
-          afterToolExecution: effectBoundary.afterToolExecution,
         }),
     ).finally(() => batch.abort());
   } catch (error) {
-    const boundaryResults = effectBoundary.results;
-    const failureResults = [
-      ...boundaryResults,
-      ...recoveredApprovalFailureResults(decisions, error).filter(
-        (result) =>
-          !boundaryResults.some(
-            (saved) => saved.tool_call_id === result.tool_call_id,
-          ),
-      ),
-    ];
-    lastExecutionResults = failureResults;
-    await checkpoint(
-      {
-        results: failureResults,
-        unstartedToolCallIds: effectBoundary.unstartedToolCallIds,
-      },
-      "after_tool_execution",
-    );
+    lastExecutionResults = approvalFailureResults(decisions, error);
 
     emitToolExecutionOutput.flush();
     if (!shouldInterrupt() && !processOwnedTurn && !isDeliveryReady()) {
@@ -670,10 +622,7 @@ export async function handleApprovalStop(params: {
         },
       );
       if (!processOwnedTurn) {
-        const result = await awaitTerminalDeliveries(abortedDeliveries);
-        if (result === "interrupted" && recoveryLineageId) {
-          runtime.turnLifecycle.markTransportInterruption(turnLease);
-        }
+        await awaitTerminalDeliveries(abortedDeliveries);
       }
     }
     throw error;
@@ -683,25 +632,22 @@ export async function handleApprovalStop(params: {
   if (!runtime.turnLifecycle.isCurrent(turnLease)) {
     return interruptTermination();
   }
-  const persistedExecutionResults = normalizeExecutionResultsForInterruptParity(
-    runtime,
-    turnLease,
-    executionResults,
-    lastExecutingToolCallIds,
-  );
+  const normalizedExecutionResults =
+    normalizeExecutionResultsForInterruptParity(
+      runtime,
+      turnLease,
+      executionResults,
+      lastExecutingToolCallIds,
+    );
   validateApprovalResultIds(
     decisions.map((decision) => ({
       approval: {
         toolCallId: decision.approval.toolCallId,
       },
     })),
-    persistedExecutionResults,
+    normalizedExecutionResults,
   );
-  lastExecutionResults = persistedExecutionResults;
-  await checkpoint(
-    { results: persistedExecutionResults, unstartedToolCallIds: [] },
-    "after_tool_execution",
-  );
+  lastExecutionResults = normalizedExecutionResults;
   if (shouldInterrupt()) return interruptTermination();
 
   if (!processOwnedTurn && !isDeliveryReady()) {
@@ -710,7 +656,7 @@ export async function handleApprovalStop(params: {
     }
   }
   const terminalDeliveries = emitToolExecutionFinishedEvents(socket, runtime, {
-    approvals: persistedExecutionResults,
+    approvals: normalizedExecutionResults,
     runId: executionRunId,
     agentId,
     conversationId,
@@ -719,7 +665,7 @@ export async function handleApprovalStop(params: {
     ...emitInterruptToolReturnMessage(
       socket,
       runtime,
-      persistedExecutionResults,
+      normalizedExecutionResults,
       executionRunId,
       "tool-return",
     ),
@@ -743,7 +689,7 @@ export async function handleApprovalStop(params: {
         agentId,
         conversationId,
         activeTurn: true,
-        continuation: { approvals: persistedExecutionResults },
+        continuation: { approvals: normalizedExecutionResults },
       })
     : null;
   if (pendingTeleport) {
@@ -765,19 +711,11 @@ export async function handleApprovalStop(params: {
     };
   }
 
-  const interruptedRecord =
-    recoveryLineageId && params.recoveryAuthorityStore
-      ? params.recoveryAuthorityStore.readRecoverySnapshot(
-          runtime.agentId ?? "",
-          runtime.conversationId,
-          recoveryLineageId,
-        )?.record
-      : readInterruptedTurn(runtime);
   let nextTurnInput = createTurnInputState([
     {
       type: "approval",
-      approvals: persistedExecutionResults,
-      otid: interruptedRecord?.requestOtid ?? crypto.randomUUID(),
+      approvals: normalizedExecutionResults,
+      otid: crypto.randomUUID(),
     },
   ]);
   let continuationBatchId = dequeuedBatchId;
@@ -786,14 +724,7 @@ export async function handleApprovalStop(params: {
   const consumedQueuedTurn =
     params.allowQueuedContinuation === false
       ? null
-      : runtime.listener.acceptedInputDispositionLedger?.journal
-        ? (
-            await prepareCommittedQueuedTurn(runtime, {
-              recoveryLineageId,
-              parkedOriginator: params.parkedOriginator,
-            })
-          )(!shouldInterrupt())
-        : consumeQueuedTurn(runtime);
+      : consumeQueuedTurn(runtime);
   if (consumedQueuedTurn) {
     const { dequeuedBatch, queuedTurn } = consumedQueuedTurn;
     await params.onConsumeQueuedTurn?.(queuedTurn);
@@ -832,22 +763,12 @@ export async function handleApprovalStop(params: {
       sendOptions.imageFailureModesByMessageOtid,
       nextTurnInput.imageFailureModesByMessageOtid,
     );
-    const gateSend = (messages: TurnInputState["messages"]) =>
-      gateTurnDispatch(
-        runtime,
-        turnLease,
-        messages[0]?.otid,
-        recoveryLineageId,
-        authorityGuard,
-      );
     const options = {
       ...sendOptions,
       ...(imageFailureModesByMessageOtid
         ? { imageFailureModesByMessageOtid }
         : {}),
     };
-    const gate = gateSend(nextInputWithSkillContent);
-    if (gate) await gate;
     sendResult = await sendApprovalContinuation(
       conversationId,
       nextInputWithSkillContent,
@@ -864,8 +785,8 @@ export async function handleApprovalStop(params: {
     );
     if (
       sendResult.kind === "terminal" &&
-      consumedQueuedTurn &&
-      runtime.listener.acceptedInputDispositionLedger?.journal
+      sendResult.rejectedInput &&
+      consumedQueuedTurn
     ) {
       const steering = ensureTurnInputMessageOtids(
         nextInputWithSkillContent.filter((message) => "content" in message),
@@ -875,8 +796,8 @@ export async function handleApprovalStop(params: {
           nextTurnInput,
           steering,
         );
-        const dispatch = gateSend(steering);
-        if (dispatch) await dispatch;
+        if (shouldInterrupt())
+          return interruptTermination(nextTurnInput, continuationBatchId);
         sendResult = {
           kind: "stream",
           stream: await sendMessageStreamWithRetry(

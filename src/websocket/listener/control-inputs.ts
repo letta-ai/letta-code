@@ -24,7 +24,6 @@ import {
   getConversationWorkingDirectory,
   setConversationWorkingDirectory,
 } from "./cwd";
-import { stashRecoveredApprovalInterrupts } from "./interrupts";
 import {
   getOrCreateConversationPermissionModeStateRef,
   persistPermissionModeMapForRuntime,
@@ -41,7 +40,6 @@ import {
   getConversationRuntime,
   getPendingControlRequestCount,
   getPendingControlRequests,
-  getRecoveredApprovalStateForScope,
 } from "./runtime";
 import { normalizeConversationId, normalizeCwdAgentId } from "./scope";
 import type { ListenerTransport } from "./transport";
@@ -371,8 +369,6 @@ export async function handleAbortMessageInput(
     getPendingControlRequestCount: typeof getPendingControlRequestCount;
     getPendingControlRequests: typeof getPendingControlRequests;
     getOrCreateScopedRuntime: typeof getOrCreateScopedRuntime;
-    getRecoveredApprovalStateForScope: typeof getRecoveredApprovalStateForScope;
-    stashRecoveredApprovalInterrupts: typeof stashRecoveredApprovalInterrupts;
     rejectPendingApprovalResolvers: typeof rejectPendingApprovalResolvers;
     emitRuntimeStateUpdates: typeof emitRuntimeStateUpdates;
     emitInterruptedStatusDelta: typeof emitInterruptedStatusDelta;
@@ -393,8 +389,6 @@ export async function handleAbortMessageInput(
     getPendingControlRequestCount,
     getPendingControlRequests,
     getOrCreateScopedRuntime,
-    getRecoveredApprovalStateForScope,
-    stashRecoveredApprovalInterrupts,
     rejectPendingApprovalResolvers,
     emitRuntimeStateUpdates,
     emitInterruptedStatusDelta,
@@ -519,17 +513,6 @@ export async function handleAbortMessageInput(
       continuationEpoch: scopedRuntime.continuationEpoch,
     };
     scopedRuntime.pendingInterruptedResults = [];
-  }
-
-  const recoveredApprovalState = resolvedDeps.getRecoveredApprovalStateForScope(
-    listener,
-    scope,
-  );
-  if (recoveredApprovalState && !hasCurrentTurn) {
-    resolvedDeps.stashRecoveredApprovalInterrupts(
-      scopedRuntime,
-      recoveredApprovalState,
-    );
   }
 
   if (hasPendingApprovals) {

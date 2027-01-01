@@ -1,5 +1,4 @@
 import { setImmediate } from "node:timers";
-import { journalRequested } from "./state/journal-requested";
 
 const SLICE_MS = 2;
 
@@ -50,10 +49,4 @@ export class FifoTimeSlice {
   };
 }
 
-class ListenerWorkBudget extends FifoTimeSlice {
-  override enter(): Promise<void> | undefined {
-    return journalRequested() ? super.enter() : undefined;
-  }
-}
-
-export const listenerWorkBudget = new ListenerWorkBudget();
+export const listenerWorkBudget = new FifoTimeSlice();

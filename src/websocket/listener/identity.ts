@@ -1,8 +1,4 @@
-import {
-  CLOUD_SANDBOX_LISTENER_PREFIX,
-  markManagedCloudRuntimeFromListenerIdentity,
-} from "@/managed-cloud-runtime";
-import type { InterruptedTurnRecord } from "./interrupted-turn-types";
+import { markManagedCloudRuntimeFromListenerIdentity } from "@/managed-cloud-runtime";
 import type { ListenerRuntime } from "./types";
 
 export const LISTENER_INSTANCE_ID_ENV = "LETTA_LISTENER_INSTANCE_ID";
@@ -17,7 +13,6 @@ export function isValidListenerInstanceId(value: string): boolean {
 }
 
 let cachedSpawnerListenerInstanceId: string | null | undefined;
-let syncTurnRecovery = false;
 let cachedSpawnerDeviceId: string | null | undefined;
 let cachedClientAppVersion: string | null | undefined;
 
@@ -52,12 +47,6 @@ export function getSpawnerListenerInstanceId(): string | null {
   delete process.env[LISTENER_INSTANCE_ID_ENV];
   cachedSpawnerListenerInstanceId =
     value && isValidListenerInstanceId(value) ? value : null;
-  syncTurnRecovery =
-    process.env.LETTA_LISTENER_TURN_RECOVERY === "sync" &&
-    cachedSpawnerListenerInstanceId?.startsWith(
-      CLOUD_SANDBOX_LISTENER_PREFIX,
-    ) === true;
-  delete process.env.LETTA_LISTENER_TURN_RECOVERY;
   if (cachedSpawnerListenerInstanceId) {
     markManagedCloudRuntimeFromListenerIdentity(
       cachedSpawnerListenerInstanceId,
@@ -70,24 +59,7 @@ export function supportsTurnRecoveryOwner(
   listener: ListenerRuntime | null,
 ): boolean {
   return (
-    !!listener?.acceptedInputDispositionLedger?.journal &&
-    !!listener.connectionGeneration &&
-    listener.connectionId?.startsWith("conn-") === true
-  );
-}
-
-export function usesSyncTurnRecovery(
-  listener: ListenerRuntime | null,
-  record?: InterruptedTurnRecord | null,
-): boolean {
-  const marker = record?.recoveryClaimCompletion;
-  const owner = marker?.independentSuccessor
-    ? marker.effectRecoveryOwner
-    : record?.recoveryOwner;
-  if (owner !== undefined) return owner === "sync";
-  return (
-    syncTurnRecovery &&
-    !!listener?.acceptedInputDispositionLedger.journal &&
+    !!listener?.connectionGeneration &&
     listener.connectionId?.startsWith("conn-") === true
   );
 }
@@ -96,7 +68,6 @@ export const __listenerIdentityTestUtils = {
   resetCachedSpawnerIdentity() {
     cachedSpawnerListenerInstanceId = undefined;
     cachedSpawnerDeviceId = undefined;
-    syncTurnRecovery = false;
     cachedClientAppVersion = undefined;
   },
 };

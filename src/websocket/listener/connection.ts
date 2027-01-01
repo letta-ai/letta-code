@@ -262,15 +262,13 @@ export function subscribeListenerConnection(
     runtime.connectionIdsByRuntimeKey.set(runtimeKey, new Set([connectionId]));
     const queued =
       runtime.conversationRuntimes.get(runtimeKey)?.queuedMessagesByItemId;
-    if (runtime.acceptedInputDispositionLedger?.journal && queued?.size) {
+    if (queued?.size) {
       for (const [id, input] of queued) {
         if (
           !input.connectionId &&
           !input.processOwnedTurn &&
           !input.externalTools &&
-          input.durableInputIdentities?.some(
-            (identity) => identity.domain === "input",
-          )
+          input.inputIdentities?.some((identity) => identity.domain === "input")
         ) {
           queued.set(id, { ...input, connectionId });
         }

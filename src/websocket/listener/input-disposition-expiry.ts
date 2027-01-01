@@ -1,8 +1,3 @@
-import {
-  buildLegacyAuthorityReferenceIndex,
-  settleExpiredQuarantineJournals,
-  shouldRetainDisposition,
-} from "./input-disposition-retention";
 import type { AcceptedInputDispositionLedger } from "./types";
 
 export function expireDispositionEntries(
@@ -13,10 +8,6 @@ export function expireDispositionEntries(
 ): void {
   const nextExpiry = ledger.expiryQueue[ledger.expiryQueueHead];
   if (!nextExpiry || nextExpiry.expiresAt > now) return;
-  let references: ReadonlySet<string> | undefined;
-  settleExpiredQuarantineJournals(ledger.entries, now, (key, entry) => {
-    deleteCurrent(key, entry.generation);
-  });
   while (ledger.expiryQueueHead < ledger.expiryQueue.length) {
     const expiry = ledger.expiryQueue[ledger.expiryQueueHead];
     if (!expiry || expiry.expiresAt > now) break;
@@ -28,15 +19,7 @@ export function expireDispositionEntries(
     ) {
       continue;
     }
-    if (
-      entry?.generation === expiry.generation &&
-      shouldRetainDisposition(entry, () => {
-        references ??= buildLegacyAuthorityReferenceIndex(
-          ledger.entries.values(),
-        );
-        return references;
-      })
-    ) {
+    if (entry?.generation === expiry.generation && entry.queuedInput) {
       entry.expiresAt = now + ttlMs;
       ledger.expiryQueue.push({
         key: expiry.key,

@@ -31,7 +31,6 @@ import {
   getActiveRuntime,
   setActiveRuntime,
 } from "@/websocket/listener/runtime";
-import { initializeInputJournal } from "@/websocket/listener/state/input-journal-runtime";
 import type { ListenerRuntime } from "@/websocket/listener/types";
 
 const DEFAULT_LISTEN_URL = "ws://127.0.0.1:0";
@@ -394,7 +393,6 @@ export async function startAppServer(
       throw new Error(
         "Shared app-server runtime must be the active listener runtime",
       );
-    await initializeInputJournal(runtime);
     if (getActiveRuntime() !== runtime || runtime.intentionallyClosed)
       throw new Error("Listener runtime closed during app-server startup");
   } catch (error) {
