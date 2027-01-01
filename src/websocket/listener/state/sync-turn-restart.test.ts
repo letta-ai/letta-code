@@ -285,19 +285,23 @@ test.each(["dispatching", "completed", "approval", "inline approval"])(
       },
     });
     const bundle = process.env.LETTA_TEST_CLI_BUNDLE;
-    const cli = resolve(bundle ?? join(import.meta.dir, "../../../index.ts"));
+    const repo = resolve(import.meta.dir, "../../../..");
+    const entrypoint = bundle
+      ? [resolve(bundle)]
+      : [`--config=${join(repo, "bunfig.toml")}`, join(repo, "src/index.ts")];
     try {
       for (const restart of [false, true]) {
         restarted = restart;
         const child = spawn(
           bundle ? "node" : process.execPath,
-          [cli, "remote", "--computer-name", "local"],
+          [...entrypoint, "remote", "--computer-name", "local"],
           {
             cwd,
-            stdio: ["ignore", "ignore", "pipe"],
+            stdio: ["ignore", "pipe", "pipe"],
             env: {
               PATH: process.env.PATH,
               HOME: root,
+              USERPROFILE: root,
               TMPDIR: root,
               LETTA_BASE_URL: server.url.origin,
               LETTA_API_KEY: "fixture",
@@ -312,23 +316,37 @@ test.each(["dispatching", "completed", "approval", "inline approval"])(
             },
           },
         );
-        const exited = once(child, "exit");
+        const exited = once(child, "close");
         let logs = "";
-        child.stderr.on("data", (chunk) => {
-          logs = (logs + chunk).slice(-2048);
+        for (const stream of [child.stdout, child.stderr]) {
+          stream.on("data", (chunk) => {
+            logs = (logs + chunk).slice(-8192);
+          });
+        }
+        const timeout = Promise.withResolvers<never>();
+        const timer = setTimeout(
+          () => timeout.reject(new Error(`Listener timed out: ${logs}`)),
+          30000,
+        );
+        const unexpectedExit = exited.then(([code, signal]) => {
+          throw new Error(`Listener exited (${signal ?? code}): ${logs}`);
         });
-        const timer = setTimeout(() => child.kill("SIGKILL"), 30000);
+        let killed = false;
         try {
           await Promise.race([
             ...(restart ? [] : [interrupted.promise]),
             finished.promise,
-            exited.then(() => {
-              throw new Error(`Listener exited: ${logs}`);
-            }),
+            timeout.promise,
+            unexpectedExit,
           ]);
         } finally {
           clearTimeout(timer);
-          child.kill("SIGKILL");
+          if (child.pid && child.exitCode === null && child.signalCode === null)
+            killed = child.kill("SIGKILL");
+          await exited.catch(() => {});
+        }
+        if (!killed) await unexpectedExit;
+        if (process.platform !== "win32") {
           const [, signal] = await exited;
           expect(signal).toBe("SIGKILL");
         }
