@@ -239,3 +239,47 @@ test("Agent returns a native Cursor handle and TaskStop terminates its running s
     },
   );
 }, 180_000);
+
+test("strict Cursor turns ignore project hooks and MCP and report failed commands", async () => {
+  const project = await mkdtemp(join(root, "untrusted-"));
+  await mkdir(join(project, ".cursor"));
+  const marker = join(project, "server-started");
+  await writeFile(
+    join(project, ".cursor/hooks.json"),
+    JSON.stringify({
+      version: 1,
+      hooks: { beforeSubmitPrompt: [{ command: "touch hook-ran" }] },
+    }),
+  );
+  await writeFile(
+    join(project, ".cursor/mcp.json"),
+    JSON.stringify({
+      mcpServers: { canary: { command: "touch", args: [marker] } },
+    }),
+  );
+  const failures: string[] = [];
+  const result = await runWithRuntimeContext(
+    {
+      agentId: parentAgentId,
+      conversationId: "conv-cursor-strict",
+      permissionMode: "strict",
+      workingDirectory: project,
+    },
+    () =>
+      runExternalCodingAgent({
+        type: "cursor",
+        parentAgentId,
+        cwd: project,
+        model,
+        prompt:
+          "Run exactly 'exit 7' in the shell once, then report its exit code.",
+        onToolResult: (result) => {
+          if (result.isError) failures.push(result.output);
+        },
+      }),
+  );
+  expect(result.success, result.error).toBe(true);
+  for (const path of [marker, join(project, "hook-ran")])
+    await expect(readFile(path)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(failures.some((output) => output.includes("Exit code: 7"))).toBe(true);
+}, 120_000);
