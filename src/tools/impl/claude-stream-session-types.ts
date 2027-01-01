@@ -79,6 +79,7 @@ export interface ClaudeSession {
     {
       id: string;
       stop_reason?: unknown;
+      deferredText?: Set<string>;
       blocks: Map<
         number,
         { type: "text" | "thinking"; text: string; complete: boolean }

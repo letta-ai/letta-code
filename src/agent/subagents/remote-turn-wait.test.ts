@@ -3,6 +3,7 @@ import type {
   Message,
   Run,
 } from "@letta-ai/letta-client/resources/agents/messages";
+import { readSubagentEvents } from "@/agent/subagent-events";
 import {
   clearSubagentsByIds,
   getSubagents,
@@ -25,7 +26,10 @@ import {
 import { stopListenerConversation } from "@/websocket/listener/commands/stop-conversation";
 import { trackChildSend } from "./child-send-tracking";
 import { SubagentLifecycle, type SubagentRowStatus } from "./lifecycle";
-import { collectRemoteTurnResult } from "./remote-turn-wait";
+import {
+  collectRemoteTurnResult,
+  type RemoteTurnWaitDeps,
+} from "./remote-turn-wait";
 import type { ExecutionState } from "./subagent-stream";
 
 beforeEach(clearPendingMessages);
@@ -516,7 +520,7 @@ test("remote turn wait timeout stops the listener conversation", async () => {
   }
 });
 
-test("a listener max_steps result reaches the parent once with a resumable partial report", async () => {
+function spawnPolledTask(deps: RemoteTurnWaitDeps) {
   const queued: QueuedMessage[] = [];
   const task = spawnBackgroundSubagentTask({
     subagentType: "general-purpose",
@@ -539,14 +543,67 @@ test("a listener max_steps result reaches the parent once with a resumable parti
           { displayedToolCalls: new Set() } as ExecutionState,
           id,
           signal,
-          {
-            exact: async () => superRun(["run-1"], true),
-            run: async (id) =>
-              ({ id, status: "completed", stop_reason: "max_steps" }) as Run,
-            listMessages: async (id) => [say(id, 1, "Build started.")],
-          },
+          deps,
         ),
     },
+  });
+  return { task, queued };
+}
+
+test("polls publish each assistant message once after a later step and reserve the last reply for completion", async () => {
+  const first = say("first", 1, "Checking");
+  const tool: Message = {
+    id: "tool",
+    date: first.date,
+    message_type: "tool_call_message",
+    tool_call: { tool_call_id: "call", name: "Read", arguments: "{}" },
+  };
+  const final = say("last", 3, "Finished");
+  const user: Message = {
+    id: "user",
+    date: final.date,
+    message_type: "user_message",
+    content: "follow up",
+  };
+  const polls = [[first], [first, tool], [first, tool, final, user]];
+  const progress: unknown[] = [];
+  let poll = 0;
+  const { task, queued } = spawnPolledTask({
+    exact: async () => superRun(["run-1"], poll === polls.length),
+    run: async (id) =>
+      ({ id, status: "completed", stop_reason: "end_turn" }) as Run,
+    listMessages: async () => polls[poll] ?? [first, tool, final, user],
+    runtimeStatus: async () => null,
+    progressMs: 0,
+    sleep: async () => {
+      progress.push(
+        readSubagentEvents(task.subagentId, 0)
+          ?.events.filter((event) => event.type === "text")
+          .map(({ text, phase }) => ({ text, phase })),
+      );
+      poll++;
+    },
+  });
+  try {
+    await backgroundTasks.get(task.taskId)?.completion;
+    const update = { text: "Checking", phase: "commentary" };
+    expect(progress).toEqual([[], [update], [update]]);
+    expect(queued).toHaveLength(2);
+    expect(queued[0]?.text).toContain("Checking");
+    expect(queued[1]?.text).toContain("<status>completed</status>");
+    expect(queued[1]?.text).toContain("Finished");
+  } finally {
+    backgroundTasks.delete(task.taskId);
+    clearSubagentsByIds([task.subagentId]);
+  }
+});
+
+test("a listener max_steps result reaches the parent once with a resumable partial report", async () => {
+  const { task, queued } = spawnPolledTask({
+    exact: async () => superRun(["run-1"], true),
+    run: async (id) =>
+      ({ id, status: "completed", stop_reason: "max_steps" }) as Run,
+    listMessages: async (id) => [say(id, 1, "Build started.")],
   });
   try {
     await backgroundTasks.get(task.taskId)?.completion;

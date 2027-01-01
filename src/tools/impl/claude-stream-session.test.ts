@@ -377,6 +377,92 @@ test("reconciles completed stream blocks with assistant replays and drops abando
   ]);
 });
 
+test("assistant text before message_delta inherits the stream phase exactly once", async () => {
+  const fixture = trackedFixture();
+  const seen: string[] = [];
+  const receipt = await sendClaudeMessage(
+    {
+      ...base,
+      prompt: "work",
+      sessionId: SESSION_ID,
+      onText: (text, phase) => seen.push(`${phase} ${text}`),
+    },
+    { createTransport: () => fixture.transport },
+  );
+  const stream = (type: string, fields = {}) =>
+    fixture.emit({ type: "stream_event", event: { type, ...fields } });
+  const expected: string[] = [];
+  for (const [id, reason, phase] of [
+    ["checking", "tool_use", "commentary"],
+    ["done", "end_turn", "final_answer"],
+  ] as const) {
+    const block = { type: "text", text: id };
+    stream("message_start", { message: { id } });
+    if (id === "checking") {
+      stream("content_block_start", { index: 0, content_block: block });
+      stream("content_block_stop", { index: 0 });
+    }
+    fixture.emit({
+      type: "assistant",
+      message: { id, stop_reason: null, content: [block] },
+    });
+    expect(seen).toEqual(expected);
+    stream("message_delta", { delta: { stop_reason: reason } });
+    stream("message_stop");
+    expected.push(`${phase} ${id}`);
+    expect(seen).toEqual(expected);
+    fixture.emit({
+      type: "assistant",
+      message: { id, stop_reason: reason, content: [block] },
+    });
+  }
+  fixture.emit({ type: "result", result: "done" });
+  expect((await receipt.completion)?.success).toBe(true);
+  expect(seen).toEqual(expected);
+});
+
+test("assistant tool blocks identify commentary without a stop reason", async () => {
+  const fixture = trackedFixture();
+  const seen: string[] = [];
+  const receipt = await sendClaudeMessage(
+    {
+      ...base,
+      prompt: "work",
+      sessionId: SESSION_ID,
+      onText: (text, phase) => seen.push(`${phase} ${text}`),
+    },
+    { createTransport: () => fixture.transport },
+  );
+  for (const type of ["tool_use", "server_tool_use", "mcp_tool_use"]) {
+    fixture.emit({
+      type: "assistant",
+      message: {
+        id: type,
+        content: [
+          { type: "text", text: type },
+          { type, id: type, name: "search", input: {} },
+        ],
+      },
+    });
+  }
+  fixture.emit({
+    type: "assistant",
+    message: {
+      id: "last",
+      stop_reason: "end_turn",
+      content: [{ type: "text", text: "done" }],
+    },
+  });
+  fixture.emit({ type: "result", result: "done" });
+  expect((await receipt.completion)?.success).toBe(true);
+  expect(seen).toEqual([
+    "commentary tool_use",
+    "commentary server_tool_use",
+    "commentary mcp_tool_use",
+    "final_answer done",
+  ]);
+});
+
 test("a replay from before resume does not turn on acknowledgements for a no-echo CLI", async () => {
   const fixture = trackedFixture();
   const receipt = await sendClaudeMessage(
