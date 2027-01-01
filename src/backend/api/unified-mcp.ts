@@ -8,7 +8,10 @@ export interface UnifiedMcpClient {
   ): Promise<unknown>;
   post(
     path: string,
-    options?: { body?: unknown; headers?: Record<string, string> },
+    options?: Pick<Letta.RequestOptions, "timeout" | "maxRetries"> & {
+      body?: unknown;
+      headers?: Record<string, string>;
+    },
   ): Promise<unknown>;
   mcpServers?: {
     list(): Promise<unknown[]>;
@@ -192,7 +195,7 @@ function parseSearchResult(value: unknown): UnifiedMcpSearchResult | null {
   return { toolId, jsonSchema, score };
 }
 
-async function withTimeout<T>(
+export async function withMcpTimeout<T>(
   promise: Promise<T>,
   timeoutMs: number,
   operation: string,
@@ -224,7 +227,7 @@ export async function listUnifiedMcpServers(
   agentId: string,
   timeoutMs = 10_000,
 ): Promise<UnifiedMcpServer[]> {
-  const value = await withTimeout(
+  const value = await withMcpTimeout(
     client.get(`/v1/agents/${encodeURIComponent(agentId)}/mcp-servers`, {
       timeout: timeoutMs,
       maxRetries: 0,
@@ -239,7 +242,7 @@ export async function listUnifiedMcpServers(
   const registeredById = new Map<string, Record<string, unknown>>();
   if (needsEnrichment && client.mcpServers) {
     try {
-      const registered = await withTimeout(
+      const registered = await withMcpTimeout(
         client.mcpServers.list(),
         timeoutMs,
         "Listing registered MCP servers",
@@ -267,7 +270,7 @@ export async function listUnifiedMcpTools(
   mcpServerId: string,
   timeoutMs = 10_000,
 ): Promise<UnifiedMcpTool[]> {
-  const value = await withTimeout(
+  const value = await withMcpTimeout(
     client.get(
       `/v1/agents/${encodeURIComponent(agentId)}/mcp-servers/${encodeURIComponent(mcpServerId)}/tools`,
     ),
@@ -286,7 +289,7 @@ export async function searchUnifiedMcpTools(params: {
   limit: number;
   timeoutMs?: number;
 }): Promise<UnifiedMcpSearchResult[]> {
-  const value = await withTimeout(
+  const value = await withMcpTimeout(
     params.client.post(
       `/v1/agents/${encodeURIComponent(params.agentId)}/mcp-servers/tools/search`,
       {
@@ -330,7 +333,7 @@ export async function runUnifiedMcpTool(params: {
       [MCP_ORIGINATOR_ISOLATION_HEADER]: "1",
     };
   }
-  const value = await withTimeout(
+  const value = await withMcpTimeout(
     params.client.post(
       `/v1/agents/${encodeURIComponent(params.agentId)}/mcp-servers/${encodeURIComponent(params.mcpServerId)}/tools/${encodeURIComponent(params.toolId)}/run`,
       {

@@ -417,6 +417,7 @@ test("starting a successor preserves the predecessor input, actor and request id
     turns.write({
       agentId: "agent",
       conversationId: "A",
+      recoveryOwner: "sync",
       runId: "previous-run",
       requestOtid: "previous-otid",
       workingDirectory: "/previous",
@@ -438,11 +439,13 @@ test("starting a successor preserves the predecessor input, actor and request id
           messages: [
             { role: "user", content: "current", otid: "current-otid" },
           ],
+          recoveryOwner: "listener",
           terminalConsumerIds: ["current-consumer"],
         },
       }),
     ).toBe(true);
     const current = turns.read("agent", "A");
+    expect(current?.recoveryOwner).toBe("listener");
     expect(current?.requestOtid).toBe("current-otid");
     expect(current?.runId).toBeNull();
     expect(current?.actingUserId).toBeUndefined();
@@ -453,6 +456,7 @@ test("starting a successor preserves the predecessor input, actor and request id
       "A",
       "lineage",
     )?.record;
+    expect(previous?.recoveryOwner).toBe("sync");
     expect(previous?.requestOtid).toBe("previous-otid");
     expect(previous?.runId).toBe("previous-run");
     expect(previous?.actingUserId).toBe("previous-actor");

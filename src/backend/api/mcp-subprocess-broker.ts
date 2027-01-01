@@ -12,6 +12,7 @@ import { APIError } from "@letta-ai/letta-client";
 import { isRecord } from "@/utils/type-guards";
 import { getClient } from "./client";
 import {
+  CLOUD_TOOL_LIST_OPTIONS,
   CLOUD_TOOL_LIST_PATH,
   type CloudToolCatalogs,
   getCloudToolCatalog,
@@ -50,14 +51,6 @@ type ParsedMcpRequest = {
   agentId: string | null;
   path: string;
   toolRun?: true;
-};
-
-type BrokerUpstreamClient = {
-  get: UnifiedMcpClient["get"];
-  post(
-    path: string,
-    options?: { body?: unknown; headers?: Record<string, string> },
-  ): Promise<unknown>;
 };
 
 export interface McpSubprocessBroker {
@@ -195,7 +188,7 @@ export function createMcpSubprocessBroker(options: {
   getInheritedAgentId?: (agentId: string) => Promise<string | undefined>;
   getScope: () => McpBrokerScope | null | Promise<McpBrokerScope | null>;
   getGoogleWorkspaceOriginatorToken?: () => Promise<string | undefined>;
-  getClient: () => Promise<BrokerUpstreamClient>;
+  getClient: () => Promise<Pick<UnifiedMcpClient, "get" | "post">>;
 }): McpSubprocessBroker {
   const socket = socketPath();
   const endpoint =
@@ -400,6 +393,7 @@ export function createMcpSubprocessBroker(options: {
             scope.originatorToken,
             () =>
               client.post(parsed.path, {
+                ...CLOUD_TOOL_LIST_OPTIONS,
                 body: {},
                 ...(headers && { headers }),
               }),

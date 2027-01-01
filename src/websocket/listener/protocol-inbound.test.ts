@@ -51,6 +51,28 @@ describe("connect provider protocol", () => {
 });
 
 describe("input protocol-inbound validators", () => {
+  test("turn recovery ownership is an optional input envelope field", () => {
+    const parse = (recovery_owner?: unknown) =>
+      parseServerMessage(
+        Buffer.from(
+          JSON.stringify({
+            type: "input",
+            runtime: { agent_id: "agent-a", conversation_id: "conv-a" },
+            recovery_owner,
+            payload: { kind: "create_message", messages: [] },
+          }),
+        ),
+      );
+    expect(parse()?.type).toBe("input");
+    for (const owner of ["listener", "sync"])
+      expect(parse(owner)).toMatchObject({
+        type: "input",
+        recovery_owner: owner,
+      });
+    for (const invalid of [null, "other", true, {}])
+      expect(parse(invalid)?.type).toBe("__invalid_input");
+  });
+
   test("rejects invalid inline definitions on both input and interrupted-turn sync", () => {
     const runtime = { agent_id: "agent-1", conversation_id: "conv-1" };
     const parse = (command: unknown) =>

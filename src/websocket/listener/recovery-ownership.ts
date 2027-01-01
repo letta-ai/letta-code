@@ -1,11 +1,16 @@
 import { getAgentRuntimeStatus } from "@/backend/api/agents";
 import { ApiRequestError, apiRequest } from "@/backend/api/request";
 import { debugWarn } from "@/utils/debug";
+import { requiresSyncRecovery } from "./interrupted-turn-read";
 import {
   isInboundTeleportExpected,
   isRuntimeTeleportPending,
 } from "./teleport";
-import type { ConversationRuntime } from "./types";
+import type {
+  ActiveRecoveryClaim,
+  ConversationRuntime,
+  ListenerConnectionState,
+} from "./types";
 
 const RECOVERY_CLAIM_TTL_MS = 15_000;
 const RECOVERY_CLAIM_RENEW_MS = 5_000;
@@ -276,7 +281,7 @@ export function recoveryRetryDelay(
   listener: ConversationRuntime["listener"],
   key: string,
   base: number,
-  failedClaim?: RecoveryClaim | null,
+  failedClaim?: RecoveryAuthority | null,
 ): number {
   const scopes = recoveryRetries(listener);
   const state = scopes.get(key) ?? { count: 0, refused: false };
@@ -295,6 +300,63 @@ export function recoveryRetryDelay(
   return Math.min(base * 2 ** (state.count - 1), 300_000);
 }
 
+export type RecoveryAuthority = ActiveRecoveryClaim &
+  Pick<RecoveryClaim, "complete">;
+
+export function isSyncRecoveryCurrent(
+  listener: ConversationRuntime["listener"],
+  connection: ListenerConnectionState,
+  generation: string,
+): boolean {
+  return (
+    !listener.intentionallyClosed &&
+    listener.connectionId === connection.id &&
+    listener.connectionGeneration === generation &&
+    listener.connections.get(connection.id) === connection &&
+    !connection.cancellation.signal.aborted &&
+    listener.acceptedInputDispositionLedger.journal?.store.lease.isHeld === true
+  );
+}
+
+export function syncRecoveryAuthority(
+  connection: ListenerConnectionState,
+  generation: string,
+) {
+  return (
+    runtime: ConversationRuntime,
+    onLost: () => void = () => {},
+  ): RecoveryAuthority | null => {
+    const { listener } = runtime;
+    const current = () =>
+      isSyncRecoveryCurrent(listener, connection, generation);
+    if (!current() || hasRecoveryHandoff(runtime)) return null;
+    listener.activeRecoveryClaims ??= new Set();
+    const claims = listener.activeRecoveryClaims;
+    const claim: RecoveryAuthority = {
+      connectionId: connection.id,
+      connectionGeneration: generation,
+      get owned() {
+        if (!current()) this.revoke();
+        return claims.has(this);
+      },
+      revoke() {
+        if (claims.delete(this)) onLost();
+      },
+      abandon() {
+        claims.delete(this);
+      },
+      async release() {
+        this.abandon();
+      },
+      async complete() {
+        return this.owned && claims.delete(this);
+      },
+    };
+    claims.add(claim);
+    return claim;
+  };
+}
+
 export async function acquireRecoveryClaim(
   runtime: ConversationRuntime,
   onLost: () => void = () => {},
@@ -304,7 +366,7 @@ export async function acquireRecoveryClaim(
   const connectionGeneration = runtime.listener.connectionGeneration;
   if (!connectionId?.startsWith("conn-")) return null;
   if (!connectionGeneration) return null;
-  if (!runtime.agentId) return null;
+  if (!runtime.agentId || requiresSyncRecovery(runtime)) return null;
   const request = dependencies.request ?? defaultRecoveryClaimRequest;
   const now = dependencies.now ?? Date.now;
   try {

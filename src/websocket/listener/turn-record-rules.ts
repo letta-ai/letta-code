@@ -123,7 +123,8 @@ function retireSidecar(
           agentId: current.agentId,
           conversationId: current.conversationId,
           lineageId: marker.lineageId,
-          sourceMainRevision: current.revision,
+          sourceMainRevision: marker.effectRevision ?? current.revision,
+          pendingAuthorityRevision: marker.effectRevision,
           state: marker.state,
           runId: current.runId,
           toolCallIds: [...current.toolCallIds],
@@ -271,6 +272,7 @@ export function recoveryView(
   return {
     ...current,
     revision: effect.sourceMainRevision,
+    recoveryOwner: marker.effectRecoveryOwner,
     runId: effect.runId,
     toolCallIds: [...effect.toolCallIds],
     unstartedToolCallIds: effect.unstartedToolCallIds
