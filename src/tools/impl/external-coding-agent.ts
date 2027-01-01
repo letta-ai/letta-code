@@ -664,13 +664,14 @@ export function scrubWorkerListeners(
   listeners: ExternalWorkerListeners,
   secretEnv: Record<string, string>,
 ): ExternalWorkerListeners {
-  const { onToolCall, onText, onToolResult, onReasoning } = listeners;
+  const { onModelOutput, onToolCall, onText, onToolResult, onReasoning } =
+    listeners;
   if (Object.keys(secretEnv).length === 0)
-    return { onToolCall, onText, onToolResult, onReasoning };
+    return { onModelOutput, onToolCall, onText, onToolResult, onReasoning };
   const redactions = captureSecretRedactions(undefined, secretEnv);
   const scrub = <T>(value: T) => scrubSecretsDeep(value, redactions);
   return {
-    onModelOutput: listeners.onModelOutput,
+    onModelOutput,
     onToolCall: onToolCall && ((call) => onToolCall(scrub(call))),
     onText: onText && ((text, phase) => onText(scrub(text), phase)),
     onToolResult: onToolResult && ((result) => onToolResult(scrub(result))),
