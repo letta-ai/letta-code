@@ -27,7 +27,8 @@ export async function spawnCodexTransport(
     childExit: new Promise((resolve) => {
       child.once("exit", (code, signal) => resolve({ code, signal }));
     }),
-    exited: completion.then(({ exitCode, exitSignal }) => ({
+    exited: completion.then(({ exitCode, exitSignal, error }) => ({
+      error,
       code: exitCode,
       signal: exitSignal,
     })),
