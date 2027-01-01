@@ -83,6 +83,8 @@ function taskNotificationEnvelope(
   notification: Omit<TaskNotification, "result"> & { result?: string },
 ) {
   const escapedSummary = escapeXml(notification.summary);
+  const assistant =
+    notification.status === "running" && notification.progress === "assistant";
 
   const usageLines: string[] = [];
   if (notification.usage?.totalTokens !== undefined) {
@@ -95,7 +97,8 @@ function taskNotificationEnvelope(
     usageLines.push(`duration_ms: ${notification.usage.durationMs}`);
   }
   if (notification.result) {
-    usageLines.push(`result_chars: ${notification.result.length}`);
+    const countKey = assistant ? "message_chars" : "result_chars";
+    usageLines.push(`${countKey}: ${notification.result.length}`);
   }
   const usageBlock = usageLines.length
     ? `\n<usage>${usageLines.join("\n")}</usage>`
@@ -111,8 +114,6 @@ function taskNotificationEnvelope(
     .map((job) => `\n<waiting-on>${escapeXml(job)}</waiting-on>`)
     .join("");
 
-  const assistant =
-    notification.status === "running" && notification.progress === "assistant";
   const open = assistant ? TASK_ASSISTANT_MESSAGE_OPEN : "<result>";
   const close = assistant ? "</assistant-message>" : "</result>";
   return {

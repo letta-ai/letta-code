@@ -149,16 +149,21 @@ test("a silent worker reports elapsed time and flushes later text only once", ()
   expect(messages[0]).toContain("<status>running</status>");
   expect(messages[0]).toContain("duration_ms: 90000");
   advance(120_000);
-  recordTaskEvent(id, { type: "text", text: "first" });
+  const update = "Preview ready.";
+  recordTaskEvent(id, { type: "text", text: update });
   advance(120_249);
   expect(messages).toHaveLength(1);
   advance(120_250);
   expect(messages).toHaveLength(2);
   expect(pending()).toBe(270_000);
   advance(270_000);
-  expect(messages[1]).toContain("first");
+  expect(messages[1]).toContain(
+    `<assistant-message terminal="false">${update}</assistant-message>`,
+  );
+  expect(messages[1]).toContain(`message_chars: ${update.length}</usage>`);
+  expect(messages[1]).not.toContain("last event");
   advance(570_000);
-  expect(messages[2]).not.toContain("first");
+  expect(messages[2]).not.toContain(update);
   expect(messages[3]).toContain("last event 450s ago");
 });
 

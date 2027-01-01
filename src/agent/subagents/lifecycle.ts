@@ -272,10 +272,15 @@ export class SubagentLifecycle {
   ): void {
     if (this.outcome || this.waiting) return;
     const label = this.delivery.label ?? "Agent";
+    const task = `${label} "${this.options.description}"`;
+    const elapsed = `${Math.floor(usage.durationMs / 1000)}s elapsed`;
     this.emit({
       status: "running",
       progress,
-      summary: `${label} "${this.options.description}" still running (${Math.floor(usage.durationMs / 1000)}s elapsed, last event ${Math.floor(lastEventMs / 1000)}s ago)`,
+      summary:
+        progress === "assistant"
+          ? `${task} sent a mid-run update (still running, ${elapsed})`
+          : `${task} still running (${elapsed}, last event ${Math.floor(lastEventMs / 1000)}s ago)`,
       result,
       usage,
     });
