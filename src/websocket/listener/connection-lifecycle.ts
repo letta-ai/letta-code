@@ -7,17 +7,9 @@ import {
   getSubscribedListenerConnections,
 } from "./connection";
 import { connectionOwners, moveOwnedQueueItems } from "./connection-owners";
-import {
-  getOrCreateScopedRuntime,
-  scheduleDurableQueueRestore,
-} from "./conversation-runtime";
+import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { rejectPendingExternalToolCallsForConnection } from "./external-tools";
-import {
-  ordinaryInputIdentity,
-  requeueStartedInputDispositions,
-} from "./input-disposition";
 import { getOutboundQueueStats } from "./outbound-wire";
-import { revokeRecoveryClaims } from "./recovery-ownership";
 import { evictConversationRuntimeIfIdle } from "./runtime";
 import { getListenerTransportKind, type ListenerTransport } from "./transport";
 import { handleIncomingMessage } from "./turn";
@@ -36,47 +28,16 @@ export function createConnectionTurnProcessor(
       queuedTurn.agentId,
       queuedTurn.conversationId,
     );
-    if (!queuedTurn.connectionId) {
-      await handleIncomingMessage(
-        queuedTurn,
-        getOrCreateProcessTransport(runtime),
-        scopedRuntime,
-        undefined,
-        undefined,
-        dequeuedBatch.batchId,
-      );
-      return;
-    }
-    const connection = runtime.connections.get(queuedTurn.connectionId);
-    if (!connection || connection.cancellation.signal.aborted) {
-      const discardedClientMessageIds =
-        scopedRuntime.dequeuedClientMessageIdsByBatchId.get(
-          dequeuedBatch.batchId,
-        ) ?? [];
-      const discardedIdentities =
-        scopedRuntime.dequeuedInputIdentitiesByBatchId.get(
-          dequeuedBatch.batchId,
-        ) ??
-        discardedClientMessageIds.flatMap((clientMessageId) => {
-          const identity = ordinaryInputIdentity(clientMessageId);
-          return identity ? [identity] : [];
-        });
-      requeueStartedInputDispositions(scopedRuntime, discardedIdentities);
-      scopedRuntime.dequeuedClientMessageIdsByBatchId.delete(
-        dequeuedBatch.batchId,
-      );
-      scopedRuntime.dequeuedInputIdentitiesByBatchId.delete(
-        dequeuedBatch.batchId,
-      );
-      scheduleDurableQueueRestore(runtime, false, scopedRuntime);
-      return;
-    }
+    const owner = queuedTurn.connectionId
+      ? runtime.connections.get(queuedTurn.connectionId)
+      : undefined;
+    const connection = owner?.cancellation.signal.aborted ? undefined : owner;
     await handleIncomingMessage(
-      queuedTurn,
+      connection ? queuedTurn : { ...queuedTurn, connectionId: undefined },
       getOrCreateProcessTransport(runtime),
       scopedRuntime,
-      connection.options.onStatusChange,
-      connection.id,
+      connection?.options.onStatusChange,
+      connection?.id,
       dequeuedBatch.batchId,
     );
   };
@@ -86,7 +47,6 @@ export function cleanupListenerConnection(
   runtime: ListenerRuntime,
   connectionId: ListenerConnectionId,
 ): void {
-  revokeRecoveryClaims(runtime, connectionId);
   moveOwnedQueueItems(runtime, connectionId);
   for (const conversationRuntime of connectionOwners(runtime)
     .active.group(connectionId)

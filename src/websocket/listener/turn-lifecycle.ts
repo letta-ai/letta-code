@@ -1,4 +1,3 @@
-import type { TurnInterruptionCause } from "@/agent/turn-recovery-policy";
 import type { ExternalToolDefinition } from "@/tools/external-tool-types";
 import { releaseToolExecutionContext } from "@/tools/tool-context-retention";
 import type { TurnToolSelection } from "@/tools/tool-policy";
@@ -10,7 +9,7 @@ export type ActiveTurnLoopStatus = Exclude<
 >;
 
 export type TurnOrigin = "message" | "approval_recovery";
-export type { TurnInterruptionCause } from "@/agent/turn-recovery-policy";
+export type TurnInterruptionCause = "explicit_user" | "transport";
 
 export type TurnLease = Readonly<{
   id: string;

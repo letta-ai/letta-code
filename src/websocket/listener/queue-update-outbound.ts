@@ -4,7 +4,7 @@ import { TO_SUBSCRIBERS } from "./connection";
 import { boundedDisplayContent } from "./dequeued-display-content";
 import { WIRE_LIMITS } from "./outbound-scheduler";
 import { emitProtocolV2Message } from "./protocol-outbound";
-import { getConversationRuntime, getConversationRuntimeKey } from "./runtime";
+import { getConversationRuntime } from "./runtime";
 import {
   getListenerRuntime,
   getScopeForRuntime,
@@ -132,26 +132,7 @@ export function emitQueueUpdate(
     queue: buildQueueSnapshot(runtime, resolvedScope),
     removed: [...removed],
   };
-  const state = listener.acceptedInputDispositionLedger?.journal?.store;
-  const isCurrent = state
-    ? () => state.lease.isHeld && !listener.intentionallyClosed
-    : undefined;
-  if (isCurrent?.() === false) return;
-  const ready = state?.pendingDurability(
-    getConversationRuntimeKey(
-      resolvedScope.agent_id,
-      resolvedScope.conversation_id,
-    ),
-  );
-  emitProtocolV2Message(
-    socket,
-    runtime,
-    message,
-    resolvedScope,
-    routing,
-    true,
-    { ready, isCurrent },
-  );
+  emitProtocolV2Message(socket, runtime, message, resolvedScope, routing, true);
 }
 
 export function emitQueueUpdateIfOpen(

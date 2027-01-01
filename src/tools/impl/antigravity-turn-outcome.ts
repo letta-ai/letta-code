@@ -2,7 +2,10 @@ import { lstat, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+const USER_INPUT_STEP_TYPE = 14;
+const PLANNER_RESPONSE_STEP_TYPE = 15;
 const ERROR_STEP_TYPE = 17;
+const DONE_STATUS = 3;
 const API_ERROR =
   /Error (\d{3}), Message: ((?:(?!, Status: |Error \d{3}, Message: ).)+), Status: ([A-Z_]+|\d{3}[^,\p{Cc}]*)/su;
 const STATUS_ERROR = /(?<![A-Z_])[A-Z_]+ \(code \d{3}\): \P{Cc}+/u;
@@ -66,6 +69,7 @@ async function sessionFile(home: string, sessionId: string) {
 async function readStep(
   path: string,
   startIndex?: number,
+  steer?: string,
 ): Promise<Record<string, unknown> | undefined> {
   const dynamicImport = (specifier: string) => import(specifier);
   const sqlite = await dynamicImport("node:sqlite").catch(() => undefined);
@@ -84,6 +88,22 @@ async function readStep(
     if (!steps) return startIndex === undefined ? { idx: -1 } : undefined;
     if (startIndex === undefined)
       return database.prepare("SELECT max(idx) AS idx FROM steps").get();
+    if (steer)
+      return database
+        .prepare(
+          `SELECT 1 AS consumed FROM steps AS input
+           JOIN steps AS reply ON reply.idx > input.idx
+           WHERE input.idx > ? AND input.step_type = ?
+             AND instr(input.step_payload, ?) > 0
+             AND reply.step_type = ? AND reply.status = ? LIMIT 1`,
+        )
+        .get(
+          startIndex,
+          USER_INPUT_STEP_TYPE,
+          new TextEncoder().encode(steer),
+          PLANNER_RESPONSE_STEP_TYPE,
+          DONE_STATUS,
+        );
     return database
       .prepare(
         "SELECT step_type, substr(step_payload, 1, 16384) AS payload FROM steps WHERE idx > ? ORDER BY idx DESC LIMIT 1",
@@ -116,13 +136,7 @@ export async function snapshotAntigravityTurn(
   };
 }
 
-export async function antigravityTurnError(
-  snapshot: TurnSnapshot | undefined,
-  stopReason: unknown,
-  report: string,
-) {
-  if (stopReason === "refusal")
-    return report.trim() || "Antigravity refused the turn";
+async function turnStep(snapshot: TurnSnapshot | undefined, steer?: string) {
   if (!snapshot) return undefined;
   const { home, sessionId, identity, startIndex } = snapshot;
   const file = await sessionFile(home, sessionId);
@@ -133,7 +147,40 @@ export async function antigravityTurnError(
         identity.ino !== file.identity.ino))
   )
     return undefined;
-  const step = await readStep(file.path, startIndex).catch(() => undefined);
+  return readStep(file.path, startIndex, steer).catch(() => undefined);
+}
+
+export async function antigravitySteerConsumed(
+  snapshot: TurnSnapshot | undefined,
+  prompt: string,
+) {
+  return (await turnStep(snapshot, prompt))?.consumed === 1;
+}
+
+export async function antigravityTurnError(
+  snapshot: TurnSnapshot | undefined,
+  stopReason: unknown,
+  report: string,
+) {
+  switch (stopReason) {
+    case "cancelled":
+      return "Antigravity turn cancelled";
+    case "refusal":
+      return report.trim()
+        ? `Antigravity refusal: ${report.trim()}`
+        : "Antigravity refusal";
+    case "max_tokens":
+      return "Antigravity reached the token limit (max_tokens)";
+    case "max_turn_requests":
+      return "Antigravity reached the request limit (max_turn_requests)";
+    case "error":
+      return "Antigravity stopped this turn because of an error.";
+    case "end_turn":
+      break;
+    default:
+      return "Antigravity returned an unknown stop reason";
+  }
+  const step = await turnStep(snapshot);
   return step?.step_type === ERROR_STEP_TYPE
     ? errorMessage(step.payload, report)
     : undefined;

@@ -1,11 +1,18 @@
 import { isSkillSourceArray } from "@/agent/skill-sources";
 import { isRuntimeExecutionSettings } from "@/runtime-execution-settings";
+import type { SyncCommand } from "@/types/input-command";
 import type { RuntimeStartCommand } from "@/types/runtime-start-protocol";
+import { isTerminalConsumerId } from "@/types/turn-finished-protocol";
 import {
+  isInlineExternalTools,
   isRuntimeStartExternalToolsGroup,
   isRuntimeToolPolicy,
 } from "./external-tool-protocol";
-import { isObjectRecord, isStringArray } from "./protocol-validation";
+import {
+  isObjectRecord,
+  isRuntimeScope,
+  isStringArray,
+} from "./protocol-validation";
 
 function isDevicePermissionMode(value: unknown): boolean {
   return (
@@ -91,5 +98,29 @@ export function isRuntimeStartWorkspaceSandbox(value: unknown): boolean {
   if (!isObjectRecord(value)) return false;
   return (
     typeof value.root === "string" && typeof value.isolation_root === "string"
+  );
+}
+
+export function isSyncCommand(value: unknown): value is SyncCommand {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const c = value as Partial<Record<keyof SyncCommand, unknown>>;
+  return (
+    c.type === "sync" &&
+    isRuntimeScope(c.runtime) &&
+    (c.request_id === undefined || typeof c.request_id === "string") &&
+    (c.recover_approvals === undefined ||
+      typeof c.recover_approvals === "boolean") &&
+    (c.external_tools === undefined ||
+      (c.resume_interrupted_turn === true &&
+        isInlineExternalTools(c.external_tools))) &&
+    (c.terminal_consumer_id === undefined ||
+      (c.resume_interrupted_turn === true &&
+        isTerminalConsumerId(c.terminal_consumer_id))) &&
+    (c.resume_interrupted_turn === undefined ||
+      typeof c.resume_interrupted_turn === "boolean") &&
+    (c.force_device_status === undefined ||
+      typeof c.force_device_status === "boolean")
   );
 }

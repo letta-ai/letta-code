@@ -82,7 +82,6 @@ import type {
   SetReflectionSettingsCommand,
   SkillDisableCommand,
   SkillEnableCommand,
-  SyncCommand,
   TerminalInputCommand,
   TerminalKillCommand,
   TerminalResizeCommand,
@@ -144,7 +143,6 @@ import { isTerminalConsumerId } from "@/types/turn-finished-protocol";
 import { isConnectProviderCommand } from "./connect-provider-protocol-inbound";
 import {
   isExternalToolCallResponseCommand,
-  isInlineExternalTools,
   isRuntimeExternalToolsUpdateCommand,
 } from "./external-tool-protocol";
 import {
@@ -157,7 +155,10 @@ import {
   isRuntimeScope,
   isStringArray,
 } from "./protocol-validation";
-import { isRuntimeStartCommand } from "./runtime-start-validation";
+import {
+  isRuntimeStartCommand,
+  isSyncCommand,
+} from "./runtime-start-validation";
 import {
   isTeleportContinuePayload,
   parseTeleportCommand,
@@ -410,27 +411,6 @@ function isAbortMessageCommand(value: unknown): value is AbortMessageCommand {
     candidate.run_id === null ||
     typeof candidate.run_id === "string";
   return hasRequestId && hasRunId;
-}
-
-function isSyncCommand(value: unknown): value is SyncCommand {
-  if (!value || typeof value !== "object") {
-    return false;
-  }
-  const c = value as Partial<Record<keyof SyncCommand, unknown>>;
-  return (
-    c.type === "sync" &&
-    isRuntimeScope(c.runtime) &&
-    (c.request_id === undefined || typeof c.request_id === "string") &&
-    (c.recover_approvals === undefined ||
-      typeof c.recover_approvals === "boolean") &&
-    (c.external_tools === undefined ||
-      (c.resume_interrupted_turn === true &&
-        isInlineExternalTools(c.external_tools))) &&
-    (c.resume_interrupted_turn === undefined ||
-      typeof c.resume_interrupted_turn === "boolean") &&
-    (c.force_device_status === undefined ||
-      typeof c.force_device_status === "boolean")
-  );
 }
 
 function isTerminalSpawnCommand(value: unknown): value is TerminalSpawnCommand {

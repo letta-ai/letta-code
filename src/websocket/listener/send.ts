@@ -39,7 +39,6 @@ import {
   captureNotificationWait,
   resolveRuntimeToolContextOptions,
 } from "./external-tools";
-import { readInterruptedTurn } from "./interrupted-turn-read";
 import {
   createListenerAgentModContext,
   createListenerModEvents,
@@ -47,10 +46,6 @@ import {
 } from "./mod-adapter";
 import { getOrCreateConversationPermissionModeStateRef } from "./permission-mode";
 import { emitRetryDelta } from "./protocol-outbound";
-import {
-  allRecordedResults,
-  recordedToolResults,
-} from "./recorded-tool-results";
 import {
   drainRecoveryStreamWithEmission,
   isApprovalToolCallDesyncError,
@@ -76,7 +71,11 @@ type RecoveryDrainResult = Awaited<
 type RetrieveAgent = ReturnType<typeof getBackend>["retrieveAgent"];
 export type ApprovalContinuationSendResult =
   | { kind: "stream"; stream: NonNullable<MessageStreamResult> }
-  | { kind: "terminal"; drainResult: RecoveryDrainResult };
+  | {
+      kind: "terminal";
+      drainResult: RecoveryDrainResult;
+      rejectedInput?: true;
+    };
 type BlockingRunWaitResult = "settled" | "timed_out" | "unavailable";
 
 export function isApprovalOnlyInput(
@@ -300,7 +299,6 @@ export async function resolveStaleApprovals(
     sendApprovalContinuation?: typeof sendApprovalContinuationWithRetry;
     drainRecoveryStream?: typeof drainRecoveryStreamWithEmission;
     authorityGuard?: () => boolean;
-    readInterruptedTurn?: typeof readInterruptedTurn;
   } = {},
 ): Promise<Awaited<ReturnType<typeof drainRecoveryStreamWithEmission>> | null> {
   if (!runtime.agentId && runtime.conversationId === "default") return null;
@@ -426,10 +424,6 @@ export async function resolveStaleApprovals(
   runtime.currentToolsetPreference = preparedToolContext.toolsetPreference;
   runtime.currentLoadedTools =
     preparedToolContext.preparedToolContext.loadedToolNames;
-  const recoveryRecord = (deps.readInterruptedTurn ?? readInterruptedTurn)(
-    runtime,
-  );
-  const recoveryActingUserId = recoveryRecord?.actingUserId;
   pendingApprovals = await filterStillPending(pendingApprovals);
   while (pendingApprovals.length > 0) {
     if ((await getRecoveryEligibility(runtime)) !== "owned") return null;
@@ -441,27 +435,12 @@ export async function resolveStaleApprovals(
       );
     }
     rememberPendingApprovalBatchIds(runtime, pendingApprovals, recoveryBatchId);
-    const pendingToolCallIds = pendingApprovals.map(
-      (approval) => approval.toolCallId,
+    const approvalResults = buildFreshDenialApprovals(
+      pendingApprovals,
+      STALE_APPROVAL_RECOVERY_DENIAL_REASON,
     );
-    const approvalResults = recoveryRecord
-      ? recordedToolResults(recoveryRecord, pendingToolCallIds)
-      : buildFreshDenialApprovals(
-          pendingApprovals,
-          STALE_APPROVAL_RECOVERY_DENIAL_REASON,
-        );
     if (approvalResults.length === 0) {
       return null;
-    }
-    if (
-      recoveryRecord &&
-      allRecordedResults(recoveryRecord).some((result) =>
-        pendingToolCallIds.includes(result.tool_call_id),
-      )
-    ) {
-      runtime.pendingInterruptedResults = null;
-      runtime.pendingInterruptedContext = null;
-      runtime.pendingInterruptedToolCallIds = null;
     }
     try {
       const continuationInput = createTurnInputState([
@@ -490,7 +469,7 @@ export async function resolveStaleApprovals(
           background: true,
           workingDirectory: recoveryWorkingDirectory,
           preparedToolContext: preparedToolContext.preparedToolContext,
-          actingUserId: recoveryActingUserId ?? null,
+          actingUserId: null,
           ...(continuationInput.imageFailureModesByMessageOtid
             ? {
                 imageFailureModesByMessageOtid:
@@ -861,7 +840,7 @@ export async function sendApprovalContinuationWithRetry(
             throw new Error("Recovery ownership lost");
           }
           if (drainResult) {
-            return { kind: "terminal", drainResult };
+            return { kind: "terminal", drainResult, rejectedInput: true };
           }
           continue;
         }

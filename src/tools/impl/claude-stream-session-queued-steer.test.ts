@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { runWithRuntimeContext } from "@/runtime-context";
 import {
   __resetClaudeSessionsForTests,
   hasActiveClaudeTurn,
   runClaudeTurn,
   sendClaudeMessage,
+  stopClaudeSession,
 } from "./claude-stream-session";
 import {
   base,
@@ -156,4 +158,73 @@ describe("Claude follow-up input", () => {
       report: "original",
     });
   });
+});
+
+test("a stop wins over a late result and rejects an in-flight steer", async () => {
+  const fixture = trackedFixture();
+  const receipt = await sendClaudeMessage(
+    { ...options, prompt: "original" },
+    { createTransport: () => fixture.transport },
+  );
+  let stopped: Promise<boolean> | undefined;
+  fixture.stdin.once("data", () => {
+    stopped = stopClaudeSession(SESSION_ID);
+    fixture.echo(1);
+    fixture.emit({ type: "result", result: "late" });
+    fixture.finish({ exitCode: null, exitSignal: "SIGTERM" });
+  });
+  await expect(
+    sendClaudeMessage({ ...options, prompt: "next" }),
+  ).rejects.toThrow();
+  expect(await stopped).toBe(true);
+  expect(await receipt.completion).toMatchObject({
+    success: false,
+    error: "Stopped by parent",
+  });
+});
+
+test("a stop from onStarted cancels a pending launch before stdin opens", async () => {
+  const fixture = trackedFixture();
+  let stopping: Promise<boolean> | undefined;
+  const running = runClaudeTurn(
+    {
+      ...options,
+      prompt: "work",
+      onStarted(id) {
+        stopping = stopClaudeSession(id);
+      },
+    },
+    { createTransport: () => fixture.transport },
+  );
+  expect(await stopping).toBe(true);
+  expect(await running).toMatchObject({
+    success: false,
+    error: "Stopped by parent",
+  });
+  expect(fixture.writes).toHaveLength(0);
+});
+
+test("a restricted follow-up cannot inherit a running worker's bypass permissions", async () => {
+  const fixture = trackedFixture();
+  const receipt = await runWithRuntimeContext(
+    { permissionMode: "unrestricted", sessionSource: "headless" },
+    () =>
+      sendClaudeMessage(
+        { ...options, prompt: "work" },
+        {
+          createTransport: ({ args }) => {
+            expect(args).toContain("bypassPermissions");
+            return fixture.transport;
+          },
+        },
+      ),
+  );
+  await expect(
+    runWithRuntimeContext({ permissionMode: "standard" }, () =>
+      sendClaudeMessage({ ...options, prompt: "restricted" }),
+    ),
+  ).rejects.toThrow();
+  expect(fixture.writes).toHaveLength(1);
+  fixture.emit({ type: "result", result: "ok" });
+  expect((await receipt.completion)?.success).toBe(true);
 });

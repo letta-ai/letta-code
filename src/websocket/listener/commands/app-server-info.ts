@@ -6,10 +6,7 @@ import {
   type AppServerInfoResponseMessage,
 } from "@/types/app-server-info";
 import { getVersion } from "@/version";
-import {
-  supportsTurnRecoveryOwner,
-  usesSyncTurnRecovery,
-} from "@/websocket/listener/identity";
+import { supportsTurnRecoveryOwner } from "@/websocket/listener/identity";
 import { getActiveRuntime } from "@/websocket/listener/runtime";
 
 export interface AppServerInfoCommandContext {
@@ -48,8 +45,6 @@ export function buildAppServerInfoResponse(
       input_external_tools: true,
       ...(supportsTurnRecoveryOwner(getActiveRuntime()) && {
         turn_recovery_owner: true,
-      }),
-      ...(usesSyncTurnRecovery(getActiveRuntime()) && {
         sync_turn_recovery: true,
       }),
       runtime_tool_policy: true,

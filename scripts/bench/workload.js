@@ -249,11 +249,7 @@ export class Workload {
       for (const consumer of consumers) {
         const hold =
           !this.releaseConsumers &&
-          (stalled ||
-            (generation === 1 &&
-              (key?.startsWith("prime-") ||
-                (this.options.scenario === "crash-recovery" &&
-                  consumer.startsWith("audit-")))));
+          (stalled || (generation === 1 && key?.startsWith("prime-")));
         if (!this.oracle.get(key, scope)?.required?.has(consumer)) continue;
         const receipt = JSON.stringify([frame.idempotency_key, consumer]);
         if (hold) this.held.set(receipt, { frame, key, consumer });
@@ -276,7 +272,6 @@ export class Workload {
           for (let t = phase, n = 0; t < duration; t += period, n++) {
             const sequence = n;
             add(t, (at) => fn(at, sequence));
-            if (this.options.scenario === "crash-recovery") break;
           }
         };
         periodic(20_000, (at, n) => {

@@ -1,15 +1,11 @@
 import type { MessageCreate } from "@letta-ai/letta-client/resources/agents/agents";
 import type { ApprovalCreate } from "@letta-ai/letta-client/resources/agents/messages";
 import type WebSocket from "ws";
-import type {
-  ApprovalDecision,
-  ApprovalResult,
-} from "@/agent/approval-execution";
+import type { ApprovalResult } from "@/agent/approval-execution";
 import type { OriginatorIntentLog } from "@/agent/mcp-originator-authority";
 import type { AttributedMessageCreate } from "@/agent/message-attribution";
 import type { SkillSource } from "@/agent/skill-sources";
 import type { ContextTracker } from "@/cli/helpers/context-tracker";
-import type { ApprovalRequest } from "@/cli/helpers/stream";
 import type { CronOccurrenceLog } from "@/cron/cron-fire";
 import type { ModAdapter } from "@/mods/mod-adapter";
 import type {
@@ -24,8 +20,6 @@ import type { RuntimeExecutionSettings } from "@/runtime-execution-settings";
 import type { TurnToolSelection } from "@/tools/tool-policy";
 import type { ToolsetName, ToolsetPreference } from "@/tools/toolset";
 import type { AppServerProtocolCommand } from "@/types/app-server-protocol";
-import type { TurnRecoveryOwner } from "@/types/input-command";
-import type { UsageStatistics } from "@/types/protocol";
 import type {
   ApprovalResponseBody,
   AvailableSkillSummary,
@@ -36,6 +30,7 @@ import type {
   RuntimeScope,
   StopReasonType,
   TeleportContinuation,
+  TurnFinishedMessage,
 } from "@/types/protocol_v2";
 import type {
   ServiceCommandRequest,
@@ -102,6 +97,7 @@ export interface StartListenerOptions {
 export type SyncReplayOptions = {
   recoverApprovals?: boolean;
   resumeInterruptedTurn?: boolean;
+  terminalConsumerId?: string;
   externalTools?: InlineExternalTools;
   forceDeviceStatus?: boolean;
   onStatusChange?: StartListenerOptions["onStatusChange"];
@@ -109,7 +105,6 @@ export type SyncReplayOptions = {
 };
 
 export interface IncomingMessage extends TurnToolSelection {
-  recoveryOwner?: TurnRecoveryOwner;
   cronOccurrenceIds?: string[];
   receivedAt?: number;
   [inputRequestId]?: string;
@@ -129,7 +124,7 @@ export interface IncomingMessage extends TurnToolSelection {
   >;
   actingUserId?: string;
   suppressActingUserFallback?: boolean;
-  durableInputIdentities?: readonly InputIdentity[];
+  inputIdentities?: readonly InputIdentity[];
   terminalConsumerIds?: readonly string[];
   mcpOriginatorSuperRunId?: string;
   mcpOriginatorTokenPresent?: boolean;
@@ -173,7 +168,6 @@ export type PendingTeleport = {
   readyAt?: number;
   error?: string;
   continuation?: TeleportContinuation;
-  interruptedRevision?: string;
 };
 
 export interface ModeChangePayload {
@@ -208,20 +202,6 @@ export type PendingApprovalResolver = {
   controlRequest?: ControlRequest;
 };
 
-export type RecoveredApprovalState = {
-  agentId: string;
-  conversationId: string;
-  actingUserId?: string;
-  autoDecisions?: ApprovalDecision[];
-  allApprovals?: ApprovalRequest[];
-  durableInputIdentities?: readonly InputIdentity[];
-  terminalConsumerIds?: readonly string[];
-  interruptedRevision?: string;
-  recoveryLineageId?: string;
-  recoveryRevisionToken?: string;
-  recoveryUsesIndependentSuccessor?: boolean;
-};
-
 export type AcceptedInputDisposition = "started" | "queued";
 
 export type InputIdentityDomain = "input" | "teleport";
@@ -231,106 +211,33 @@ export type InputIdentity = {
   readonly id: string;
 };
 
-export type DurableQueuedInput = {
-  scope: {
-    agentId: string | null;
-    conversationId: string;
-  };
-  identity: InputIdentity;
-  incoming: IncomingMessage;
-  actingUserId?: string;
-};
-
-export type DurablePreparedInputTerminal = {
-  preparedAt?: number;
-  preparationSequence?: number;
-  inputDispositionKeys?: string[];
-  publicationClaimed?: true;
-  persistWithoutConsumers?: true;
-  suppressConsumerPublication?: true;
-  scope: { agentId: string | null; conversationId: string };
-  message: {
-    type: "turn_finished";
-    turn_id: string;
-    stop_reason: StopReasonType;
-    terminal_consumer_ids?: string[];
-    run_id?: string;
-    error?: string;
-    usage?: UsageStatistics;
-  };
-  owner: {
-    connectionId: string | null;
-    canRotate: boolean;
-    lineageId: string | null;
-    terminalIdentity?: string;
-    interruptedRevision?: string;
-    recoveryLineageId?: string;
-    interruptedAuthorityRevision?: string;
-    preparationSequence?: number;
-  };
-};
-
-export type InterruptedTerminalAuthority = {
-  interruptedRevision: string;
-  authorityRevision: string;
-  recoveryAuthorityBaseRevision?: string;
-  recoveryLineageId?: string;
-  terminalIdentity?: string;
-  preparationSequence?: number;
-  publicationClaimed?: true;
-};
-
 export type AcceptedInputDispositionEntry = {
   disposition: AcceptedInputDisposition | null;
   acceptedAt: number;
   expiresAt: number;
   runtimeKey: string;
   generation: number;
-  queuedInput?: DurableQueuedInput;
-  replayCompleted?: true;
-  preparedTerminal?: DurablePreparedInputTerminal;
-  legacyAuthorityQuarantine?: {
-    scope: { agentId: string | null; conversationId: string };
-    recoveryLineageId: string;
-    interruptedRevision: string;
-    expiresAt: number;
+  queuedInput?: {
+    incoming: Pick<
+      IncomingMessage,
+      "terminalConsumerIds" | "mcpOriginatorSuperRunId"
+    >;
   };
-  completedTerminalRevision?: string;
-  completedTerminalAuthority?: InterruptedTerminalAuthority;
-};
-
-export type ActiveRecoveryClaim = {
-  readonly connectionId: string;
-  readonly connectionGeneration: string;
-  readonly owned: boolean;
-  release(): Promise<void>;
-  revoke(): void;
-  abandon(): void;
+  replayCompleted?: true;
 };
 
 export type AcceptedInputDispositionLedger = {
-  explicitStorage?: boolean;
-  journal?: import("./state/journal-input-ledger").JournalInputLedger;
   entries: Map<string, AcceptedInputDispositionEntry>;
   scopeCounts: Map<string, number>;
-  quarantinedCount: number;
   expiryQueue: Array<{ key: string; expiresAt: number; generation: number }>;
   expiryQueueHead: number;
   nextGeneration: number;
-  abandonedReservations: Map<
-    string,
-    { generation: number; token: string | undefined }
-  >;
-  persistentPath: string | null;
 };
 
 export type InputDispositionReservation = {
   key: string;
   generation: number;
   runtimeKey: string;
-  token?: string;
-  ownerPid?: number;
-  ownerProcessStart?: string | null;
 };
 
 export type StartupIngressOwner = {
@@ -372,7 +279,6 @@ export type ConversationRuntime = {
   turnLifecycle: TurnLifecycle;
   messageQueue: Promise<void>;
   pendingApprovalResolvers: Map<string, PendingApprovalResolver>;
-  recoveredApprovalState: RecoveredApprovalState | null;
   expectedTeleportId: string | null;
   expectedTeleportExpiresAt: number | null;
   readonly lastStopReason: StopReasonType | null;
@@ -439,9 +345,6 @@ export type ListenerConnectionState = {
   cancellation: AbortController;
   initialized: boolean;
   ingressReady: boolean;
-  prepareIngressScope?: (
-    scope: RuntimeScope<string | null> | null,
-  ) => (() => Promise<void>) | undefined;
   startupReady: Promise<void>;
   resolveStartupReady: () => void;
   subscriptions: Set<string>;
@@ -449,8 +352,23 @@ export type ListenerConnectionState = {
   options: StartListenerOptions;
 };
 
+export type ReplayableTurnFinished = Omit<
+  TurnFinishedMessage,
+  "runtime" | "event_seq" | "emitted_at" | "idempotency_key"
+>;
+export type PendingTurnTerminal = {
+  message: ReplayableTurnFinished;
+  scope: string;
+  owner: {
+    connectionId: string;
+    lineageId?: string | null;
+  };
+  pending: Set<string>;
+  deliveredTo?: AbortSignal;
+  inFlight?: AbortSignal;
+};
+
 export type ListenerRuntime = {
-  journalCronOccurrences?: CronOccurrenceLog<CronTurnStart>;
   waitForCronProjection?: (ids: readonly string[]) => Promise<void>;
   cronOccurrences?: {
     started: CronOccurrenceLog<CronTurnStart>["started"];
@@ -484,23 +402,7 @@ export type ListenerRuntime = {
   externalToolNotificationBarrierByConversation: Map<string, Promise<void>>;
   processServicesReady: Promise<void> | null;
   processServicesReadyGeneration: number | null;
-  scheduleRecordedRecovery?: (scope?: {
-    agentId: string | null;
-    conversationId: string;
-  }) => void;
-  promotePreparedInputTerminals?: (scope?: {
-    agentId: string | null;
-    conversationId: string;
-  }) => number;
-  restoreDurableQueuedInputs?: (scope?: {
-    agentId: string | null;
-    conversationId: string;
-  }) => number | Promise<number>;
   scheduleRestoredQueuePumps?: (scopeKey?: string) => void;
-  durableQueueRestoreScheduled?: boolean;
-  durableQueueRestoreRerunRequested?: boolean;
-  durableQueueRestoreTimer?: ReturnType<typeof setTimeout>;
-  durableQueueRestoreFailures?: number;
   serviceCommandHandler:
     | ((command: ServiceCommandRequest) => Promise<ServiceCommandResponse>)
     | null;
@@ -533,7 +435,7 @@ export type ListenerRuntime = {
   connectionName: string | null;
   conversationRuntimes: Map<string, ConversationRuntime>;
   acceptedInputDispositionLedger: AcceptedInputDispositionLedger;
-  activeRecoveryClaims?: Set<ActiveRecoveryClaim>;
+  pendingTurnTerminals: Map<string, PendingTurnTerminal>;
   pendingStartupFramesByLineage: Map<string, StartupFrameHandoff>;
   startupGenerationByLineage: Map<string, number>;
   clientMessageIdsByRunIdByConversation?: Map<string, Map<string, string[]>>;

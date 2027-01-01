@@ -1,11 +1,9 @@
 import {
   type ApiRequestConfig,
-  ApiRequestError,
   apiRequest,
   getApiRequestConfig,
 } from "@/backend/api/request";
 import { resolveBackendMode } from "@/backend/backend-mode";
-import { MIN_VAULT_SECRET_LENGTH } from "@/tools/secret-substitution";
 import { debugWarn } from "@/utils/debug";
 import {
   compactTracePayload,
@@ -24,21 +22,23 @@ export type ExternalTraceContext = Omit<
   "worker_session_id"
 > & { actingUserId?: string | null; secretValues?: string[] };
 
-const sessionScopes = new Map<string, ExternalTraceScope>();
+const taskUpdates = new Map<
+  string,
+  (context: ExternalTraceContext | undefined) => void
+>();
 export function updateExternalTraceTask(
   sessionId: string,
   context: ExternalTraceContext | undefined,
 ): void {
-  const scope = sessionScopes.get(sessionId);
-  if (
-    scope &&
-    context &&
-    scope.parent_agent_id === context.parent_agent_id &&
-    scope.parent_conversation_id === context.parent_conversation_id
-  ) {
-    scope.task_id = context.task_id;
-    scope.task_description = context.task_description;
-  }
+  taskUpdates.get(sessionId)?.(context);
+}
+
+function actingUser(context: ExternalTraceContext) {
+  const user =
+    context.actingUserId === undefined
+      ? process.env.LETTA_ACTING_USER_ID
+      : context.actingUserId;
+  return user?.trim() || null;
 }
 
 interface TraceSessionDependencies {
@@ -92,27 +92,6 @@ function legacyTraceRow(
   };
 }
 
-function describeUploadError(error: unknown, secrets: string[]): string {
-  if (!(error instanceof Error)) return "error=unknown";
-  if (!(error instanceof ApiRequestError)) return `error=${error.name}`;
-  let detail = error.responseText;
-  try {
-    const parsed = JSON.parse(detail) as Record<string, unknown>;
-    const field = parsed.detail ?? parsed.message ?? parsed.error;
-    detail = typeof field === "string" ? field : JSON.stringify(field ?? "");
-  } catch {}
-  const forms = secrets
-    .filter((secret) => secret.length >= MIN_VAULT_SECRET_LENGTH)
-    .flatMap((secret) => [secret, JSON.stringify(secret).slice(1, -1)])
-    .sort((left, right) => right.length - left.length);
-  for (const secret of forms) detail = detail.split(secret).join("[redacted]");
-  detail = detail.replace(/\s+/g, " ").trim();
-  if (detail.length > 200) detail = `${detail.slice(0, 200)}…`;
-  return detail
-    ? `status=${error.status} message=${JSON.stringify(detail)}`
-    : `status=${error.status}`;
-}
-
 const productionDependencies: TraceSessionDependencies = {
   getConfig: getApiRequestConfig,
   async upload(rows, config, context) {
@@ -155,7 +134,11 @@ export async function createTraceSession(
       return undefined;
     const { actingUserId: _actingUserId, secretValues = [], ...ids } = context;
     const scope = { ...ids, worker_session_id: workerSessionId };
-    sessionScopes.set(workerSessionId, scope);
+    const owner = { ...ids, actingUserId: actingUser(context) };
+    const allowed = () =>
+      resolveBackendMode() === "api" &&
+      traceCaptureEnabled(env, config.baseUrl, config.apiKey) &&
+      traceCaptureEnabled(process.env, config.baseUrl, config.apiKey);
     const queue: {
       row: ExternalTraceRow;
       delta?: { baseId: string; fallbackJson: string };
@@ -175,9 +158,7 @@ export async function createTraceSession(
       if (draining) return draining;
       draining = (async () => {
         while (queue.length) {
-          if (
-            !traceCaptureEnabled(process.env, config.baseUrl, config.apiKey)
-          ) {
+          if (!allowed()) {
             queue.length = 0;
             bytes = 0;
             break;
@@ -231,7 +212,18 @@ export async function createTraceSession(
           let retries = 0;
           while (true) {
             try {
-              await deps.upload(uploadRows, config, context);
+              const current = await deps.getConfig({
+                signal: AbortSignal.timeout(5000),
+              });
+              if (
+                !allowed() ||
+                current.baseUrl !== config.baseUrl ||
+                current.apiKey !== config.apiKey
+              ) {
+                stopCollecting();
+                break;
+              }
+              await deps.upload(uploadRows, config, owner);
               success = true;
               break;
             } catch (error) {
@@ -277,7 +269,7 @@ export async function createTraceSession(
               if (denied || Date.now() - lastWarnAt >= WARN_INTERVAL_MS) {
                 lastWarnAt = Date.now();
                 warn(
-                  `External trace upload failed: ${describeUploadError(error, secrets)} rows=${batch.length} harness=${harness} conversation=${context.parent_conversation_id}`,
+                  `External trace upload failed: status=${status ?? "unknown"} retries=${retries} rows=${batch.length} harness=${harness} conversation=${context.parent_conversation_id}`,
                 );
               }
               break;
@@ -310,17 +302,42 @@ export async function createTraceSession(
         .filter(([key]) => /token|secret|password|api[_-]?key/i.test(key))
         .map(([, value]) => value ?? ""),
     ];
+    let scopeValid = true;
+    const updateTask = (next: ExternalTraceContext | undefined) => {
+      if (
+        !next ||
+        next.parent_agent_id !== scope.parent_agent_id ||
+        next.parent_conversation_id !== scope.parent_conversation_id ||
+        actingUser(next) !== owner.actingUserId ||
+        !allowed()
+      ) {
+        scopeValid = false;
+        return;
+      }
+      scope.task_id = next.task_id;
+      scope.task_description = next.task_description;
+      for (const secret of next.secretValues ?? []) {
+        if (!secrets.includes(secret)) secrets.push(secret);
+      }
+    };
+    let dropped = 0;
+    const drop = (cause: string) => {
+      dropped++;
+      if (Date.now() - lastWarnAt >= WARN_INTERVAL_MS) {
+        lastWarnAt = Date.now();
+        warn(
+          `External trace dropped: cause=${cause} total=${dropped} harness=${harness}`,
+        );
+      }
+    };
     const proxy = await startTraceProxy({
       upstream,
       harness,
       scope,
       secrets,
+      canCapture: () => scopeValid && !stopped && allowed(),
       emit: (row, delta) => {
-        if (
-          stopped ||
-          !traceCaptureEnabled(process.env, config.baseUrl, config.apiKey)
-        )
-          return;
+        if (stopped || !allowed()) return;
         let rowBytes = Buffer.byteLength(JSON.stringify(row));
         if (
           rowBytes + TRACE_BATCH_ENVELOPE_BYTES > MAX_TRACE_INGEST_BYTES &&
@@ -337,7 +354,7 @@ export async function createTraceSession(
           (isLargeTraceRow(candidate)
             ? MAX_TRACE_INGEST_BYTES
             : MAX_TRACE_BATCH_BYTES);
-        if (!fitsBatch(row, rowBytes)) return;
+        if (!fitsBatch(row, rowBytes)) return drop("row_size");
         if (delta) {
           const fallbackRow = {
             ...row,
@@ -350,30 +367,31 @@ export async function createTraceSession(
               Buffer.byteLength(JSON.stringify(fallbackRow)),
             )
           )
-            return;
+            return drop("fallback_size");
         }
         const size =
           rowBytes + (delta ? Buffer.byteLength(delta.fallbackJson) : 0);
-        if (bytes + size > 64 * 1024 * 1024) return;
+        if (bytes + size > 64 * 1024 * 1024) return drop("queue_full");
         queue.push({ row, delta, size });
         bytes += size;
         if (queue.length >= 10) void flush();
       },
     });
+    taskUpdates.set(workerSessionId, updateTask);
     const timer = setInterval(() => void flush(), 2000);
     timer.unref();
     return {
       url: proxy.url,
       baseUrl: config.baseUrl,
       setSessionId: (id: string) => {
-        if (sessionScopes.get(scope.worker_session_id) === scope)
-          sessionScopes.delete(scope.worker_session_id);
+        if (taskUpdates.get(scope.worker_session_id) === updateTask)
+          taskUpdates.delete(scope.worker_session_id);
         scope.worker_session_id = id;
-        sessionScopes.set(id, scope);
+        taskUpdates.set(id, updateTask);
       },
       close: async () => {
-        if (sessionScopes.get(scope.worker_session_id) === scope)
-          sessionScopes.delete(scope.worker_session_id);
+        if (taskUpdates.get(scope.worker_session_id) === updateTask)
+          taskUpdates.delete(scope.worker_session_id);
         await proxy.close();
         stopCollecting();
         await flush();

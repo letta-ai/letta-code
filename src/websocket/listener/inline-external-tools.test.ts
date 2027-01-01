@@ -18,7 +18,6 @@ import type {
 } from "@/types/protocol_v2";
 import { type AppServerHandle, startAppServer } from "@/websocket/app-server";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
-import { createInterruptedTurnStore } from "./interrupted-turn-record";
 import { getActiveRuntime } from "./runtime";
 
 function tools(name: string, hash = "v1"): InlineExternalTools {
@@ -116,11 +115,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  const store =
-    getActiveRuntime()?.acceptedInputDispositionLedger.journal?.store;
   client?.close();
   await server?.close();
-  await store?.close();
   __testSetBackend(null);
   await settingsManager.reset();
   for (const [name, value] of previous) {
@@ -245,60 +241,6 @@ test("a warm runtime reuses equal hashes, replaces or clears changed ones, and f
   ]);
 });
 
-test("resuming an interrupted approval uses the inline tool and carries it into the continuation", async () => {
-  const runtime = await conversation();
-  issue.set(runtime.conversation_id, "lookup_resume");
-  await client.info();
-  const stream = await backend.createConversationMessageStream(
-    runtime.conversation_id,
-    {
-      messages: [{ role: "user", content: "Look up a record" }],
-      streaming: true,
-    },
-  );
-  await Array.fromAsync(stream);
-  createInterruptedTurnStore().write({
-    agentId,
-    conversationId: runtime.conversation_id,
-    workingDirectory: home.path,
-    runId: null,
-    toolCallIds: ["call-lookup_resume"],
-    unstartedToolCallIds: ["call-lookup_resume"],
-    results: [],
-    requestOtid: crypto.randomUUID(),
-  });
-  const done = new Promise<void>((resolve) => {
-    const off = client.onMessage((message) => {
-      if (
-        message.type === "update_loop_status" &&
-        message.runtime.conversation_id === runtime.conversation_id &&
-        message.loop_status.status === "WAITING_ON_INPUT"
-      ) {
-        off();
-        resolve();
-      }
-    });
-  });
-  expect(
-    (
-      await client.sync({
-        runtime,
-        resume_interrupted_turn: true,
-        external_tools: tools("lookup_resume"),
-      })
-    ).success,
-  ).toBe(true);
-  await done;
-  expect(calls.map((call) => call.tool_call_id)).toEqual([
-    "call-lookup_resume",
-  ]);
-  expect(sentTools(runtime)).toEqual([[], ["lookup_resume"]]);
-  const body = requests.at(-1)?.body;
-  expect(body?.messages).toMatchObject([
-    { type: "approval", approvals: [{ tool_return: "result-lookup_resume" }] },
-  ]);
-});
-
 test("another connection's runtime policy cannot restrict an inline turn", async () => {
   const runtime = await conversation();
   const other = await new AppServerClient({
@@ -331,7 +273,7 @@ test("another connection's runtime policy cannot restrict an inline turn", async
   }
 });
 
-test("inline sync declines when autonomous recovery already owns the turn", async () => {
+test("inline sync declines when another resume already owns the turn", async () => {
   const runtime = await conversation();
   await client.info();
   const listener = getActiveRuntime();

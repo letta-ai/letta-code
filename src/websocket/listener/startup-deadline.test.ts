@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
-import { channel } from "node:diagnostics_channel";
-import { mkdtemp } from "node:fs/promises";
+import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -13,10 +13,7 @@ import {
   stopListenerClient,
 } from "@/websocket/listen-client";
 import { getOrCreateScopedRuntime } from "@/websocket/listener/conversation-runtime";
-import { createInterruptedTurnStore } from "@/websocket/listener/interrupted-turn-record";
 import { getActiveRuntime } from "@/websocket/listener/runtime";
-import * as format from "@/websocket/listener/state/listener-format";
-import { withNamespaceLease } from "@/websocket/listener/state/listener-format";
 
 type ListenerSettings = Awaited<
   ReturnType<typeof settingsManager.getSettingsWithSecureTokens>
@@ -122,7 +119,7 @@ afterEach(async () => {
 });
 
 test(
-  "a hung scope recovery leaves the replacement socket ready",
+  "legacy journal state does not block startup or cause autonomous replay",
   async () => {
     const logs: string[] = [];
     const requests: string[] = [];
@@ -150,6 +147,22 @@ test(
     );
     process.env.LETTA_BASE_URL = `http://127.0.0.1:${(backend.address() as AddressInfo).port}`;
     const onError = mock((_error: Error) => {});
+    process.env.LETTA_CONFIG_DIR = testHome;
+    process.env.LETTA_LISTENER_STATE_JOURNAL = "1";
+    const namespace = join(
+      testHome,
+      "state",
+      createHash("sha256")
+        .update(process.env.LETTA_BASE_URL)
+        .digest("hex")
+        .slice(0, 24),
+    );
+    await mkdir(join(namespace, "listener-journal"), { recursive: true });
+    const selector = join(namespace, "listener-format");
+    await writeFile(
+      selector,
+      JSON.stringify({ format: "journal", generation: "old" }),
+    );
     try {
       await startListenerClient({
         connectionId: "conn-recovery",
@@ -169,24 +182,16 @@ test(
         () => readyCount === 1,
         "initial connection never became ready",
       );
-      createInterruptedTurnStore().write({
-        agentId: "agent-1",
-        conversationId: "conv-1",
-        runId: "run-1",
-        toolCallIds: ["call-1"],
-        results: [],
-        requestOtid: "request-1",
-        workingDirectory: testHome,
-      });
       serverSockets[0]?.terminate();
       await waitFor(
         () => readyCount === 2,
         "listener never became ready after a stalled reconnect",
       );
-      await waitFor(
-        () => requests.includes("GET /v1/conversations/conv-1"),
-        "background recovery never visited the dormant scope",
-      );
+      expect(JSON.parse(await readFile(selector, "utf8"))).toEqual({
+        format: "journal",
+        generation: "old",
+      });
+      expect(requests.some((url) => url.includes("/conv-1"))).toBe(false);
       await Bun.sleep(150);
       expect(logs).not.toContain(
         "Listener startup did not finish within 100ms; reconnecting",
@@ -202,111 +207,6 @@ test(
   },
   { timeout: 20_000 },
 );
-
-test("waiting for a local format lease cannot trigger a remote socket reconnect", async () => {
-  const root = join(testHome, "config");
-  const serverUrl = "http://127.0.0.1:1";
-  process.env.LETTA_CONFIG_DIR = root;
-  process.env.LETTA_BASE_URL = serverUrl;
-  process.env.LETTA_LISTENER_STATE_JOURNAL = "1";
-  const held = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  let leaseDirectory: string;
-  const owner = withNamespaceLease(root, serverUrl, async (ns) => {
-    leaseDirectory = join(ns.directory, "listener-format-owners");
-    held.resolve();
-    await release.promise;
-  });
-  await Promise.race([held.promise, owner]);
-  let ready = false;
-  const contention = channel("letta.listener.lease.wait");
-  let firstWait: number | undefined;
-  const observed = Promise.withResolvers<void>();
-  const onWait = (path: unknown) => {
-    if (path !== leaseDirectory) return;
-    firstWait ??= performance.now();
-    if (
-      performance.now() - firstWait >=
-      Number(process.env.LETTA_LISTENER_STARTUP_DEADLINE_MS)
-    )
-      observed.resolve();
-  };
-  contention.subscribe(onWait);
-  const starting = startListenerClient({
-    connectionId: "format-wait",
-    wsUrl,
-    deviceId: "device-id",
-    connectionName: "listener-name",
-    onConnected() {},
-    onDisconnected() {},
-    onError: mock(() => {}),
-    onConnectionReady: async () => {
-      ready = true;
-    },
-  });
-  try {
-    await Promise.race([
-      observed.promise,
-      starting.then(() => {
-        throw new Error(
-          "Listener returned before the blocked lease was observed",
-        );
-      }),
-    ]);
-    expect(serverSockets).toHaveLength(0);
-  } finally {
-    contention.unsubscribe(onWait);
-    release.resolve();
-    await owner;
-    await starting;
-  }
-  await waitFor(
-    () => ready,
-    "listener did not become ready after format handoff",
-  );
-  expect(serverSockets).toHaveLength(1);
-});
-
-test("flag-off startup waits for transient selector access before connecting", async () => {
-  process.env.NODE_ENV = "production";
-  process.env.LETTA_CONFIG_DIR = testHome;
-  process.env.LETTA_LISTENER_STARTUP_DEADLINE_MS = "2000";
-  delete process.env.LETTA_LISTENER_STATE_JOURNAL;
-  const original = format.pathInfo;
-  const errors = ["EACCES", "EPERM", "EBUSY"];
-  const probe = spyOn(format, "pathInfo").mockImplementation(async (path) => {
-    if (path.endsWith("listener-format")) {
-      const code = errors.shift();
-      if (code) {
-        expect(serverSockets).toHaveLength(0);
-        throw Object.assign(new Error(code), { code });
-      }
-    }
-    return original(path);
-  });
-  let ready = false;
-  try {
-    await startListenerClient({
-      connectionId: "selector-wait",
-      wsUrl,
-      deviceId: "device-id",
-      connectionName: "listener-name",
-      onConnected() {},
-      onDisconnected() {},
-      onError(error) {
-        throw error;
-      },
-      onConnectionReady: async () => {
-        ready = true;
-      },
-    });
-    await waitFor(() => ready, "startup never recovered selector access");
-    expect(errors).toHaveLength(0);
-    expect(serverSockets).toHaveLength(1);
-  } finally {
-    probe.mockRestore();
-  }
-});
 
 test("a terminal 1008 reconnects with the journal disabled while the old turn is draining", async () => {
   process.env.NODE_ENV = "production";
@@ -332,7 +232,6 @@ test("a terminal 1008 reconnects with the journal disabled while the old turn is
   );
   const listener = getActiveRuntime();
   if (!listener) throw new Error("Missing listener");
-  expect(listener.acceptedInputDispositionLedger.persistentPath).toBeTruthy();
   const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
   runtime.turnLifecycle.begin({
     origin: "message",

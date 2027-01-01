@@ -11,8 +11,8 @@ import {
 } from "@/agent/context";
 import { getActiveMemoryDirectory } from "@/agent/memory-runtime";
 import { loadPreloadedSkills } from "@/agent/preloaded-skills";
+import { INTERRUPT_RECOVERY_ALERT } from "@/agent/prompt-assets";
 import { lookupDetachedConversationParent } from "@/agent/subagents/ephemeral-subagent";
-import { buildInterruptRecoveryMessage } from "@/agent/turn-recovery-policy";
 import { getBackend } from "@/backend";
 import type { Line } from "@/cli/helpers/accumulator";
 import { syncConversationReminderState } from "@/reminders/delivered-reminders";
@@ -102,8 +102,13 @@ export function consumeTurnRecoveryInput(
     : undefined;
   const consumed = consumeInterruptQueue(runtime, agentId, conversationId);
   if (consumed) messagesToSend.push(consumed.approvalMessage);
-  const alert = buildInterruptRecoveryMessage(cause);
-  if (alert) messagesToSend.push(alert);
+  if (cause === "explicit_user") {
+    messagesToSend.push({
+      role: "user",
+      content: INTERRUPT_RECOVERY_ALERT,
+      otid: crypto.randomUUID(),
+    });
+  }
   return {
     messagesToSend,
     queuedInterruptedToolCallIds: consumed?.interruptedToolCallIds ?? [],

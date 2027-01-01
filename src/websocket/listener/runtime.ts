@@ -10,7 +10,6 @@ import {
   OwnedMessageQueue,
 } from "./connection-owners";
 import { getWorkingDirectoryScopeKey } from "./cwd";
-import { cancelFailedTeleportCleanup } from "./failed-teleport-cleanup";
 import {
   getConversationRuntimeKey,
   normalizeConversationId,
@@ -23,7 +22,6 @@ import { TurnLifecycle } from "./turn-lifecycle";
 import type {
   ConversationRuntime,
   ListenerRuntime,
-  RecoveredApprovalState,
   StartListenerOptions,
 } from "./types";
 
@@ -69,15 +67,7 @@ export function safeEmitWsEvent(
 }
 
 function clearListenerRetryTimers(runtime: ListenerRuntime): void {
-  if (runtime.durableQueueRestoreTimer) {
-    clearTimeout(runtime.durableQueueRestoreTimer);
-    runtime.durableQueueRestoreTimer = undefined;
-  }
-  runtime.durableQueueRestoreScheduled = false;
-  runtime.durableQueueRestoreRerunRequested = false;
-  runtime.durableQueueRestoreFailures = 0;
   runtime.scheduleRestoredQueuePumps = undefined;
-  cancelFailedTeleportCleanup(runtime);
 }
 
 export function clearRuntimeTimers(runtime: ListenerRuntime): void {
@@ -174,7 +164,7 @@ function cancelWorktreeWatcherIdleStop(
   }
 }
 
-export async function withRecordedRecovery(
+export async function withSyncRecovery(
   runtime: ConversationRuntime,
   recover: (owner: symbol) => Promise<boolean>,
 ): Promise<boolean> {
@@ -203,7 +193,6 @@ function requestIdleRuntime(runtime: ConversationRuntime): IdleRuntime | null {
     runtime.pendingTurns > 0 ||
     runtime.pendingApprovalResolvers.size > 0 ||
     runtime.pendingApprovalBatchByToolCallId.size > 0 ||
-    runtime.recoveredApprovalState !== null ||
     runtime.pendingInterruptedResults !== null ||
     runtime.pendingInterruptedContext !== null ||
     (runtime.pendingInterruptedToolCallIds?.length ?? 0) > 0 ||
@@ -353,7 +342,6 @@ export function createConversationRuntime(
     turnLifecycle,
     messageQueue: Promise.resolve(),
     pendingApprovalResolvers: new OwnedApprovals(() => conversationRuntime),
-    recoveredApprovalState: null,
     expectedTeleportId: null,
     expectedTeleportExpiresAt: null,
     get lastStopReason() {
@@ -443,13 +431,6 @@ export function getOrCreateConversationRuntime(
   );
 }
 
-export function clearRecoveredApprovalState(
-  runtime: ConversationRuntime,
-): void {
-  runtime.recoveredApprovalState = null;
-  evictConversationRuntimeIfIdle(runtime);
-}
-
 export function invalidateExternalToolNotifications(
   runtime: ConversationRuntime,
 ): void {
@@ -490,66 +471,6 @@ export function clearConversationRuntimeState(
   runtime.pendingTurns = 0;
   runtime.queuePumpActive = false;
   runtime.queuePumpScheduled = false;
-}
-
-export function getRecoveredApprovalStateForScope(
-  runtime: ListenerRuntime,
-  params?: {
-    agent_id?: string | null;
-    conversation_id?: string | null;
-  },
-): RecoveredApprovalState | null {
-  const scopedAgentId = resolveScopedAgentId(runtime, params);
-  if (!scopedAgentId) {
-    return null;
-  }
-  const scopedConversationId = resolveScopedConversationId(runtime, params);
-  const conversationRuntime = getConversationRuntime(
-    runtime,
-    scopedAgentId,
-    scopedConversationId,
-  );
-  const recovered = conversationRuntime?.recoveredApprovalState;
-  if (!recovered) {
-    return null;
-  }
-  return recovered.agentId === scopedAgentId &&
-    recovered.conversationId === scopedConversationId
-    ? recovered
-    : null;
-}
-
-export function clearRecoveredApprovalStateForScope(
-  runtime: ListenerRuntime,
-  params?: {
-    agent_id?: string | null;
-    conversation_id?: string | null;
-  },
-): void {
-  const scopedAgentId = resolveScopedAgentId(runtime, params);
-  if (!scopedAgentId) {
-    return;
-  }
-  const scopedConversationId = resolveScopedConversationId(runtime, params);
-  const conversationRuntime = getConversationRuntime(
-    runtime,
-    scopedAgentId,
-    scopedConversationId,
-  );
-  if (conversationRuntime?.recoveredApprovalState) {
-    clearRecoveredApprovalState(conversationRuntime);
-  }
-}
-
-export function clearRecoveredApprovalStateUnlessRetained(
-  runtime: ConversationRuntime,
-  retain: boolean,
-): void {
-  if (retain) return;
-  clearRecoveredApprovalStateForScope(runtime.listener, {
-    agent_id: runtime.agentId,
-    conversation_id: runtime.conversationId,
-  });
 }
 
 export function getPendingControlRequests(

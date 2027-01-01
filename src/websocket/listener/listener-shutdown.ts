@@ -1,14 +1,11 @@
 import { clearMcpOriginatorTokens } from "@/agent/mcp-originator-tokens";
 import { retireFiniteMonitors } from "@/tools/impl/monitor";
-import { closeInputJournal } from "@/websocket/listener/state/input-journal-runtime";
 import { rejectPendingApprovalResolvers } from "./approval";
 import { disposeBrowserDeviceMcpOAuthOperationsForRuntime } from "./commands/browser-device-mcp-oauth";
 import { closeListenerRuntimeConnections } from "./connection-lifecycle";
-import { clearPreparedTerminalPromotionTimers } from "./conversation-runtime";
 import { rejectPendingExternalToolCalls } from "./external-tools";
 import { disposeListenerModAdapter } from "./mod-adapter";
 import { invalidateProcessServices } from "./process-services";
-import { revokeRecoveryClaims } from "./recovery-ownership";
 import {
   clearConversationRuntimeState,
   getConversationRuntimeKey,
@@ -23,11 +20,8 @@ export function stopRuntime(
   suppressCallbacks: boolean,
 ): void {
   runtime.intentionallyClosed = true;
-  closeInputJournal(runtime);
   clearMcpOriginatorTokens();
   disposeBrowserDeviceMcpOAuthOperationsForRuntime(runtime);
-  clearPreparedTerminalPromotionTimers(runtime);
-  revokeRecoveryClaims(runtime);
   notifyStreamObserversRuntimeStopped(runtime);
   disposeListenerModAdapter(runtime);
   rejectPendingExternalToolCalls(runtime, "Listener runtime stopped");

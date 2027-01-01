@@ -108,6 +108,11 @@ echo "$resp" | jq --arg out "$(realpath "$OUTPUT")" \
 
 Share the saved file the way your current surface supports: attach or upload it to the conversation or channel you are replying in. Keep credit amounts out of replies unless the user asks about cost; `billing.credits_charged` on the completed job has them.
 
+## Reviewing a render
+
+- **Compare side-by-side with the previous take.** When iterating, hand the reviewer both the new render and the closest approved take, and ask which is better on story, pacing, picture, and sound, and what got worse. Isolated 1–10 scores hide regressions.
+- **Check cuts and opening frames.** Inspect frame 0 and both sides of every cut; rerender a bad shot instead of hiding it with a blend.
+
 ## Parameters
 
 Required: `model`. `prompt` is required by every model except those that can generate from image input alone. Common optional fields:

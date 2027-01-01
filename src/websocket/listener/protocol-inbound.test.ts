@@ -73,6 +73,20 @@ describe("input protocol-inbound validators", () => {
       expect(parse(invalid)?.type).toBe("__invalid_input");
   });
 
+  test("only explicit resume accepts a valid terminal consumer", () => {
+    const sync = {
+      type: "sync",
+      runtime: { agent_id: "agent-1", conversation_id: "conv-1" },
+      terminal_consumer_id: "consumer-1",
+    };
+    const parse = (command: unknown) =>
+      parseServerMessage(Buffer.from(JSON.stringify(command)));
+    expect(parse(sync)).toBeNull();
+    const resume = { ...sync, resume_interrupted_turn: true };
+    expect(parse(resume)).toMatchObject(resume);
+    expect(parse({ ...resume, terminal_consumer_id: "" })).toBeNull();
+  });
+
   test("rejects invalid inline definitions on both input and interrupted-turn sync", () => {
     const runtime = { agent_id: "agent-1", conversation_id: "conv-1" };
     const parse = (command: unknown) =>

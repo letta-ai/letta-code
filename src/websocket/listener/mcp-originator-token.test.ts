@@ -19,8 +19,8 @@ import {
 } from "./connection";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { enqueueInboundUserMessage } from "./inbound-queue";
+import { completeInputDispositions } from "./input-completion";
 import { ordinaryInputIdentity } from "./input-disposition";
-import { completeInputReplay } from "./input-terminal-journal";
 import { createRuntime } from "./lifecycle";
 import { createListenerMessageHandler } from "./message-router";
 import { consumeQueuedTurn } from "./queue";
@@ -28,8 +28,8 @@ import { setActiveRuntime } from "./runtime";
 import { safeSocketSend } from "./socket-send";
 import type { ListenerTransport } from "./transport";
 import { createTurnCorrelation } from "./turn-correlation";
-import { createTurnDurabilityOwnership } from "./turn-durability-ownership";
 import { applyTurnOriginSwap, createTurnFinalizer } from "./turn-finalizer";
+import { createTurnOwnership } from "./turn-ownership";
 import type {
   IncomingMessage,
   ListenerRuntime,
@@ -244,7 +244,7 @@ describe("MCP originator token ingestion", () => {
 
     const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
     const identity = ordinaryInputIdentity("m-1");
-    completeInputReplay(runtime, identity ? [identity] : []);
+    completeInputDispositions(runtime, identity ? [identity] : [], []);
     deleteMcpOriginatorToken("sr-1");
     await handleMessage(
       inputFrame(
@@ -439,7 +439,7 @@ describe("MCP originator token lifecycle", () => {
       runtime,
       turnLease: lease,
       socket: transport,
-      ownership: createTurnDurabilityOwnership(),
+      ownership: createTurnOwnership(),
       turnCorrelation: createTurnCorrelation(runtime, incoming, "batch-1"),
       buffers: createBuffers(),
       agentId: "agent-1",

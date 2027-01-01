@@ -1,10 +1,7 @@
 import {
   dispositionKey,
-  durableTransaction,
   expireAcceptedInputDispositions,
   getLedger,
-  MAX_DURABLE_QUEUED_INPUT_BYTES,
-  syncMemoryFromDurable,
 } from "./input-disposition";
 import type {
   AcceptedInputDispositionEntry,
@@ -21,12 +18,7 @@ function entryHasLiveAcceptedInputOwner(
   if (entry.disposition !== "started" && entry.disposition !== "queued") {
     return false;
   }
-  return (
-    !entry.replayCompleted &&
-    !entry.preparedTerminal &&
-    !entry.completedTerminalRevision &&
-    !entry.completedTerminalAuthority
-  );
+  return !entry.replayCompleted;
 }
 
 function readInputDispositionEntry(
@@ -36,23 +28,6 @@ function readInputDispositionEntry(
   if (!identity) return undefined;
   const ledger = getLedger(runtime.listener);
   const key = dispositionKey(runtime.key, identity);
-  if (ledger.persistentPath) {
-    try {
-      return durableTransaction(
-        ledger,
-        (store) => {
-          syncMemoryFromDurable(ledger, store);
-          return {
-            result: store.entries[key] ?? undefined,
-            changed: false,
-          };
-        },
-        runtime.key,
-      );
-    } catch {
-      return undefined;
-    }
-  }
   expireAcceptedInputDispositions(ledger, Date.now());
   return ledger.entries.get(key) ?? undefined;
 }
@@ -81,7 +56,6 @@ export function attachTerminalConsumerToLiveAcceptedInput(
       return false;
     }
     const incoming = entry.queuedInput.incoming;
-    const previousConsumers = incoming.terminalConsumerIds;
     const nextConsumers = [
       ...new Set([...(incoming.terminalConsumerIds ?? []), terminalConsumerId]),
     ];
@@ -89,42 +63,10 @@ export function attachTerminalConsumerToLiveAcceptedInput(
       return false;
     }
     incoming.terminalConsumerIds = nextConsumers;
-    if (
-      !ledger.journal &&
-      Buffer.byteLength(JSON.stringify(entry.queuedInput)) >
-        MAX_DURABLE_QUEUED_INPUT_BYTES
-    ) {
-      incoming.terminalConsumerIds = previousConsumers;
-      return false;
-    }
     return true;
   };
-  if (ledger.persistentPath) {
-    try {
-      return durableTransaction(
-        ledger,
-        (store) => {
-          const attached = attach(store.entries[key]);
-          syncMemoryFromDurable(ledger, store);
-          return { result: attached, changed: attached };
-        },
-        runtime.key,
-      );
-    } catch {
-      return false;
-    }
-  }
   expireAcceptedInputDispositions(ledger, Date.now());
   return attach(ledger.entries.get(key));
-}
-
-export function liveAcceptedInputOwnerProof(
-  runtime: ConversationRuntime,
-  identity: InputIdentity | undefined,
-): (() => boolean) | undefined {
-  return identity
-    ? () => hasLiveAcceptedInputOwner(runtime, identity)
-    : undefined;
 }
 
 export function hasLiveAcceptedInputOwnerWithOriginatorRetirement(

@@ -668,8 +668,9 @@ export function scrubWorkerListeners(
   const scrub = <T>(value: T) => scrubSecretsDeep(value, redactions);
   const { onToolCall, onText, onToolResult, onReasoning } = listeners;
   return {
+    onModelOutput: listeners.onModelOutput,
     onToolCall: onToolCall && ((call) => onToolCall(scrub(call))),
-    onText: onText && ((text) => onText(scrub(text))),
+    onText: onText && ((text, phase) => onText(scrub(text), phase)),
     onToolResult: onToolResult && ((result) => onToolResult(scrub(result))),
     onReasoning: onReasoning && ((text) => onReasoning(scrub(text))),
   };
