@@ -68,13 +68,13 @@ test("forwards request and streaming response bytes unchanged without storing au
 
 test("upstream aborts retain an incomplete trace without changing delivered bytes", async () => {
   const partial = 'data: {"type":"response.created"}\n\n';
-  const upstream = createServer((_req, res) => {
+  const abort = Promise.withResolvers<void>();
+  const upstream = createServer(async (_req, res) => {
     res.writeHead(200, { "content-type": "text/event-stream" });
     res.write(partial);
-    setTimeout(() => {
-      res.socket?.destroy();
-      res.destroy();
-    }, 20);
+    await abort.promise;
+    res.socket?.destroy();
+    res.destroy();
   }).listen(0, "127.0.0.1");
   await once(upstream, "listening");
   const address = upstream.address();
@@ -102,26 +102,20 @@ test("upstream aborts retain an incomplete trace without changing delivered byte
     const reader = reply.body.getReader();
     const decoder = new TextDecoder();
     let received = "";
-    let endedCleanly = false;
-    await expect(
-      (async () => {
-        for (;;) {
-          const chunk = await reader.read();
-          if (chunk.done) {
-            endedCleanly = true;
-            return;
-          }
-          received += decoder.decode(chunk.value, { stream: true });
-        }
-      })(),
-    ).rejects.toThrow();
-    expect(endedCleanly).toBe(false);
+    while (received.length < partial.length) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      received += decoder.decode(chunk.value, { stream: true });
+    }
     expect(received).toBe(partial);
+    abort.resolve();
+    await expect(reader.read()).rejects.toThrow();
     await proxy.close();
     expect(rows).toHaveLength(1);
     expect(rows[0]?.capture_status).toBe("incomplete");
     expect(rows[0]?.error_type).toBe("transport_error");
   } finally {
+    abort.resolve();
     await proxy.close();
     upstream.close();
   }

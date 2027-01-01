@@ -452,9 +452,9 @@ export async function startTraceProxy(options: {
     const abort = () => {
       if (finished) return;
       finish(true);
-      target.destroy();
       res.socket?.destroy();
       res.destroy();
+      target.destroy();
     };
     active.add(abort);
     target.on("error", () => {
