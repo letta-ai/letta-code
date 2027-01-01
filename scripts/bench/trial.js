@@ -138,7 +138,6 @@ export async function runTrial(options) {
         () => work.held.size === scopes.length,
         "pending terminals for storm replay",
       );
-      await sleep(30_100, undefined, { signal: options.signal });
     }
     result.probe = await listener.probe("start");
     metrics.phase = "load";
