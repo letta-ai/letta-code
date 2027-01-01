@@ -1,15 +1,19 @@
+function parseToolNames(value: string): string[] {
+  return value
+    .split(",")
+    .map((name) => name.trim())
+    .filter(Boolean);
+}
+
+export function excludedClientTools(): ReadonlySet<string> {
+  return new Set(parseToolNames(process.env.LETTA_EXCLUDED_CLIENT_TOOLS ?? ""));
+}
+
 class ToolFilterManager {
   private enabledTools: string[] | null = null;
 
   setEnabledTools(toolsString: string): void {
-    if (toolsString === "") {
-      this.enabledTools = [];
-    } else {
-      this.enabledTools = toolsString
-        .split(",")
-        .map((t) => t.trim())
-        .filter((t) => t.length > 0);
-    }
+    this.enabledTools = parseToolNames(toolsString);
   }
 
   getEnabledTools(): string[] | null {

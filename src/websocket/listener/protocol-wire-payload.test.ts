@@ -459,10 +459,10 @@ test("a definite socket drop releases the terminal claim and concurrent replays 
 });
 
 test.each([false, true])(
-  "queued data, control and failure reserves share a 32 MiB connection budget (split=%s)",
+  "queued data, control and failure reserves share a connection budget (split=%s)",
   async (split) => {
     const { listener, control, stream, events } = socketPair(split);
-    const { TOTAL_BYTES, SCOPE_BYTES, CONTROL_RESERVE, FAILURE_RESERVE } =
+    const { TOTAL_BYTES, FRAME_BYTES, CONTROL_RESERVE, FAILURE_RESERVE } =
       OUTBOUND_QUEUE_LIMITS;
     const gate = new Promise<void>(() => {});
     const receipts: Promise<"sent" | "dropped">[] = [];
@@ -489,33 +489,30 @@ test.each([false, true])(
         },
       });
       receipts.push(receipt.settlement);
-      expect(buffered()).toBeLessThanOrEqual(32 * 1024 * 1024);
+      expect(buffered()).toBeLessThanOrEqual(TOTAL_BYTES);
       return receipt.accepted;
     }
     try {
-      for (let i = 0; i < TOTAL_BYTES / SCOPE_BYTES; i++) {
-        const key = String(i);
-        expect(
-          enqueue(
-            stream ?? control,
-            key,
-            SCOPE_BYTES - CONTROL_RESERVE - FAILURE_RESERVE,
-            false,
-          ),
-        ).toBe(true);
-        expect(enqueue(control, key, CONTROL_RESERVE, true)).toBe(true);
-        expect(enqueue(control, key, FAILURE_RESERVE, true, true)).toBe(true);
-        expect(
-          enqueue(
-            control,
-            key,
-            CONTROL_RESERVE + FAILURE_RESERVE + 1,
-            true,
-            true,
-          ),
-        ).toBe(false);
+      for (let i = 0; i < TOTAL_BYTES / FRAME_BYTES - 1; i++) {
+        expect(enqueue(stream ?? control, String(i), FRAME_BYTES, false)).toBe(
+          true,
+        );
       }
-      expect(buffered()).toBe(32 * 1024 * 1024);
+      expect(
+        enqueue(
+          stream ?? control,
+          "tail",
+          FRAME_BYTES - CONTROL_RESERVE - FAILURE_RESERVE,
+          false,
+        ),
+      ).toBe(true);
+      expect(enqueue(stream ?? control, "other", 1, false)).toBe(false);
+      expect(enqueue(control, "control", CONTROL_RESERVE, true)).toBe(true);
+      expect(enqueue(control, "other", 1, true)).toBe(false);
+      expect(enqueue(control, "failure", FAILURE_RESERVE, true, true)).toBe(
+        true,
+      );
+      expect(buffered()).toBe(TOTAL_BYTES);
       expect(enqueue(control, "other", 1, true, true)).toBe(false);
     } finally {
       closeListenerConnection(listener, id);

@@ -1,4 +1,5 @@
 import type { ApprovalResult } from "@/agent/approval-execution";
+import type { TurnRecoveryOwner } from "@/types/input-command";
 import type { TeleportContinuation } from "@/types/protocol_v2";
 import type { InputIdentity, InterruptedTerminalAuthority } from "./types";
 
@@ -15,6 +16,7 @@ export interface PendingTurnSend {
 }
 
 export interface InterruptedTurnRecord {
+  recoveryOwner?: TurnRecoveryOwner;
   pendingSend?: PendingTurnSend;
   mcpOriginatorIds?: string[];
   revision?: string;
@@ -37,6 +39,7 @@ export interface InterruptedTurnRecord {
     lineageId: string;
     state: "running" | "pending";
     effectRevision?: string;
+    effectRecoveryOwner?: TurnRecoveryOwner;
     effectInputIdentities?: InputIdentity[];
     effectToolCallIds?: string[];
     effectRunId?: string | null;

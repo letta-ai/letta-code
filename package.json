@@ -1,6 +1,6 @@
 {
   "name": "@letta-ai/letta-code",
-  "version": "0.34.127",
+  "version": "0.34.137",
   "lettaStartupLogProtocol": 1,
   "lettaConfigDirProtocol": 1,
   "description": "Letta Code is a CLI tool for interacting with stateful Letta agents from the terminal.",
@@ -188,9 +188,13 @@
   },
   "scripts": {
     "prepare": "node scripts/install-husky.mjs",
-    "lint": "bunx --bun @biomejs/biome@2.2.5 check src",
+    "lint": "bun run lint:files src",
+    "lint:files": "bunx --bun @biomejs/biome@2.2.5 check",
     "fix": "bunx --bun @biomejs/biome@2.2.5 check --write src",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/tsc.tsbuildinfo",
+    "check:lockfile": "node scripts/check-lockfile.js",
+    "check:browser-exports": "node scripts/check-browser-exports.js",
+    "check:changed-lines": "node scripts/check-changed-lines.js",
     "check:comments": "node scripts/check-code-comments.js",
     "check:cycles": "madge --circular --extensions ts,tsx src/",
     "check:boundaries": "node scripts/check-layer-boundaries.js",
@@ -265,5 +269,5 @@
   },
   "lettaLifecycleProtocol": 1,
   "lettaRuntimeGraphProtocol": 1,
-  "lettaRuntimeGraphSha512": "sha512-8r+QV7jKXXzOJ7HKCytwSqIofjcEsxMC/kxc6IBo//PdB7mNgs04iEATuCvLUiuvcHMUqr7y88f850byvnjElg=="
+  "lettaRuntimeGraphSha512": "sha512-ElVZ2KgKjFv8ZDd11Ak1Xqh3iBAdGa3fQ+FbLdwIlazi71veaFCZfHO9X8w5x5s5KrhkoESYuQQvZjg1tMi16Q=="
 }

@@ -48,10 +48,12 @@ import {
   formatRemoteStartupError,
 } from "./remote-external-startup-errors";
 import {
+  type ParentScope,
   resolveCloudWorkerConnection,
   resolveExternalWorkerComputer,
   resolveQualifiedComputer,
   resolveRemoteLaunchWithRetry,
+  toWorkerRuntimeScope,
 } from "./remote-external-worker-computer";
 import {
   classifyRemoteExternalWorkerControlError,
@@ -71,20 +73,6 @@ export const REMOTE_EXTERNAL_WORKER_STOPPED = Symbol(
   "remote external worker stopped",
 );
 
-interface ParentScope {
-  agentId: string;
-  conversationId: string;
-  actingUserId?: string | null;
-}
-
-function toWorkerRuntimeScope(scope: ParentScope) {
-  return {
-    agent_id: scope.agentId,
-    conversation_id: scope.conversationId,
-    ...(scope.actingUserId && { acting_user_id: scope.actingUserId }),
-  };
-}
-
 export type SpawnRemoteFollowTask = (args: {
   subagentType: string;
   config: SubagentConfig;
@@ -94,6 +82,7 @@ export type SpawnRemoteFollowTask = (args: {
   toolCallId?: string;
   parentScope: ParentScope;
   workerPersistsStatus?: boolean;
+  deviceId: string;
   deps: { spawnSubagentImpl: typeof spawnSubagent };
 }) => { taskId: string; outputFile: string; subagentId: string };
 
@@ -116,6 +105,7 @@ export interface RemoteExternalCodingAgentLaunch {
 export interface RemoteExternalCodingAgentDeps {
   spawn: SpawnRemoteFollowTask;
   requestWorkerPersistence?: boolean;
+  onOffline?: (deviceId: string) => Promise<void>;
   resolveComputer?: typeof resolveExternalWorkerComputer;
   connect?: (
     connectionId: string,
@@ -426,6 +416,11 @@ export async function launchRemoteExternalCodingAgent(
       return { success: false, error: errorMessage(error) };
     const resolutionError =
       error instanceof ComputerResolutionError ? error : undefined;
+    if (
+      resolutionError?.offlineDeviceId &&
+      !isCloudEnvironmentSelector(computer)
+    )
+      await deps.onOffline?.(resolutionError.offlineDeviceId);
     return fail(
       "resolve_computer",
       errorMessage(error),
@@ -615,6 +610,11 @@ export async function launchRemoteExternalCodingAgent(
           : message === "App-server socket closed"
             ? "socket_closed"
             : undefined;
+    if (
+      errorCode === "computer_offline" &&
+      !isCloudEnvironmentSelector(computer)
+    )
+      await deps.onOffline?.(deviceId);
     return fail(
       "launch_request",
       `Couldn't launch ${type} on ${computer}: ${message}`,
@@ -660,6 +660,7 @@ export async function launchRemoteExternalCodingAgent(
     model: params.model,
     toolCallId: params.toolCallId,
     parentScope,
+    deviceId,
     workerPersistsStatus: launched
       ? launched.worker_persists_status
       : requestWorkerPersistence,

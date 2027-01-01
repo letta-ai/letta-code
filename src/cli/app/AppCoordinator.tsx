@@ -38,7 +38,6 @@ import { prefetchModelCatalog } from "@/agent/remote-model-catalog";
 import { recordSessionEnd } from "@/agent/session-history";
 import { SessionStats } from "@/agent/stats";
 import {
-  clearSubagentsByIds,
   getActiveBackgroundAgents,
   getSubagentByToolCallId,
   getSnapshot as getSubagentSnapshot,
@@ -112,6 +111,7 @@ import type { ApprovalRequest } from "@/cli/helpers/stream";
 import {
   collectFinishedTaskToolCalls,
   createSubagentGroupItem,
+  finalizeSubagentGroup,
   hasInProgressTaskToolCalls,
 } from "@/cli/helpers/subagent-aggregation";
 import { buildStartupSystemPromptWarning } from "@/cli/helpers/system-prompt-warning.ts";
@@ -1966,7 +1966,7 @@ export function App({
           groupItem,
         );
 
-        clearSubagentsByIds(groupItem.agents.map((a) => a.id));
+        finalizeSubagentGroup(groupItem);
       }
 
       if (deferredCommits.size === 0) {

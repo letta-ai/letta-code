@@ -77,13 +77,17 @@ test("scopes direct cloud tool discovery by endpoint, credential, and originator
 test("direct cloud tool discovery retries after rate limits and server errors", async () => {
   const catalog = { serverName: "example", instructions: "", tools: [] };
   const statuses = [429, 500];
+  const timeouts: Array<string | null> = [];
   const upstream = new Letta({
     baseURL: "https://api.example.com",
     apiKey: `key-${crypto.randomUUID()}`,
-    maxRetries: 0,
-    fetch: async () => {
+    fetch: async (_url, options) => {
+      const headers = new Headers(options?.headers);
+      timeouts.push(headers.get("x-stainless-timeout"));
       const status = statuses.shift();
-      return status ? Response.json({}, { status }) : Response.json(catalog);
+      return status
+        ? Response.json({}, { status, headers: { "Retry-After": "0" } })
+        : Response.json(catalog);
     },
   });
   __testOverrideGetClient(async () => upstream);
@@ -92,6 +96,7 @@ test("direct cloud tool discovery retries after rate limits and server errors", 
     await expect(listCloudTools(client)).rejects.toMatchObject({ status: 429 });
     await expect(listCloudTools(client)).rejects.toMatchObject({ status: 500 });
     expect(await listCloudTools(client)).toEqual(catalog);
+    expect(timeouts).toEqual(["3", "3", "3"]);
   } finally {
     __testOverrideGetClient(null);
   }
@@ -124,6 +129,8 @@ test("broker forwards only exact cloud tool routes with fresh parent proof", asy
       {
         path: "/v1/subagent-tools/list",
         options: {
+          timeout: 3_000,
+          maxRetries: 0,
           body: {},
           headers: {
             "x-letta-mcp-originator-token": "first-proof",

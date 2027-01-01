@@ -196,6 +196,9 @@ export interface BackendCapabilities {
 export interface AgentSecret {
   key: string;
   value: string;
+  base_url?: string;
+  base_url_env?: string;
+  expires_at?: string;
 }
 
 export interface AgentSecretsRequestOptions {

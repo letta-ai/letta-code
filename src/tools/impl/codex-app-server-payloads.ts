@@ -160,13 +160,9 @@ export function describeCodexToolResult(
 
 export function codexReasoningText(item: Record<string, unknown>): string {
   if (item.type !== "reasoning") return "";
-  for (const parts of [item.summary, item.content]) {
-    const text = Array.isArray(parts)
-      ? parts.filter((part) => typeof part === "string").join("\n\n")
-      : "";
-    if (text.trim()) return text;
-  }
-  return "";
+  return Array.isArray(item.summary)
+    ? item.summary.filter((part) => typeof part === "string").join("\n\n")
+    : "";
 }
 
 export const TOOL_ITEM_TYPES = new Set([

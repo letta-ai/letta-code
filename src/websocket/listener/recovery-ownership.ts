@@ -1,11 +1,16 @@
 import { getAgentRuntimeStatus } from "@/backend/api/agents";
 import { ApiRequestError, apiRequest } from "@/backend/api/request";
 import { debugWarn } from "@/utils/debug";
+import { requiresSyncRecovery } from "./interrupted-turn-read";
 import {
   isInboundTeleportExpected,
   isRuntimeTeleportPending,
 } from "./teleport";
-import type { ConversationRuntime } from "./types";
+import type {
+  ActiveRecoveryClaim,
+  ConversationRuntime,
+  ListenerConnectionState,
+} from "./types";
 
 const RECOVERY_CLAIM_TTL_MS = 15_000;
 const RECOVERY_CLAIM_RENEW_MS = 5_000;
@@ -238,46 +243,118 @@ export function revokeRecoveryClaims(
   }
 }
 
-type ClaimRefusals = { count: number; refused: boolean };
-const refusalCounts = new WeakMap<
+export const MAX_RECOVERY_FAILURES = 5;
+type RecoveryRetries = { count: number; refused: boolean };
+const retryCounts = new WeakMap<
   object,
-  { generation: string | null | undefined; scopes: Map<string, ClaimRefusals> }
+  {
+    generation: string | null | undefined;
+    scopes: Map<string, RecoveryRetries>;
+  }
 >();
 
-function recoveryRefusals(listener: ConversationRuntime["listener"]) {
+function recoveryRetries(listener: ConversationRuntime["listener"]) {
   const generation = listener.connectionGeneration;
-  let state = refusalCounts.get(listener);
+  let state = retryCounts.get(listener);
   if (!state || state.generation !== generation) {
     state = { generation, scopes: new Map() };
-    refusalCounts.set(listener, state);
+    retryCounts.set(listener, state);
   }
   return state.scopes;
 }
 
-export function recoveryRefusalCount(
+export function recoveryRetryCount(
   listener: ConversationRuntime["listener"],
   key: string,
 ): number {
-  return recoveryRefusals(listener).get(key)?.count ?? 0;
+  return recoveryRetries(listener).get(key)?.count ?? 0;
+}
+
+export function finishRecoveryRetries(
+  listener: ConversationRuntime["listener"],
+  key: string,
+): void {
+  recoveryRetries(listener).delete(key);
 }
 
 export function recoveryRetryDelay(
   listener: ConversationRuntime["listener"],
   key: string,
   base: number,
+  failedClaim?: RecoveryAuthority | null,
 ): number {
-  const state = recoveryRefusals(listener).get(key);
-  if (!state || !state.refused)
-    return state && state.count >= 5 ? Infinity : base;
+  const scopes = recoveryRetries(listener);
+  const state = scopes.get(key) ?? { count: 0, refused: false };
+  if (state.count >= MAX_RECOVERY_FAILURES) return Infinity;
+  if (!state.refused && !failedClaim) return base;
   state.refused = false;
-  if (++state.count === 5)
+  state.count++;
+  scopes.set(key, state);
+  if (state.count === MAX_RECOVERY_FAILURES) {
     debugWarn(
       "recovery",
-      "Recovery refused because another connection owns the conversation; abandoned until the next reconnect",
+      "Recovery claim retry limit reached; retaining work until reconnect",
     );
-  return state.count >= 5
-    ? Infinity
-    : Math.min(base * 2 ** (state.count - 1), 300_000);
+    return Infinity;
+  }
+  return Math.min(base * 2 ** (state.count - 1), 300_000);
+}
+
+export type RecoveryAuthority = ActiveRecoveryClaim &
+  Pick<RecoveryClaim, "complete">;
+
+export function isSyncRecoveryCurrent(
+  listener: ConversationRuntime["listener"],
+  connection: ListenerConnectionState,
+  generation: string,
+): boolean {
+  return (
+    !listener.intentionallyClosed &&
+    listener.connectionId === connection.id &&
+    listener.connectionGeneration === generation &&
+    listener.connections.get(connection.id) === connection &&
+    !connection.cancellation.signal.aborted &&
+    listener.acceptedInputDispositionLedger.journal?.store.lease.isHeld === true
+  );
+}
+
+export function syncRecoveryAuthority(
+  connection: ListenerConnectionState,
+  generation: string,
+) {
+  return (
+    runtime: ConversationRuntime,
+    onLost: () => void = () => {},
+  ): RecoveryAuthority | null => {
+    const { listener } = runtime;
+    const current = () =>
+      isSyncRecoveryCurrent(listener, connection, generation);
+    if (!current() || hasRecoveryHandoff(runtime)) return null;
+    listener.activeRecoveryClaims ??= new Set();
+    const claims = listener.activeRecoveryClaims;
+    const claim: RecoveryAuthority = {
+      connectionId: connection.id,
+      connectionGeneration: generation,
+      get owned() {
+        if (!current()) this.revoke();
+        return claims.has(this);
+      },
+      revoke() {
+        if (claims.delete(this)) onLost();
+      },
+      abandon() {
+        claims.delete(this);
+      },
+      async release() {
+        this.abandon();
+      },
+      async complete() {
+        return this.owned && claims.delete(this);
+      },
+    };
+    claims.add(claim);
+    return claim;
+  };
 }
 
 export async function acquireRecoveryClaim(
@@ -289,7 +366,7 @@ export async function acquireRecoveryClaim(
   const connectionGeneration = runtime.listener.connectionGeneration;
   if (!connectionId?.startsWith("conn-")) return null;
   if (!connectionGeneration) return null;
-  if (!runtime.agentId) return null;
+  if (!runtime.agentId || requiresSyncRecovery(runtime)) return null;
   const request = dependencies.request ?? defaultRecoveryClaimRequest;
   const now = dependencies.now ?? Date.now;
   try {
@@ -345,7 +422,6 @@ export async function acquireRecoveryClaim(
     );
     runtime.listener.activeRecoveryClaims ??= new Set();
     runtime.listener.activeRecoveryClaims.add(claim);
-    recoveryRefusals(runtime.listener).delete(runtime.key);
     return claim;
   } catch (error) {
     if (
@@ -357,7 +433,7 @@ export async function acquireRecoveryClaim(
         runtime.listener.connectionGeneration === connectionGeneration &&
         runtime.listener.connectionId === connectionId
       ) {
-        const scopes = recoveryRefusals(runtime.listener);
+        const scopes = recoveryRetries(runtime.listener);
         const state = scopes.get(runtime.key) ?? { count: 0, refused: false };
         state.refused = true;
         scopes.set(runtime.key, state);

@@ -4,18 +4,19 @@ import { debugWarn } from "@/utils/debug";
 import {
   getOrCreateProcessTransport,
   getSubscribedListenerConnections,
+  inlineToolOwner,
 } from "@/websocket/listener/connection";
+import { promotePreparedInputTerminals } from "@/websocket/listener/conversation-runtime";
 import { setConversationWorkingDirectory } from "@/websocket/listener/cwd";
+import { hasPreparedInputTerminalAuthority } from "@/websocket/listener/input-terminal-journal";
 import { prepareRecordedContinuation } from "@/websocket/listener/recorded-continuation";
 import {
   completeRecordedClaim,
   type RecordedRecovery,
+  retireRecordedClaim,
 } from "@/websocket/listener/recorded-recovery-context";
 import { hasRecordedTerminalEvidence } from "@/websocket/listener/recorded-turn-terminal";
-import {
-  markRecoveryClaimCompletionPending,
-  retireAcknowledgedRecoveryClaim,
-} from "@/websocket/listener/recovery-claim-completion";
+import { markRecoveryClaimCompletionPending } from "@/websocket/listener/recovery-claim-completion";
 import {
   createStoreBoundRecoveryEvidenceWriter,
   mergeSettledRecoveryResultRetriably,
@@ -27,6 +28,7 @@ import {
 import { holdJournalExecutor } from "@/websocket/listener/state/journal-executors";
 import { handleIncomingMessage } from "@/websocket/listener/turn";
 import type { TurnLease } from "@/websocket/listener/turn-lifecycle";
+import { bindInlineExternalTools } from "./external-tools";
 import { fenceLostRecoveryClaim } from "./recovered-approval-retry";
 import { executeRecoveredApprovalContinuation } from "./recovery";
 export async function recoverContinuation(
@@ -104,12 +106,26 @@ export async function recoverContinuation(
       retry();
     },
   );
-  if (listener.connectionId?.startsWith("conn-") && !attempt.claim) {
+  if (
+    (context.sync || listener.connectionId?.startsWith("conn-")) &&
+    !attempt.claim
+  ) {
     return true;
   }
   if (attempt.claim?.owned === false || !unchanged()) {
     await attempt.claim?.release();
-    attempt.claim = undefined;
+    return true;
+  }
+  const sync = context.sync;
+  const inlineExternalTools = sync?.externalTools
+    ? bindInlineExternalTools(runtime, {
+        connectionId: sync.connection.id,
+        inlineToolOwner: inlineToolOwner(listener, sync.connection.id),
+        externalTools: sync.externalTools,
+      })
+    : undefined;
+  if (sync?.externalTools && !inlineExternalTools?.connectionId) {
+    await attempt.claim?.release();
     return true;
   }
   const {
@@ -130,6 +146,8 @@ export async function recoverContinuation(
   );
   continuationLease = runtime.turnLifecycle.begin({
     origin: "approval_recovery",
+    recoveryOwner: context.recoveryOwner,
+    inlineExternalTools,
     workingDirectory: recoveryRecord.workingDirectory,
     initialStatus: decisions ? "EXECUTING_CLIENT_SIDE_TOOL" : undefined,
   });
@@ -141,93 +159,108 @@ export async function recoverContinuation(
       runtime.turnLifecycle.isCurrent(activeContinuationLease) &&
       hasRecoveryOwnership(),
   );
-  const connection = getSubscribedListenerConnections(listener, {
-    agent_id: recoveryRecord.agentId,
-    conversation_id: recoveryRecord.conversationId,
-  })[0];
+  const connection =
+    sync?.connection ??
+    getSubscribedListenerConnections(listener, {
+      agent_id: recoveryRecord.agentId,
+      conversation_id: recoveryRecord.conversationId,
+    })[0];
   const connectionId = connection?.id;
   const processTurn = deps.processTurn ?? handleIncomingMessage;
   const socket = getOrCreateProcessTransport(listener);
   const revision =
     recoverySnapshot?.revisionToken ?? persistedContinuation.revision;
-  const continuationPromise = decisions
-    ? executeRecoveredApprovalContinuation({
-        recorded: continuation,
-        recoveryClaim: attempt.claim,
-        runtime,
-        socket,
-        decisions,
-        recovered: {
-          agentId: recoveryRecord.agentId,
-          conversationId: recoveryRecord.conversationId,
-          actingUserId: recoveryRecord.actingUserId,
-          durableInputIdentities: recoveryRecord.durableInputIdentities,
-          terminalConsumerIds: recoveryRecord.terminalConsumerIds,
-          interruptedRevision: recoveryRecord.revision,
-          recoveryLineageId,
-          recoveryRevisionToken: revision,
-          recoveryUsesIndependentSuccessor: !!recoverySnapshot,
-        },
-        recoveryLease: continuationLease,
-        workingDirectory: recoveryRecord.workingDirectory,
-        turnId: `batch-recovered-startup-${crypto.randomUUID()}`,
-        processTurn,
-        opts: {
-          connectionId,
-          dependencies: {
-            recordListenerWork: recoveryEvidenceWriter,
-            recoveryAuthorityStore: store,
-            mergeSettledRecoveryResult: (_, lineageId, result) =>
-              mergeSettledRecoveryResultRetriably(store, {
-                agentId: recoveryRecord.agentId,
-                conversationId: recoveryRecord.conversationId,
-                lineageId,
-                result,
-              }),
+  const startContinuation = () =>
+    decisions
+      ? executeRecoveredApprovalContinuation({
+          recorded: continuation,
+          recoveryClaim: attempt.claim ?? null,
+          runtime,
+          socket,
+          decisions,
+          recovered: {
+            agentId: recoveryRecord.agentId,
+            conversationId: recoveryRecord.conversationId,
+            actingUserId: recoveryRecord.actingUserId,
+            durableInputIdentities: recoveryRecord.durableInputIdentities,
+            terminalConsumerIds: recoveryRecord.terminalConsumerIds,
+            interruptedRevision: recoveryRecord.revision,
+            recoveryLineageId,
+            recoveryRevisionToken: revision,
+            recoveryUsesIndependentSuccessor: !!recoverySnapshot,
           },
-        },
-        deliveryOrigin: connection
-          ? {
-              connectionId: connection.id,
-              connectionIdCanResume:
-                connection.options.connectionIdCanResume !== false,
-            }
-          : null,
-        onSideEffectStarted: () => {
-          sideEffectStarted = true;
-        },
+          recoveryLease: activeContinuationLease,
+          workingDirectory: recoveryRecord.workingDirectory,
+          turnId: `batch-recovered-startup-${crypto.randomUUID()}`,
+          processTurn,
+          opts: {
+            connectionId,
+            dependencies: {
+              recordListenerWork: recoveryEvidenceWriter,
+              recoveryAuthorityStore: store,
+              mergeSettledRecoveryResult: (_, lineageId, result) =>
+                mergeSettledRecoveryResultRetriably(store, {
+                  agentId: recoveryRecord.agentId,
+                  conversationId: recoveryRecord.conversationId,
+                  lineageId,
+                  result,
+                }),
+            },
+          },
+          deliveryOrigin: connection
+            ? {
+                connectionId: connection.id,
+                connectionIdCanResume:
+                  connection.options.connectionIdCanResume !== false,
+              }
+            : null,
+          onSideEffectStarted: () => {
+            sideEffectStarted = true;
+          },
+        })
+      : processTurn(
+          {
+            type: "message",
+            agentId: recoveryRecord.agentId,
+            conversationId: recoveryRecord.conversationId,
+            actingUserId: recoveryRecord.actingUserId,
+            suppressActingUserFallback:
+              recoveryRecord.actingUserId === undefined,
+            connectionId,
+            processOwnedTurn: !connectionId,
+            durableInputIdentities: recoveryRecord.durableInputIdentities,
+            terminalConsumerIds: recoveryRecord.terminalConsumerIds,
+            messages: [
+              { type: "approval", approvals, otid: continuation.requestOtid },
+            ],
+          },
+          socket,
+          runtime,
+          undefined,
+          sync?.connection.id,
+          undefined,
+          activeContinuationLease,
+          undefined,
+          hasRecoveryOwnership,
+          false,
+          revision,
+          attempt.claim !== null && attempt.claim !== undefined,
+          recoveryLineageId,
+          recoveryRecord.revision,
+          store,
+          recoveryEvidenceWriter,
+        );
+  const continuationPromise = sync
+    ? sync.replayReady.then((replayed) => {
+        if (
+          replayed &&
+          hasRecoveryOwnership() &&
+          runtime.turnLifecycle.isCurrent(activeContinuationLease)
+        )
+          return startContinuation();
+        throw new Error("Recorded continuation lost its recovery lease");
       })
-    : processTurn(
-        {
-          type: "message",
-          agentId: recoveryRecord.agentId,
-          conversationId: recoveryRecord.conversationId,
-          actingUserId: recoveryRecord.actingUserId,
-          suppressActingUserFallback: recoveryRecord.actingUserId === undefined,
-          connectionId,
-          processOwnedTurn: !connectionId,
-          durableInputIdentities: recoveryRecord.durableInputIdentities,
-          terminalConsumerIds: recoveryRecord.terminalConsumerIds,
-          messages: [
-            { type: "approval", approvals, otid: continuation.requestOtid },
-          ],
-        },
-        socket,
-        runtime,
-        undefined,
-        undefined,
-        undefined,
-        continuationLease,
-        undefined,
-        hasRecoveryOwnership,
-        false,
-        revision,
-        attempt.claim !== null && attempt.claim !== undefined,
-        recoveryLineageId,
-        recoveryRecord.revision,
-        store,
-        recoveryEvidenceWriter,
-      );
+    : startContinuation();
   attempt.detached = true;
   const releaseContinuation = holdJournalExecutor(listener);
   void continuationPromise
@@ -244,7 +277,13 @@ export async function recoverContinuation(
           activeContinuationLease,
         ) ||
         !completed?.revision ||
-        completed.recoveryClaimCompletion?.lineageId !== recoveryLineageId ||
+        completed.recoveryClaimCompletion?.lineageId !== recoveryLineageId
+      ) {
+        await attempt.claim?.release();
+        retry();
+        return;
+      }
+      if (
         !hasRecordedTerminalEvidence(listener, terminalStore, {
           agentId: continuation.agentId,
           conversationId: continuation.conversationId,
@@ -255,6 +294,21 @@ export async function recoverContinuation(
           recoveryLineageId,
         })
       ) {
+        if (
+          completedSnapshot?.revisionToken &&
+          hasPreparedInputTerminalAuthority(listener, runtime, {
+            interruptedRevision: completed.revision,
+            authorityRevision: completedSnapshot.revisionToken,
+            recoveryLineageId,
+          })
+        ) {
+          promotePreparedInputTerminals(
+            listener,
+            terminalStore,
+            runtime,
+            store,
+          );
+        }
         await attempt.claim?.release();
         retry();
         return;
@@ -278,12 +332,11 @@ export async function recoverContinuation(
         return;
       }
       const retirement = pendingCompletion.revision
-        ? retireAcknowledgedRecoveryClaim(store, {
-            agentId: continuation.agentId,
-            conversationId: continuation.conversationId,
-            lineageId: recoveryLineageId,
-            pendingRevision: pendingCompletion.revision,
-          })
+        ? retireRecordedClaim(
+            context,
+            recoveryLineageId,
+            pendingCompletion.revision,
+          )
         : "failed";
       if (retirement === "failed" || retirement === "preserved") {
         retry();

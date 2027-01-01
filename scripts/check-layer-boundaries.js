@@ -3,9 +3,9 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { glob } from "glob";
+import ts from "typescript";
 
 const rootDir = process.cwd();
-const srcDir = join(rootDir, "src");
 
 const RULES = [
   {
@@ -67,6 +67,80 @@ function buildPattern(forbidden) {
   return new RegExp(`from\\s+["'\`]@/(${forbidden.join("|")})/`, "g");
 }
 
+const listenerWeakMaps = new Set([
+  "background-process-snapshot.ts:snapshots",
+  "connection-owners.ts:byListener",
+  "connection-state-sync.ts:gitRefreshQueues",
+  "connection.ts:resumeStateByRuntime",
+  "external-tools.ts:registeredToolsByRuntime",
+  "external-tools.ts:lastSubmittingConnectionByRuntime",
+  "external-tools.ts:connectionIdByRegistrationKey",
+  "failed-teleport-cleanup.ts:cleanupStates",
+  "inbound-frame.ts:frames",
+  "input-frame-router.ts:admissions",
+  "outbound-delivery.ts:sentByGeneration",
+  "outbound-order.ts:scopes",
+  "queue-update-outbound.ts:pendingQueueEmitsByRuntime",
+  "queued-input-handoff.ts:admitting",
+  "recorded-run-resolution.ts:missingRuns",
+  "recover-recorded-turn.ts:recovering",
+  "recover-recorded-turn.ts:retryTimers",
+  "recovered-approval-retry.ts:retryStates",
+  "recovery-ownership.ts:retryCounts",
+  "runtime.ts:authorityEpochByRuntime",
+  "runtime.ts:watcherIdleStopsByListener",
+  "runtime.ts:sidebandScopesByListener",
+  "scoped-recovery.ts:schedules",
+  "single-flight.ts:pending",
+  "startup-recovery.ts:discovery",
+  "state/input-journal-runtime.ts:unbind",
+  "state/input-journal-runtime.ts:opening",
+  "state/input-output.ts:admissions",
+  "state/journal-executors.ts:executors",
+  "state/journal-turn-values.ts:staged",
+  "state/journal-turn-values.ts:links",
+  "subagent-state-cache.ts:projections",
+  "subagent-state-cache.ts:audiences",
+  "terminal-promotion-retry.ts:retries",
+  "terminal-promotion-retry.ts:expirations",
+  "turn-finished-replay.ts:replayInFlight",
+  "wire-json.ts:decoded",
+]);
+
+function checkListenerWeakMaps(file, content) {
+  if (!content.includes("WeakMap")) return;
+  const source = ts.createSourceFile(
+    file,
+    content,
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  function visit(node) {
+    if (
+      ts.isNewExpression(node) &&
+      /(?:^|\.)WeakMap$/.test(node.expression.getText(source)) &&
+      (!node.typeArguments?.length ||
+        /runtime|\b(?:object|any)\b/i.test(
+          node.typeArguments[0].getText(source),
+        ))
+    ) {
+      const name = node.parent.name?.getText(source);
+      const key = `${file.slice("src/websocket/listener/".length)}:${name}`;
+      if (!listenerWeakMaps.delete(key)) {
+        const { line } = source.getLineAndCharacterOfPosition(
+          node.getStart(source),
+        );
+        console.error(
+          `${file}:${line + 1} New runtime-keyed or untyped listener WeakMap. Keep turn state in TurnLifecycle and other state on its owning runtime.`,
+        );
+        violations++;
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+}
+
 let violations = 0;
 
 for (const rule of RULES) {
@@ -79,6 +153,8 @@ for (const rule of RULES) {
 
   for (const file of files.sort()) {
     const content = readFileSync(join(rootDir, file), "utf-8");
+    if (rule.layer === "websocket/listener")
+      checkListenerWeakMaps(file, content);
     const lines = content.split("\n");
 
     lines.forEach((line, i) => {
@@ -96,12 +172,17 @@ for (const rule of RULES) {
   }
 }
 
+for (const key of listenerWeakMaps) {
+  console.error(`Remove obsolete listener WeakMap allowance for ${key}`);
+  violations++;
+}
+
 if (violations > 0) {
   console.error(
     `Found ${violations} boundary violation${violations === 1 ? "" : "s"}.`,
   );
   console.error(
-    "Fix by moving the helper to a shared layer (utils/, types/) or inverting the dependency.\n",
+    "For import violations, move the helper to a shared layer or invert the dependency.\n",
   );
   process.exit(1);
 } else {

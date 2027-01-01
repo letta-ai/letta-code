@@ -233,3 +233,39 @@ test("backgroundIfCached returns immediately on stale cache, coalesces refreshes
   expect(fetches).toBe(2);
   expect(loadSecrets(AGENT_ID)).toEqual({ SECRET: "refreshed" });
 });
+
+test("refreshes near expiry and never serves an expired capability during an outage", async () => {
+  jest.useFakeTimers();
+  __testSetSecretsMaxAgeMs(600_000);
+  const provider = {
+    key: "OPENAI_API_KEY",
+    value: "letta_proxy_first",
+    base_url_env: "OPENAI_BASE_URL",
+    base_url: "https://api.example.com/v1/credentials/openai/v1",
+    expires_at: new Date(Date.now() + 300_000).toISOString(),
+  };
+  const plain = { key: "PLAIN", value: "plain-value" };
+  overrideListSecrets(async () => [provider, plain]);
+  expect(await refreshAndListSecrets(AGENT_ID)).toEqual([provider, plain]);
+  const replacement = {
+    ...provider,
+    value: "letta_proxy_second",
+    expires_at: new Date(Date.now() + 540_000).toISOString(),
+  };
+  overrideListSecrets(async () => [replacement, plain]);
+  jest.advanceTimersByTime(239_000);
+  await ensureSecretsLoaded(AGENT_ID);
+  expect(loadSecrets(AGENT_ID).OPENAI_API_KEY).toBe(provider.value);
+  jest.advanceTimersByTime(1000);
+  await ensureSecretsLoaded(AGENT_ID);
+  expect(loadSecrets(AGENT_ID)).toEqual({
+    OPENAI_API_KEY: replacement.value,
+    PLAIN: plain.value,
+  });
+  overrideListSecrets(async () => {
+    throw new Error("offline");
+  });
+  jest.advanceTimersByTime(300_000);
+  await ensureSecretsLoaded(AGENT_ID);
+  expect(loadSecrets(AGENT_ID)).toEqual({ PLAIN: plain.value });
+});

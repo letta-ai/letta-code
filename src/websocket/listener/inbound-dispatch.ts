@@ -1,4 +1,5 @@
 import { readMcpOriginatorDelivery } from "@/agent/mcp-originator-tokens";
+import type { TurnRecoveryOwner } from "@/types/input-command";
 import type { InputCreateMessagePayload } from "@/types/protocol_v2";
 import type { ConversationRuntimeScope } from "@/types/runtime-scope";
 import { debugLog, isDebugEnabled } from "@/utils/debug";
@@ -28,6 +29,7 @@ import {
   getActiveRuntime,
 } from "./runtime";
 import { isRuntimeTeleportPending } from "./teleport";
+import { inputRequestId } from "./timing";
 import type { ListenerTransport } from "./transport";
 import type { handleIncomingMessage } from "./turn";
 import type {
@@ -44,6 +46,8 @@ export function createIncomingMessage(
   payload: InputCreateMessagePayload,
   connectionId?: ListenerConnectionId,
   frame?: {
+    recovery_owner?: TurnRecoveryOwner;
+    request_id?: string;
     terminal_consumer_id?: string | null;
     super_run_id?: unknown;
     mcp_originator_token?: unknown;
@@ -58,9 +62,12 @@ export function createIncomingMessage(
   return {
     type: "message",
     receivedAt: Date.now(),
+    ...(frame?.request_id ? { [inputRequestId]: frame.request_id } : {}),
     connectionId,
     agentId: scope.agent_id,
     conversationId: scope.conversation_id,
+    recoveryOwner: frame?.recovery_owner,
+    externalTools: payload.external_tools,
     clientToolAllowlist: payload.client_tool_allowlist,
     clientToolset: payload.client_toolset,
     clientPreferences: payload.client_preferences,

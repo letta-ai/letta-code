@@ -116,9 +116,15 @@ function terminalAuthorityStatus(
     ) {
       return "current";
     }
-    return snapshot.record.recoveryClaimCompletion?.state === "pending"
-      ? "unknown"
-      : "stale";
+    const marker = snapshot.record.recoveryClaimCompletion;
+    if (marker?.state !== "pending") return "stale";
+    if (
+      !marker.independentSuccessor &&
+      marker.effectRevision === owner.interruptedRevision &&
+      marker.effectRevision === owner.interruptedAuthorityRevision
+    )
+      return "current";
+    return "unknown";
   } catch {
     return "unknown";
   }

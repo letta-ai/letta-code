@@ -247,6 +247,7 @@ export function getStreamRequestContext(
 }
 
 export type SendMessageStreamOptions = {
+  onPreparationStart?: (otid?: string | null) => void;
   streamTokens?: boolean;
   background?: boolean;
   agentId?: string;
@@ -342,6 +343,7 @@ export async function sendMessageStreamWithBackend(
     maxRetries: 0,
   },
 ): Promise<Stream<LettaStreamingResponse>> {
+  opts.onPreparationStart?.(messages[0]?.otid);
   const preparationStartedAt = performance.now();
   const requestStartTime = isTimingsEnabled()
     ? preparationStartedAt
@@ -387,25 +389,27 @@ export async function sendMessageStreamWithBackend(
         });
       })();
   const { clientTools, contextId } = preparedToolContext;
-  const executionRuntimeContext = getExecutionContextById(
-    preparedToolContext.contextId,
-  )?.runtimeContext;
+  const executionContext = getExecutionContextById(contextId);
+  const executionRuntimeContext = executionContext?.runtimeContext;
+  const canLoadSkills = executionContext?.toolRegistry.has("Skill") ?? false;
   const skillsStartedAt = performance.now();
   const {
     clientSkills: discoveredClientSkills,
     errors: clientSkillDiscoveryErrors,
-  } = await buildClientSkillsPayload({
-    agentId: opts.agentId,
-    workingDirectory:
-      opts.workingDirectory ??
-      executionRuntimeContext?.workingDirectory ??
-      undefined,
-    skillsDirectory: executionRuntimeContext?.skillsDirectory,
-    skillSources: opts.skillSources ?? getSkillSources(),
-    bundledSkills: executionRuntimeContext?.bundledSkills,
-    cloudSkillRepositories:
-      executionRuntimeContext?.executionSettings?.cloud_skill_repositories,
-  });
+  } = canLoadSkills
+    ? await buildClientSkillsPayload({
+        agentId: opts.agentId,
+        workingDirectory:
+          opts.workingDirectory ??
+          executionRuntimeContext?.workingDirectory ??
+          undefined,
+        skillsDirectory: executionRuntimeContext?.skillsDirectory,
+        skillSources: opts.skillSources ?? getSkillSources(),
+        bundledSkills: executionRuntimeContext?.bundledSkills,
+        cloudSkillRepositories:
+          executionRuntimeContext?.executionSettings?.cloud_skill_repositories,
+      })
+    : { clientSkills: [], errors: [] };
 
   const skillsDurationMs = Math.round(performance.now() - skillsStartedAt);
   const resolvedConversationId = conversationId;
@@ -413,12 +417,15 @@ export async function sendMessageStreamWithBackend(
     resolvedConversationId,
     opts.agentId ?? null,
   );
-  const skillPlan = planClientSkillsRequest(
-    backend,
-    { conversationId: resolvedConversationId, agentId: opts.agentId },
-    discoveredClientSkills,
-  );
-  const { clientSkills, reminder: skillReminder } = skillPlan;
+  const skillPlan = canLoadSkills
+    ? planClientSkillsRequest(
+        backend,
+        { conversationId: resolvedConversationId, agentId: opts.agentId },
+        discoveredClientSkills,
+      )
+    : null;
+  const clientSkills = skillPlan?.clientSkills ?? [];
+  const skillReminder = skillPlan?.reminder ?? null;
   const diskReminder = takePendingDiskSpaceReminder();
   const runtimeReminders = [skillReminder, diskReminder].filter(
     (text): text is string => Boolean(text),
@@ -577,7 +584,7 @@ export async function sendMessageStreamWithBackend(
       ) {
         responseStateIdsByScope.delete(responseStateScope);
       }
-      const onSkillsCompaction = skillPlan.accept();
+      const onSkillsCompaction = skillPlan?.accept();
       stream = attachResponseStateTracking(stream, {
         scope: responseStateScope,
         conversationId: resolvedConversationId,

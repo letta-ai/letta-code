@@ -16,7 +16,7 @@ export class FakeCodexTransport {
   ignoreInterrupt = false;
   onSteer?: (requestId: number) => boolean;
   completeBeforeTurnStartSettles = false;
-  configRead?: Record<string, unknown>;
+  configRead?: Record<string, unknown> | null = { config: {} };
   threadError?: { message: string; data?: Record<string, unknown> };
   initializeError = false;
   onInitialize?: (id: number) => void;
@@ -104,8 +104,10 @@ export class FakeCodexTransport {
       if (this.account) this.reply(request.id, this.account);
       else this.send({ id: request.id, error: { message: "unknown method" } });
     }
-    if (method === "config/read" && this.configRead)
-      this.reply(request.id, this.configRead);
+    if (method === "config/read" && this.configRead !== undefined) {
+      if (this.configRead) this.reply(request.id, this.configRead);
+      else this.send({ id: request.id, error: { message: "unknown method" } });
+    }
     if (method === "thread/read")
       this.reply(request.id, {
         thread: { modelProvider: this.savedProvider, model: this.resumedModel },

@@ -1,5 +1,7 @@
 #!/usr/bin/env sh
 
+node scripts/check-lockfile.js --staged || exit 1
+
 if ! node scripts/check-parent-imports.js 2>/dev/null; then
   echo ""
   echo "❌ Relative parent imports found — run 'bun run check:parent-imports' for details."

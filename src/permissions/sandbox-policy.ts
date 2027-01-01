@@ -14,17 +14,13 @@ import {
   getCommandPolicyConfigDir,
   getCommandPolicyDirectoryRoots,
   getCommandPolicyReadonlyRoots,
-  isCommandPolicyProtectionActive,
 } from "./org-command-policy";
 import {
   hasOrgPolicyRules,
   PROJECT_CONFIG_PATTERNS,
   protectedConfigDirectories,
 } from "./org-config-policy";
-import {
-  fileSandboxRules,
-  isFilePolicyProtectionActive,
-} from "./org-file-policy";
+import { fileSandboxRules } from "./org-file-policy";
 
 function configReadonlyRoots(
   spec: SandboxSpec,
@@ -87,20 +83,15 @@ export function mergeSandboxPolicy(
   if (!backend) return;
   const configDir = getCommandPolicyConfigDir(env);
   const rules = fileSandboxRules(backend, configDir, env.HOME);
-  const protectParent =
-    isFilePolicyProtectionActive() || isCommandPolicyProtectionActive();
+  const protectParent = hasOrgPolicyRules();
   if (!rules && !protectParent) return;
-  const { hasRules, ...fileRules } = rules ?? {};
-  Object.assign(spec, fileRules);
+  Object.assign(spec, rules);
   const environments =
     protectParent && configDir !== getCommandPolicyConfigDir()
       ? [process.env, env]
       : [env];
   const configs = environments.map(getCommandPolicyConfigDir);
-  const config =
-    hasOrgPolicyRules() || hasRules
-      ? configReadonlyRoots(spec, cwd, env, backend, configs)
-      : { dirs: [], files: [] };
+  const config = configReadonlyRoots(spec, cwd, env, backend, configs);
   const { filesystem } = spec;
   filesystem.readonlyRoots = [
     ...new Set([

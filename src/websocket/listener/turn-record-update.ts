@@ -56,6 +56,10 @@ export function inheritRecoveryCompletion(
       : {
           ...previous.recoveryClaimCompletion,
           independentSuccessor: true,
+          effectRecoveryOwner: previous.recoveryClaimCompletion
+            .independentSuccessor
+            ? previous.recoveryClaimCompletion.effectRecoveryOwner
+            : previous.recoveryOwner,
           effectRevision:
             previous.recoveryClaimCompletion.effectRevision ??
             previous.revision,

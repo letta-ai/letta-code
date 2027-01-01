@@ -33,6 +33,7 @@ import { clearRecoveredApprovalStateUnlessRetained } from "@/websocket/listener/
 import { bindTurnDeliveryOwner } from "./approval-delivery-owner";
 import { EMPTY_RESPONSE_MAX_RETRIES } from "./constants";
 import { getConversationWorkingDirectory } from "./cwd";
+import { bindInlineExternalTools } from "./external-tools";
 import { listenerWorkBudget } from "./fifo-time-slice";
 import { emitInterruptApprovals, populateInterruptQueue } from "./interrupts";
 import { getOrCreateConversationPermissionModeStateRef } from "./permission-mode";
@@ -153,6 +154,12 @@ async function handleIncomingMessageInner(
     existingTurnLease ??
     runtime.turnLifecycle.begin({
       origin: "message",
+      toolSelection: {
+        clientToolAllowlist: msg.clientToolAllowlist,
+        clientToolset: msg.clientToolset,
+        excludeInteractiveTools: msg.excludeInteractiveTools,
+      },
+      inlineExternalTools: bindInlineExternalTools(runtime, msg),
       workingDirectory: turnWorkingDirectory,
     });
   const originConnectionCanResume = bindTurnDeliveryOwner(
@@ -257,6 +264,7 @@ async function handleIncomingMessageInner(
       setup.pendingNormalizationInterruptedToolCallIds;
     cachedTitleAgent = setup.getCachedAgent();
     const initial = await startTurnInput({
+      onPreparationStart: setup.onPreparationStart,
       conversationId,
       agentId,
       socket,
@@ -451,8 +459,11 @@ async function handleIncomingMessageInner(
           break;
         }
         const latestErrorInfo = result.errorInfo;
-        const { errorDetail, retryErrorDetail, providerTimeout } =
-          getPostStopErrorDetails(latestErrorInfo, runErrorInfo, fallbackError);
+        const { errorDetail, providerTimeout } = getPostStopErrorDetails(
+          latestErrorInfo,
+          runErrorInfo,
+          fallbackError,
+        );
         const quotaError = latestErrorInfo ?? runErrorInfo ?? errorDetail;
         const deploymentInterrupted =
           isCloudApiDeploymentInterrupted(latestErrorInfo) ||
@@ -696,7 +707,7 @@ async function handleIncomingMessageInner(
           providerAttempts: llmApiErrorRetries,
           stopReason: (stopReason as StopReasonType) || "error",
           runId: lastRunId,
-          errorDetail: retryErrorDetail,
+          errorDetail,
           providerTimeout,
         });
         if (finishIfInterrupted(lastRunId || runtime.activeRunId)) {
@@ -708,8 +719,7 @@ async function handleIncomingMessageInner(
           const retry = await sendPostStopRetry({
             deploymentInterrupted,
             input: turnInput,
-            errorDetail: retryErrorDetail,
-            providerTimeout,
+            errorDetail,
             attempt: llmApiErrorRetries,
             socket,
             runtime,

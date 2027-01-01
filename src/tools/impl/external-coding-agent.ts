@@ -40,6 +40,7 @@ import type { SubagentStartupErrorCode } from "@/types/subagent-protocol";
 import { debugLog } from "@/utils/debug";
 import type { Base64ImageContentPart } from "@/utils/message-image-normalization";
 import { withNativeCliPath } from "@/utils/native-cli-env";
+import type { SecretEntries } from "@/utils/secrets-store";
 import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
 import { SYSTEMD_MISSING_EXECUTABLE_PATTERN } from "@/utils/systemd-workload-scope";
 import { runAntigravityTurn } from "./antigravity-session";
@@ -259,25 +260,40 @@ export function buildExternalCodingAgentMcpReminder(
 export async function resolveExternalCodingAgentMcpReminder(
   parentAgentId: string,
   mcp: ExternalCodingAgentMcpOptions | undefined,
-  deps: McpServersReminderDependencies = {},
+  deps: McpServersReminderDependencies & { signal?: AbortSignal } = {},
 ): Promise<string | undefined> {
   if (mcp?.inherit === false) return undefined;
-  const scopeAgentId = await getMcpScopeAgentId(
-    parentAgentId,
-    undefined,
-    deps.lookupParentAgent,
-  );
+  const { signal } = deps;
+  signal?.throwIfAborted();
+  const deadline = Promise.withResolvers<null>();
+  const abort = () => deadline.reject(signal?.reason);
+  signal?.addEventListener("abort", abort, { once: true });
+  const timeoutMs = 5_000;
+  const timer = setTimeout(() => deadline.resolve(null), timeoutMs);
   let inventory: ExternalCodingAgentMcpEntry[];
   try {
-    ({ entries: inventory } = await listMcpServersForAgent(
-      scopeAgentId,
-      createSharedReminderState(),
-      deps,
-      5_000,
-    ));
-  } catch (error) {
-    debugLog("mcp", "Failed to load worker MCP inventory: %s", error);
-    return buildMcpServersReminderText(null);
+    const scopeAgentId = await Promise.race([
+      getMcpScopeAgentId(parentAgentId, undefined, deps.lookupParentAgent),
+      deadline.promise,
+    ]);
+    if (scopeAgentId === null) return buildMcpServersReminderText(null);
+    const result = await Promise.race([
+      listMcpServersForAgent(
+        scopeAgentId,
+        createSharedReminderState(),
+        deps,
+        timeoutMs,
+      ).catch((error) => {
+        debugLog("mcp", "Failed to load worker MCP inventory: %s", error);
+        return null;
+      }),
+      deadline.promise,
+    ]);
+    if (!result) return buildMcpServersReminderText(null);
+    inventory = result.entries;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
   }
   return buildExternalCodingAgentMcpReminder(
     selectExternalCodingAgentMcpEntries(inventory, mcp?.servers),
@@ -503,10 +519,16 @@ export async function resolveExternalCodingAgentSecretEnv(
   parentAgentId: string,
   lookupParent?: ParentAgentLookup,
 ): Promise<Record<string, string>> {
-  const { ensureSecretsLoaded, loadSecrets } = await import(
-    "@/utils/secrets-store"
-  );
-  let inherited: Record<string, string> = {};
+  return (await resolveExternalWorkerSecrets(parentAgentId, lookupParent)).env;
+}
+
+export async function resolveExternalWorkerSecrets(
+  parentAgentId: string,
+  lookupParent?: ParentAgentLookup,
+) {
+  const { ensureSecretsLoaded, loadSecretEntries, secretEnvironment } =
+    await import("@/utils/secrets-store");
+  let inherited: SecretEntries = {};
   try {
     const scopeAgentId = await getMcpScopeAgentId(
       parentAgentId,
@@ -515,13 +537,16 @@ export async function resolveExternalCodingAgentSecretEnv(
     );
     if (scopeAgentId !== parentAgentId) {
       await ensureSecretsLoaded(scopeAgentId);
-      inherited = loadSecrets(scopeAgentId);
+      inherited = loadSecretEntries(scopeAgentId);
     }
   } catch {}
   try {
     await ensureSecretsLoaded(parentAgentId);
   } catch {}
-  return { ...inherited, ...loadSecrets(parentAgentId) };
+  return secretEnvironment({
+    ...inherited,
+    ...loadSecretEntries(parentAgentId),
+  });
 }
 
 const EXTERNAL_WORKER_SECRETS_REMINDER = `${SYSTEM_REMINDER_OPEN}
@@ -541,15 +566,18 @@ export async function buildExternalWorkerLaunchEnv(
   >,
   deps: Pick<ExternalCodingAgentDependencies, "env" | "resolveSecretEnv"> = {},
 ): Promise<ExternalWorkerLaunchEnv> {
-  const secretEnv = {
-    ...(await (deps.resolveSecretEnv ?? resolveExternalCodingAgentSecretEnv)(
-      options.parentAgentId,
-    )),
-  };
+  let injected: Pick<ExternalWorkerLaunchEnv, "env" | "secretEnv">;
+  if (deps.resolveSecretEnv) {
+    const values = await deps.resolveSecretEnv(options.parentAgentId);
+    injected = { env: values, secretEnv: values };
+  } else {
+    injected = await resolveExternalWorkerSecrets(options.parentAgentId);
+  }
+  const secretEnv = { ...injected.secretEnv };
   const baseEnv = deps.env ?? process.env;
   const env = withNativeCliPath({
     ...baseEnv,
-    ...secretEnv,
+    ...injected.env,
     AGENT_ID: options.parentAgentId,
     LETTA_AGENT_ID: options.parentAgentId,
     LETTA_PARENT_AGENT_ID: options.parentAgentId,
@@ -605,15 +633,18 @@ export interface ExternalWorkerResumeEnvDependencies
 export async function buildExternalWorkerResumeEnv(
   options: Pick<
     ExternalCodingAgentRunOptions,
-    "parentAgentId" | "actingUserId"
+    "parentAgentId" | "actingUserId" | "signal"
   >,
   deps: ExternalWorkerResumeEnvDependencies = {},
 ): Promise<ExternalWorkerLaunchEnv> {
   const mcpReminder = await (
     deps.resolveMcpReminder ??
     ((parentAgentId: string) =>
-      resolveExternalCodingAgentMcpReminder(parentAgentId, undefined))
+      resolveExternalCodingAgentMcpReminder(parentAgentId, undefined, {
+        signal: options.signal,
+      }))
   )(options.parentAgentId).catch(() => undefined);
+  options.signal?.throwIfAborted();
   return buildExternalWorkerLaunchEnv({ ...options, mcpReminder }, deps);
 }
 

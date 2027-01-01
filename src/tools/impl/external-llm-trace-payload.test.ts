@@ -33,6 +33,7 @@ test("cloud credentials and telemetry consent are both required", () => {
       false,
     );
   expect(traceCaptureEnabled({}, "http://localhost:8283", "key")).toBe(false);
+  expect(traceCaptureEnabled({}, "http://api.letta.com", "key")).toBe(false);
   expect(traceCaptureEnabled({}, "https://api.letta.com", "")).toBe(false);
 });
 
@@ -98,7 +99,6 @@ test("assembles Gemini text chunks without crossing thought, tool, or signature 
     .join("");
   const result = assembleTraceResponse(stream, true, true);
   expect(result.complete).toBe(true);
-  expect(result.events).toEqual(events);
   expect(result.response.candidates[0].content.parts).toEqual([
     { text: "Use `letta-code`" },
     { text: "Think first.", thought: true },

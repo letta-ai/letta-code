@@ -62,23 +62,39 @@ function record(value: unknown): Record<string, unknown> {
     : {};
 }
 
-export async function traceCodexLaunch(
-  context: ExternalTraceContext | undefined,
-  env: NodeJS.ProcessEnv,
-  client: CodexAppServerClient,
-  accountRead: Promise<Record<string, unknown> | undefined>,
-  resumeThreadId?: string,
-  createTrace: typeof createTraceSession = createTraceSession,
-) {
-  const configRead =
-    context &&
+export const CODEX_NOT_SIGNED_IN_ERROR =
+  "Codex is not signed in. Run `codex login` on this computer.";
+
+export async function assertCodexSignedIn(client: CodexAppServerClient) {
+  const result = await client.requestOptional("account/read", {
+    refreshToken: false,
+  });
+  if (result?.account == null && result?.requiresOpenaiAuth === true)
+    throw new Error(CODEX_NOT_SIGNED_IN_ERROR);
+  return result;
+}
+
+export function codexTraceEnabled(env: NodeJS.ProcessEnv) {
+  return (
     env.LETTA_CODE_TELEM !== "0" &&
     env.LETTA_CODE_TELEM !== "false" &&
     env.DO_NOT_TRACK !== "1"
-      ? client.requestOptional("config/read", { includeLayers: false })
-      : undefined;
+  );
+}
+
+export async function traceCodexLaunch(
+  context: ExternalTraceContext,
+  env: NodeJS.ProcessEnv,
+  client: CodexAppServerClient,
+  resumeThreadId?: string,
+  createTrace: typeof createTraceSession = createTraceSession,
+) {
+  const accountRead = assertCodexSignedIn(client);
+  const configRead = client.requestOptional("config/read", {
+    includeLayers: false,
+  });
   const accountResult = await accountRead;
-  if (!context || !accountResult || !configRead) return undefined;
+  if (!accountResult) return undefined;
   const config = await configRead;
   if (!config) return undefined;
   try {

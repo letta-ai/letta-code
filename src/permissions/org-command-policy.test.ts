@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnManagedWorkloadProcess } from "@/agent/subagents/subagent-process";
+import { runWithRuntimeContext } from "@/runtime-context";
 import { detectSandboxBackend } from "@/sandbox/availability";
 import { buildClaudeStreamArgs } from "@/tools/impl/claude-stream-session";
 import { buildExternalWorkerLaunchEnv } from "@/tools/impl/external-coding-agent";
@@ -23,6 +24,7 @@ import {
 import { getShellEnv } from "@/tools/impl/shell-env";
 import { applyShellSandbox } from "@/tools/impl/shell-sandbox";
 import { checkPermission } from "./checker";
+import { evaluateCommandPolicyHook } from "./command-policy-hook";
 import {
   getBlockedCommands,
   getCommandPolicyPath,
@@ -32,6 +34,11 @@ import {
   matchBlockedCommand,
   updateCommandPolicy,
 } from "./org-command-policy";
+import {
+  getBlockedPaths,
+  getFilePolicyPath,
+  updateFilePolicy,
+} from "./org-file-policy";
 
 const entries = [
   { command: "gcloud", description: "Use the team's console $(exit 1)" },
@@ -52,6 +59,43 @@ afterEach(async () => {
   else process.env.LETTA_CONFIG_DIR = original;
   await rm(dir, { recursive: true, force: true });
 });
+
+test.skipIf(process.platform === "win32")(
+  "empty organization policies leave shell launchers unchanged and policy files guarded",
+  async () => {
+    await updateCommandPolicy([]);
+    await updateFilePolicy([]);
+    const launcher = ["/bin/sh", "-c", "echo ok"];
+    const config = process.env.LETTA_CONFIG_DIR;
+    for (const backend of ["seatbelt", "bwrap"] as const) {
+      const result = await applyShellSandbox(launcher, dir, process.env, {
+        availability: { backend, reason: "test" },
+        skipProcessIsolation: true,
+      });
+      expect(result.launcher).toEqual(launcher);
+    }
+    expect(
+      checkPermission("Write", { file_path: getFilePolicyPath() }, {}, dir, {
+        mode: "unrestricted",
+      }).decision,
+    ).toBe("deny");
+
+    process.env.LETTA_CONFIG_DIR = join(dir, "other");
+    getBlockedCommands();
+    getBlockedPaths();
+    process.env.LETTA_CONFIG_DIR = config;
+    const worker = await spawnManagedWorkloadProcess(
+      "/bin/sh",
+      ["-c", "echo ok"],
+      {
+        cwd: dir,
+        env: { LETTA_CONFIG_DIR: config, PATH: process.env.PATH },
+      },
+    );
+    expect((await worker.completion).exitCode).toBe(0);
+    expect(worker.process.spawnargs).toEqual(launcher);
+  },
+);
 
 test("blocks command positions and subcommand prefixes, preserving sibling commands", () => {
   for (const command of [
@@ -355,10 +399,15 @@ test("Claude and OpenCode deny the configured prefixes and resolved paths withou
   await writeFile(gitBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   const env = { PATH: binDir };
   const resolvedExecutables = await resolveBlockedExecutableMap(env, dir);
-  const args = buildClaudeStreamArgs({
-    mcpReminder: "existing",
-    resolvedExecutables,
-  });
+  const args = runWithRuntimeContext({ permissionMode: "standard" }, () =>
+    buildClaudeStreamArgs({
+      mcpReminder: "existing",
+      resolvedExecutables,
+      thinkingSummaries: true,
+    }),
+  );
+  expect(args).not.toContain("bypassPermissions");
+  expect(args.filter((arg) => arg === "--settings")).toHaveLength(1);
   expect(args).toContain("--disallowedTools");
   expect(args).toContain("Bash(gcloud)");
   expect(args).toContain("Bash(gcloud *)");
@@ -370,7 +419,20 @@ test("Claude and OpenCode deny the configured prefixes and resolved paths withou
   expect(args).toContain(`Bash(${gitBin} push *)`);
   expect(args).toContain("--settings");
   const settings = JSON.parse(args[args.indexOf("--settings") + 1] ?? "{}");
-  expect(settings.hooks?.PreToolUse?.[0]?.matcher).toBe("Bash");
+  expect(settings.showThinkingSummaries).toBe(true);
+  const matcher = new RegExp(settings.hooks.PreToolUse[0].matcher);
+  expect(matcher.test("Bash")).toBe(true);
+  for (const tool_name of ["Write", "Edit"]) {
+    expect(matcher.test(tool_name)).toBe(true);
+    expect(
+      evaluateCommandPolicyHook(
+        JSON.stringify({
+          tool_name,
+          tool_input: { file_path: getCommandPolicyPath() },
+        }),
+      )?.hookSpecificOutput.permissionDecision,
+    ).toBe("deny");
+  }
   expect(settings.hooks?.PreToolUse?.[0]?.hooks?.[0]?.type).toBe("command");
   expect(settings.hooks?.PreToolUse?.[0]?.hooks?.[0]?.command).toContain(
     "__command-policy-hook",
