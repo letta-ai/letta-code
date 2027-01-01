@@ -92,6 +92,7 @@ type ModelToolsetCommandContext = {
 };
 
 type ModelScopeSnapshot = {
+  agentName?: string | null;
   modelHandle: string | null;
   llmConfig: {
     model?: string | null;
@@ -158,7 +159,7 @@ function withContextWindow(
   };
 }
 
-async function getCurrentModelScopeSnapshot(params: {
+export async function getCurrentModelScopeSnapshot(params: {
   agentId: string | null;
   conversationId: string;
 }): Promise<ModelScopeSnapshot> {
@@ -204,6 +205,7 @@ async function getCurrentModelScopeSnapshot(params: {
 
   if (!conversation) {
     return {
+      agentName: agent.name,
       modelHandle: agentModelHandle,
       llmConfig: withContextWindow(
         agent.llm_config as ModelScopeSnapshot["llmConfig"],
@@ -223,6 +225,7 @@ async function getCurrentModelScopeSnapshot(params: {
       : undefined;
 
   return {
+    agentName: agent.name,
     modelHandle: conversationModel ?? agentModelHandle,
     llmConfig: withContextWindow(
       agent.llm_config as ModelScopeSnapshot["llmConfig"],

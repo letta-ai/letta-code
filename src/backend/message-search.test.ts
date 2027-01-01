@@ -302,7 +302,7 @@ describe("message search backend routing", () => {
         messages,
       });
 
-      const results = searchLocalTranscriptMessages(storageDir, {
+      const results = await searchLocalTranscriptMessages(storageDir, {
         query: "large_needle",
         limit: 10,
       });
@@ -315,9 +315,11 @@ describe("message search backend routing", () => {
         "conv-large",
       ]);
       expect(
-        searchLocalTranscriptMessages(storageDir, {
-          query: '"screenshot 31"',
-        }).map((result) => result.message_id),
+        (
+          await searchLocalTranscriptMessages(storageDir, {
+            query: '"screenshot 31"',
+          })
+        ).map((result) => result.message_id),
       ).toEqual(["result-31"]);
     } finally {
       await rm(storageDir, { recursive: true, force: true });

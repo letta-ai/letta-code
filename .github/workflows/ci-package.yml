@@ -58,6 +58,13 @@ jobs:
           LETTA_CODE_TELEM: "0"
         run: bun run test:built-entrypoints
 
+      - name: Test built terminal UI
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        env:
+          LETTA_CODE_TELEM: "0"
+          LETTA_TEST_BUILT_ARTIFACT: "1"
+        run: LETTA_TEST_CLI_BUNDLE="$PWD/letta.js" bun test src/tui/built-entrypoint.test.ts --timeout 60000
+
       - name: Launch the bundled child CLI through the App Server
         if: runner.os == 'Linux' && runner.arch == 'X64'
         env:

@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { glob } from "glob";
 import ts from "typescript";
+import { checkTuiBoundaries } from "./check-tui-boundaries.js";
 
 const rootDir = process.cwd();
 
@@ -153,6 +154,8 @@ for (const rule of RULES) {
     });
   }
 }
+
+violations += await checkTuiBoundaries(rootDir);
 
 for (const key of listenerWeakMaps) {
   console.error(`Remove obsolete listener WeakMap allowance for ${key}`);

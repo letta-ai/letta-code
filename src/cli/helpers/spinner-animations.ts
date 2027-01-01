@@ -399,3 +399,18 @@ export function spinnerWidthForTier(tier: number): number {
   if (!firstKey) return 1;
   return BRAILLE_ANIMATIONS[firstKey].cellWidth;
 }
+
+export function resolveAnimationKey(
+  animation: BrailleAnimationKey | undefined,
+  tier: number | undefined,
+  seed: number,
+): BrailleAnimationKey {
+  if (animation) return animation;
+  const pool =
+    tier === undefined
+      ? STREAMING_STATUS_ANIMATION_KEYS
+      : (CONTEXT_TIER_ANIMATIONS[
+          Math.max(0, Math.min(CONTEXT_TIER_COUNT - 1, tier))
+        ] ?? STREAMING_STATUS_ANIMATION_KEYS);
+  return pool[((seed % pool.length) + pool.length) % pool.length] ?? "orbit";
+}

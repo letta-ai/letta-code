@@ -1,0 +1,50 @@
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -14,1 +14,3 @@
+-	"exports": {
++	"sideEffects": false,
++	"exports": {
++		"./dist/*": "./dist/*",
+diff --git a/dist/modes/interactive/components/footer.js b/dist/modes/interactive/components/footer.js
+--- a/dist/modes/interactive/components/footer.js
++++ b/dist/modes/interactive/components/footer.js
+@@ -183,5 +183,5 @@
+             contextPercentStr = contextPercentDisplay;
+         }
+-        statsParts.push(contextPercentStr);
++        if (contextUsage) statsParts.push(contextPercentStr);
+         if (areExperimentalFeaturesEnabled()) {
+             statsParts.push(`${theme.fg("dim", "•")} ${theme.bold(theme.fg("warning", "xp"))}`);
+diff --git a/dist/modes/interactive/components/model-selector.js b/dist/modes/interactive/components/model-selector.js
+--- a/dist/modes/interactive/components/model-selector.js
++++ b/dist/modes/interactive/components/model-selector.js
+@@ -91,4 +91,6 @@
+         if (this.onSelectAsDefaultCallback) {
+             this.addChild(new Text(theme.fg("dim", `  ${keyDisplayText("tui.select.confirm")} to select · ${keyDisplayText("app.models.save")} to set as default · ${keyDisplayText("tui.select.cancel")} to cancel`), 0, 0));
++        } else {
++            this.addChild(new Text(theme.fg("dim", `  ${keyDisplayText("tui.select.confirm")} to select · ${keyDisplayText("tui.select.cancel")} to cancel`), 0, 0));
+         }
+         // Add bottom border
+diff --git a/dist/modes/interactive/components/thinking-selector.js b/dist/modes/interactive/components/thinking-selector.js
+--- a/dist/modes/interactive/components/thinking-selector.js
++++ b/dist/modes/interactive/components/thinking-selector.js
+@@ -50,6 +50,9 @@
+         this.addChild(new Text("Thinking Level", 0, 0));
+         this.addChild(new Spacer(1));
+-        this.addChild(new Text(`${keyDisplayText("app.thinking.cycle")} cycles thinking levels in-session`, 0, 0));
+-        this.addChild(new Spacer(1));
++        const cycle = keyDisplayText("app.thinking.cycle");
++        if (cycle) {
++            this.addChild(new Text(`${cycle} cycles thinking levels in-session`, 0, 0));
++            this.addChild(new Spacer(1));
++        }
+         this.searchInput = new Input();
+         this.searchInput.onSubmit = () => this.selectList.handleInput("\r");
+@@ -61,5 +64,5 @@
+         this.addChild(this.selectList);
+         this.addChild(new Spacer(1));
+-        this.addChild(new Text(theme.fg("dim", `  ${keyDisplayText("tui.select.confirm")} to select · ${keyDisplayText("app.thinking.save")} to set as default · ${keyDisplayText("tui.select.cancel")} to cancel`), 0, 0));
++        this.addChild(new Text(theme.fg("dim", `  ${keyDisplayText("tui.select.confirm")} to select · ${this.onSelectAsDefault && keyDisplayText("app.thinking.save") ? keyDisplayText("app.thinking.save") + " to set as default · " : ""}${keyDisplayText("tui.select.cancel")} to cancel`), 0, 0));
+         // Add bottom border
+         this.addChild(new DynamicBorder());

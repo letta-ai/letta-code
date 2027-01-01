@@ -50,7 +50,13 @@ export function isExecuteCommandCommand(
     typeof c.command_id === "string" &&
     typeof c.request_id === "string" &&
     isAgentRuntimeScope(c.runtime) &&
-    (c.args === undefined || typeof c.args === "string")
+    (c.args === undefined || typeof c.args === "string") &&
+    (c.hook_change === undefined || c.command_id === "hooks") &&
+    (c.statusline_width === undefined ||
+      (c.command_id === "statusline" &&
+        Number.isSafeInteger(c.statusline_width) &&
+        c.statusline_width >= 1 &&
+        c.statusline_width <= 1000))
   );
 }
 

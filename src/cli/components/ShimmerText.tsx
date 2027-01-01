@@ -1,5 +1,6 @@
 import chalk from "chalk";
 import { memo } from "react";
+import { formatShimmer } from "@/cli/helpers/shimmer";
 import { colors } from "./colors.js";
 import { Text } from "./Text";
 
@@ -25,72 +26,16 @@ export const ShimmerText = memo(function ShimmerText({
   shimmerOffset,
   wrap,
 }: ShimmerTextProps) {
-  const prefix = boldPrefix ? `${boldPrefix} ` : "";
-  const prefixLen = prefix.length;
-  const fullText = `${prefix}${message}…`;
-
-  const start = Math.max(0, shimmerOffset);
-  const end = Math.max(start, shimmerOffset + 3);
-
-  type Segment = { key: string; text: string; color?: string; bold?: boolean };
-  const segments: Segment[] = [];
-
-  const pushRegion = (
-    text: string,
-    regionStart: number,
-    regionColor?: string,
-  ) => {
-    if (!text) return;
-
-    const regionEnd = regionStart + text.length;
-    const crossesPrefix = regionStart < prefixLen && regionEnd > prefixLen;
-
-    if (!crossesPrefix) {
-      const bold = regionStart < prefixLen;
-      segments.push({
-        key: `${regionStart}:${regionColor ?? ""}:${bold ? "b" : "n"}`,
-        text,
-        color: regionColor,
-        bold,
-      });
-      return;
-    }
-
-    const cut = Math.max(0, prefixLen - regionStart);
-    const left = text.slice(0, cut);
-    const right = text.slice(cut);
-
-    if (left)
-      segments.push({
-        key: `${regionStart}:${regionColor ?? ""}:b`,
-        text: left,
-        color: regionColor,
-        bold: true,
-      });
-    if (right)
-      segments.push({
-        key: `${prefixLen}:${regionColor ?? ""}:n`,
-        text: right,
-        color: regionColor,
-        bold: false,
-      });
-  };
-
-  const before = fullText.slice(0, start);
-  const shimmer = fullText.slice(start, end);
-  const after = fullText.slice(end);
-
-  pushRegion(before, 0, color);
-  pushRegion(shimmer, start, shimmerColor);
-  pushRegion(after, end, color);
-
-  const formatted = segments
-    .map((seg) => {
-      let styled = chalk.hex(seg.color || color)(seg.text);
-      if (seg.bold) styled = chalk.bold(styled);
-      return styled;
-    })
-    .join("");
-
+  const formatted = formatShimmer(
+    boldPrefix ?? "",
+    message,
+    shimmerOffset,
+    color,
+    shimmerColor,
+    (text, hex, bold) => {
+      const styled = chalk.hex(hex)(text);
+      return bold ? chalk.bold(styled) : styled;
+    },
+  );
   return <Text wrap={wrap}>{formatted}</Text>;
 });

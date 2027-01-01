@@ -17,6 +17,7 @@ const roots = [
   "grammy",
   "@pierre/diffs",
   "@shikijs/langs",
+  "@earendil-works/pi-tui",
   "sharp",
 ];
 

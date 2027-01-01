@@ -212,7 +212,7 @@ globalThis.fetch = (input, init) => {
         frame.command_id = alias;
         expect(await send("--recent 2")).toMatchObject({
           success: false,
-          output: expect.stringContaining("Use the TUI"),
+          output: expect.stringContaining("Memory filesystem is not enabled"),
         });
         expect(await send('--instruction "remember this"')).toMatchObject({
           success: true,

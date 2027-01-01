@@ -34,7 +34,7 @@ export const LISTENER_MOD_CAPABILITIES: ModCapabilities = {
   permissions: true,
   providers: true,
   ui: {
-    panels: false,
+    panels: true,
   },
 };
 

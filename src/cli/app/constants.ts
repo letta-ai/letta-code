@@ -15,7 +15,7 @@ export const EMPTY_RESPONSE_MAX_RETRIES = 2;
 export const CONVERSATION_BUSY_MAX_RETRIES = 3;
 
 export const INTERRUPT_MESSAGE =
-  "Interrupted – tell the agent what to do differently. Something went wrong? Use /feedback to report issues.";
+  "Interrupted – tell the agent what to do differently.";
 
 export const ERROR_FEEDBACK_HINT =
   "Something went wrong? Use /feedback to report issues.";

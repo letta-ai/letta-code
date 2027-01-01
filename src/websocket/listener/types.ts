@@ -39,6 +39,7 @@ import type {
   ServiceCommandResponse,
 } from "@/types/service-protocol";
 import type { GroupedMap } from "@/utils/grouped-map";
+import type { StatuslineModelContext } from "./commands/statusline";
 import type { ListenerMemorySyncNotices } from "./memory-sync-notices";
 import type { inputRequestId } from "./timing";
 import type { ListenerTransport } from "./transport";
@@ -327,6 +328,7 @@ export type ConversationRuntime = {
   pendingTerminalDeliveryCount: number;
   reminderState: SharedReminderState;
   contextTracker: ContextTracker;
+  statuslineModelContext?: StatuslineModelContext;
 };
 
 export type ListenerConnectionId = string;
