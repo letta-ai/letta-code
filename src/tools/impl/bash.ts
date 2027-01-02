@@ -204,6 +204,14 @@ export async function spawnCommand(
 }
 
 const NOTIFICATION_TAIL_LINES = 50;
+const NOTIFICATION_PREVIEW_CHARS = 200;
+
+function notificationPreview(text: string): string {
+  const line = text.trim().replace(/[\r\n]+/g, " ");
+  return line.length <= NOTIFICATION_PREVIEW_CHARS
+    ? line
+    : `${line.slice(0, NOTIFICATION_PREVIEW_CHARS - 1).toWellFormed()}…`;
+}
 
 function formatStreamTail(
   label: "stdout" | "stderr",
@@ -253,18 +261,16 @@ function notifyBackgroundCompletion(params: {
     return;
   }
 
-  const label = description?.trim() || bgProcess.command;
+  const secrets = bgProcess.secrets ?? {};
+  const label = notificationPreview(
+    scrubSecretsFromString(description?.trim() || bgProcess.command, secrets),
+  );
   const durationMs = bgProcess.startTime
     ? Math.max(0, Date.now() - bgProcess.startTime.getTime())
     : undefined;
 
-  const { content: result } = truncateByChars(
-    scrubSecretsFromString(
-      [`$ ${bgProcess.command}`, detail, formatBackgroundOutputTail(bgProcess)]
-        .filter(Boolean)
-        .join("\n\n"),
-      bgProcess.secrets ?? {},
-    ),
+  const { content: output } = truncateByChars(
+    scrubSecretsFromString(formatBackgroundOutputTail(bgProcess), secrets),
     LIMITS.BASH_NOTIFICATION_CHARS,
     "Bash",
     { useMiddleTruncation: true },
@@ -276,7 +282,7 @@ function notifyBackgroundCompletion(params: {
       taskId: bashId,
       status,
       summary: `Background command "${label}" ${status}`,
-      result,
+      result: `${notificationPreview(scrubSecretsFromString(detail, secrets))}\n\n${output}`,
       outputFile,
       usage: durationMs === undefined ? undefined : { durationMs },
     }),
