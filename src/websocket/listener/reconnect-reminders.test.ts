@@ -123,6 +123,7 @@ const SECTIONS = {
   variables: /\$REGION|agent variables were updated/,
   secrets: /secrets are set on your agent|agent secrets were updated/,
   mcp: /MCP servers with available tools/,
+  session: /## Device Information/,
 };
 const ALL = Object.keys(SECTIONS);
 
@@ -130,13 +131,11 @@ async function newConversation(): Promise<string> {
   return (await backend.createConversation({ agent_id: agentId })).id;
 }
 
-function connect(conversationId: string) {
+function connect(conversationId: string, cwd = root) {
   clearSecretsCache(agentId);
-  const runtime = getOrCreateScopedRuntime(
-    createRuntime(),
-    agentId,
-    conversationId,
-  );
+  const listener = createRuntime();
+  listener.bootWorkingDirectory = cwd;
+  const runtime = getOrCreateScopedRuntime(listener, agentId, conversationId);
   return async (): Promise<string[]> => {
     const sent = requests.length;
     await handleIncomingMessage(
@@ -236,4 +235,40 @@ test("an unreadable vault on reconnect does not report the secrets as removed", 
 
   secretNames = [];
   expect(await connect(conversationId)()).toEqual(["secrets"]);
+});
+
+test("a reconnect ignores elapsed time but reports a new directory or version once", async () => {
+  const conversationId = await newConversation();
+  expect(await connect(conversationId)()).toEqual(ALL);
+  const { setSystemTime } = await import("bun:test");
+  try {
+    setSystemTime(new Date(Date.now() + 5 * 60_000));
+    expect(await connect(conversationId)()).toEqual([]);
+  } finally {
+    setSystemTime();
+  }
+
+  const cwd = join(root, "state");
+  expect(await connect(conversationId, cwd)()).toEqual(["session"]);
+  expect(await connect(conversationId, cwd)()).toEqual([]);
+
+  const version = await import("@/version");
+  restores.push(spyOn(version, "getVersion").mockReturnValue("1.2.3-test"));
+  expect(await connect(conversationId, cwd)()).toEqual(["session"]);
+  expect(await connect(conversationId, cwd)()).toEqual([]);
+});
+
+test("a v1 file without a session key refreshes only the device information", async () => {
+  const conversationId = await newConversation();
+  expect(await connect(conversationId)()).toEqual(ALL);
+  const scope = getConversationRuntimeKey(agentId, conversationId);
+  const path = conversationStateFile(backend, "delivered-reminders", scope);
+  if (!path) throw new Error("Missing reminder state path");
+  const saved = JSON.parse(await readFile(path, "utf8"));
+  expect(saved.sessionContextKey).toMatch(/^[a-f0-9]{64}$/);
+  delete saved.sessionContextKey;
+  await writeFile(path, JSON.stringify(saved));
+
+  expect(await connect(conversationId)()).toEqual(["session"]);
+  expect(await connect(conversationId)()).toEqual([]);
 });

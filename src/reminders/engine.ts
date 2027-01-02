@@ -378,7 +378,12 @@ async function buildSessionContextReminder(
     reason,
     shellContext: context.shellContext,
   });
-  return reminder || null;
+  if (!reminder) return null;
+  const unchanged =
+    reason === "initial_attach" &&
+    context.state.lastSentSessionContextKey === reminder.key;
+  context.state.lastSentSessionContextKey = reminder.key;
+  return unchanged ? null : reminder.text;
 }
 
 async function buildConversationBootstrapReminderPart(

@@ -18,6 +18,7 @@ type DeliveredReminders = {
   variablesKey?: string | null;
   secretNamesKey: string | null;
   mcpServerNamesKey: string | null;
+  sessionContextKey?: string | null;
 };
 
 const prunedDirectories = new Set<string>();
@@ -46,7 +47,8 @@ async function loadDeliveredReminders(
       isKey(saved.agentInfoKey) &&
       isKey(saved.variablesKey ?? null) &&
       isKey(saved.secretNamesKey) &&
-      isKey(saved.mcpServerNamesKey)
+      isKey(saved.mcpServerNamesKey) &&
+      isKey(saved.sessionContextKey ?? null)
       ? (saved as DeliveredReminders)
       : null;
   } catch {
@@ -75,6 +77,7 @@ export async function syncConversationReminderState(
       state.lastSentSecretNamesKey = saved.secretNamesKey;
       state.hasSentMcpServersInfo = saved.mcpServerNamesKey !== null;
       state.lastSentMcpServerNamesKey = saved.mcpServerNamesKey;
+      state.lastSentSessionContextKey = saved.sessionContextKey ?? null;
     }
   }
   syncReminderStateFromContextMessages(state, messageIds);
@@ -103,6 +106,9 @@ export async function saveDeliveredReminders(
       : null,
     mcpServerNamesKey: state.hasSentMcpServersInfo
       ? state.lastSentMcpServerNamesKey
+      : null,
+    sessionContextKey: state.hasSentSessionContext
+      ? state.lastSentSessionContextKey
       : null,
   };
   const directory = dirname(path);
