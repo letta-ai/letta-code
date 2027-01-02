@@ -26,6 +26,7 @@ import { discoverMcpServers, nativeMcpServers } from "./cloud-tools-config";
 import { createCursorProgress } from "./cursor-progress";
 import type { CursorWorkerEvent, CursorWorkerStart } from "./cursor-worker";
 import { withCommandPolicyNotice } from "./external-command-policy";
+import { tokenCount } from "./external-token-usage";
 import type { ExternalWorkerListeners } from "./external-tool-call";
 import { withExternalWorkerSessionId } from "./external-worker-session-prompt";
 
@@ -330,7 +331,7 @@ export async function runCursorTurn(
           result = {
             ...base,
             model: event.result.model?.id ?? model,
-            totalTokens: event.result.usage?.totalTokens,
+            totalTokens: tokenCount(event.result.usage?.totalTokens),
             errorCode:
               event.result.error?.code && redact(event.result.error.code),
             success: event.result.status === "finished",

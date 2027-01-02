@@ -46,6 +46,7 @@ test(
       assert.equal(first.success, true, first.error);
       assert.match(first.report, /NODE_PROOF_681/);
       assert.ok(first.runtimeSessionId);
+      assert.equal(first.totalTokens, 15);
       for (let i = 0; i < 2; i++) {
         await closeOpenCodeSessions();
         const receipt = await sendOpenCodeMessage(
@@ -62,6 +63,7 @@ test(
         const result = await receipt.completion;
         assert.equal(result?.success, true, result?.error);
         assert.equal(result?.runtimeSessionId, first.runtimeSessionId);
+        assert.equal(result?.totalTokens, 15);
         assert.match(result?.report ?? "", /NODE_PROOF_681/);
       }
     } finally {

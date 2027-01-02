@@ -37,6 +37,7 @@ import { isToolUse, reportText } from "./claude-stream-text";
 import { discoverMcpServers, nativeMcpServers } from "./cloud-tools-config";
 import { resolveBlockedExecutableMap } from "./external-command-policy";
 import { traceClaudeLaunch } from "./external-llm-trace-launch";
+import { claudeTotalTokens } from "./external-token-usage";
 import {
   emitProgress,
   formatExternalToolCallArgs,
@@ -112,7 +113,7 @@ function settle(session: ClaudeSession, result: SubagentResult): void {
   if (session.settled) return;
   session.settled = true;
   session.idleOnBackgroundTasks = false;
-  session.resolve(result);
+  session.resolve({ ...result, totalTokens: session.totalTokens });
 }
 
 function acknowledgeInput(session: ClaudeSession, uuid: unknown): void {
@@ -376,6 +377,9 @@ function handleResult(
     session.afterWrite.push(() => handleResult(session, value));
     return;
   }
+  const tokens = claudeTotalTokens(value.usage);
+  if (tokens !== undefined)
+    session.totalTokens = (session.totalTokens ?? 0) + tokens;
   if (isStaleResult(session)) return;
   if (!session.acknowledgesInputs && session.pendingSteers > 0) {
     session.pendingSteers--;

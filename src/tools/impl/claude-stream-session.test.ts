@@ -271,7 +271,11 @@ describe("Claude stream sessions", () => {
       _chunk: unknown,
       callback?: (error?: Error | null) => void,
     ) => {
-      fixture.emit({ type: "result", result: "original" });
+      fixture.emit({
+        type: "result",
+        result: "original",
+        usage: { total_tokens: 17 },
+      });
       queueMicrotask(() => callback?.(new Error("write failed")));
       return false;
     }) as typeof fixture.stdin.write;
@@ -281,6 +285,7 @@ describe("Claude stream sessions", () => {
     expect(await receipt.completion).toMatchObject({
       success: true,
       report: "original",
+      totalTokens: 17,
     });
   });
 

@@ -99,7 +99,9 @@ describe("Codex app-server lifecycle", () => {
       ],
     });
     fake.complete("finished");
-    expect(await handle.completion).toMatchObject({
+    const result = await handle.completion;
+    expect(result.totalTokens).toBeUndefined();
+    expect(result).toMatchObject({
       agentId: "codex_thread-1",
       runtimeSessionId: "thread-1",
       report: "finished",
@@ -782,8 +784,24 @@ describe("Codex app-server lifecycle", () => {
       { prompt: "Initial", parentAgentId: "parent", cwd: "/repo" },
       { createTransport: () => fake.transport() },
     );
+    const usage = (turnId: string, total: number, last: number) =>
+      fake.send({
+        method: "thread/tokenUsage/updated",
+        params: {
+          threadId: initial.threadId,
+          turnId,
+          tokenUsage: {
+            total: { totalTokens: total },
+            last: { totalTokens: last },
+          },
+        },
+      });
+    usage(initial.turnId, 40, 40);
+    usage(initial.turnId, 60, 20);
+    usage(initial.turnId, 60, 20);
+    usage(initial.turnId, 400, -1);
     fake.complete("initial done");
-    await initial.completion;
+    expect((await initial.completion).totalTokens).toBe(60);
     const receipts = await Promise.all([
       sendCodexMessage({
         threadId: "thread-1",
@@ -814,6 +832,10 @@ describe("Codex app-server lifecycle", () => {
       "new_turn",
       "steered",
     ]);
+    usage(initial.turnId, 200, 140);
+    usage(receipts[0]?.turnId ?? "", 83, 23);
+    fake.complete("follow-up done");
+    expect((await receipts[0]?.completion)?.totalTokens).toBe(23);
   });
 });
 

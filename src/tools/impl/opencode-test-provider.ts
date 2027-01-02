@@ -108,8 +108,11 @@ export async function startOpenCodeTestProvider() {
       const fields = { id, object: "chat.completion.chunk", created: 1, model };
       response.writeHead(200, { "Content-Type": "text/event-stream" });
       const write = (delta: object, finish_reason: string | null) => {
+        const usage = finish_reason
+          ? { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 }
+          : undefined;
         response.write(
-          `data: ${JSON.stringify({ ...fields, choices: [{ index: 0, delta, finish_reason }] })}\n\n`,
+          `data: ${JSON.stringify({ ...fields, choices: [{ index: 0, delta, finish_reason }], usage })}\n\n`,
         );
       };
       write({ role: "assistant" }, null);

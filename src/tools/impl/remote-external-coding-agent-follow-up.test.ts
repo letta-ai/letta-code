@@ -233,7 +233,7 @@ test.each(wakeResponses)("cloud worker follow-up wake (%j)", async (wake) => {
     const error = await result.catch((error: unknown) => error);
     expect(error).toMatchObject({
       message:
-        "The worker's cloud sandbox expired and was deleted. Launch a new worker with Agent.",
+        "The worker's cloud sandbox expired and was deleted. Launch a new worker with Handoff.",
     });
     expect(classifyRemoteExternalWorkerControlError(error)).toBe(
       "sandbox_expired",
