@@ -1,6 +1,6 @@
 {
   "name": "@letta-ai/letta-code",
-  "version": "0.34.145",
+  "version": "0.34.146",
   "lockfileVersion": 3,
   "packages": {
     "node_modules/@alcalzone/ansi-tokenize": {
@@ -2407,9 +2407,9 @@
       }
     },
     "node_modules/cron-parser": {
-      "version": "5.12.1",
-      "resolved": "https://registry.npmjs.org/cron-parser/-/cron-parser-5.12.1.tgz",
-      "integrity": "sha512-MH7hI3BrNqNzFvJy6czIYLVqQPkmFRDzXPf3Y0czmx8+KBaW3P0+TshOYsDixyL8eQbxmekH19cPDUCDXMeJ8w==",
+      "version": "5.12.2",
+      "resolved": "https://registry.npmjs.org/cron-parser/-/cron-parser-5.12.2.tgz",
+      "integrity": "sha512-xVpD3qOf9Uos5DNsUcMORwNqyZS3kABagcNyXPo+dnCc1p5SmGlAJwircDgt5wuBSfM9BsveaakWjuR9DsrwOg==",
       "license": "MIT",
       "dependencies": {
         "luxon": "^3.7.2"
@@ -3389,9 +3389,9 @@
       "license": "ISC"
     },
     "node_modules/jose": {
-      "version": "6.3.1",
-      "resolved": "https://registry.npmjs.org/jose/-/jose-6.3.1.tgz",
-      "integrity": "sha512-mk93iX+xGxYGLrE4ClUZQ7ejfBIr6BO8ZZJ0/sFHlMAA1lJJRkVTN1eOOf+OWHvX6d0yEAixxyPOE7P6oZhOEg==",
+      "version": "6.3.2",
+      "resolved": "https://registry.npmjs.org/jose/-/jose-6.3.2.tgz",
+      "integrity": "sha512-UvVSGOCrmuoy7cJSOD4tct89DSWIWemLHtw0A0JvnintS4Kt8WFfefj6zi6LAOMFZiavWQBrPhQRRMCqLIqzTQ==",
       "license": "MIT",
       "funding": {
         "url": "https://github.com/sponsors/panva"
@@ -4022,9 +4022,9 @@
       }
     },
     "node_modules/property-information": {
-      "version": "7.3.0",
-      "resolved": "https://registry.npmjs.org/property-information/-/property-information-7.3.0.tgz",
-      "integrity": "sha512-FgqdWU/LaAnECmjJoPmT9wlQ1llKqFQzVFMh76GguyZogky9bVX3U0Fj3V3YKR7REr06MxAgtKBl9WMVLPu6rQ==",
+      "version": "7.3.1",
+      "resolved": "https://registry.npmjs.org/property-information/-/property-information-7.3.1.tgz",
+      "integrity": "sha512-6tr6T0RYsuvXzYJevaDr8TOAjZfE+WjbwU1V1H3u680jsNvMS4qWwwzC5cXt6TCGaSgv3iycTD4/KQwvCpZ4bw==",
       "license": "MIT",
       "funding": {
         "type": "github",
@@ -4505,9 +4505,9 @@
       }
     },
     "node_modules/shiki/node_modules/hast-util-to-html": {
-      "version": "9.0.7",
-      "resolved": "https://registry.npmjs.org/hast-util-to-html/-/hast-util-to-html-9.0.7.tgz",
-      "integrity": "sha512-HYNDA3qdnzUPitY/LcQm1nWs8z0cWFNH1Nz09jdI/tXifAqF7h3+jrLl4S/b9Mi4VSjn0Dsn54ctuTV6zhBthA==",
+      "version": "9.1.0",
+      "resolved": "https://registry.npmjs.org/hast-util-to-html/-/hast-util-to-html-9.1.0.tgz",
+      "integrity": "sha512-o8ER79mNvGm8s/SClgdDEz/73bavXd6pdjf+x5JdH8rEAOBG0d5aJQRRpQ13rQSr5DJ5a3bYpNYVwh1CJQi3tw==",
       "license": "MIT",
       "dependencies": {
         "@types/hast": "^3.0.0",
@@ -4517,7 +4517,7 @@
         "hast-util-whitespace": "^3.0.0",
         "html-void-elements": "^3.0.0",
         "mdast-util-to-hast": "^13.0.0",
-        "property-information": "^7.0.0",
+        "property-information": "^7.3.0",
         "space-separated-tokens": "^2.0.0",
         "stringify-entities": "^4.0.0",
         "zwitch": "^2.0.4"
@@ -5115,7 +5115,7 @@
     },
     "": {
       "name": "@letta-ai/letta-code",
-      "version": "0.34.145",
+      "version": "0.34.146",
       "dependencies": {
         "@cursor/sdk": "1.1.0",
         "@earendil-works/pi-ai": "^1.12.0",
