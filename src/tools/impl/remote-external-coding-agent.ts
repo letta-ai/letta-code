@@ -25,6 +25,7 @@ import {
 import type { SubagentSnapshot } from "@/types/protocol_v2";
 import type { SubagentLaunchResult } from "@/types/subagent-protocol";
 import { getErrorMessage as errorMessage } from "@/utils/error";
+import type { ForwardedSkillFile } from "@/utils/forwarded-skill-files";
 import { compareSemver } from "@/utils/version";
 import { type AgentFile, remoteFileInput } from "./agent-files";
 import {
@@ -97,6 +98,7 @@ export interface RemoteExternalCodingAgentLaunch {
   model?: string;
   reasoningEffort?: string;
   mcp?: ExternalCodingAgentMcpOptions;
+  forwardedSkills?: ForwardedSkillFile[];
   toolCallId?: string;
   parentScope: ParentScope;
   signal?: AbortSignal;
@@ -340,7 +342,7 @@ export async function launchRemoteExternalCodingAgent(
   params: RemoteExternalCodingAgentLaunch,
   deps: RemoteExternalCodingAgentDeps,
 ): Promise<SubagentLaunchResult> {
-  const { type, computer, parentScope } = params;
+  const { type, computer, parentScope, forwardedSkills } = params;
   if (type === "opencode" && isCloudEnvironmentSelector(computer)) {
     return {
       success: false,
@@ -383,22 +385,20 @@ export async function launchRemoteExternalCodingAgent(
     const { metadata } = resolved.environment;
     if (metadata?.nodeVersion && isUnsupportedNodeVersion(metadata.nodeVersion))
       return formatOutdatedNodeError(computer, metadata.nodeVersion);
+    const version = metadata?.lettaCodeVersion ?? "";
     if (metadata?.launch_subagent_notify_caller !== true)
       return formatOutdatedComputerError(type, computer);
-    if (
-      type === "antigravity" &&
-      (compareSemver(metadata?.lettaCodeVersion ?? "", "0.34.71") ?? -1) < 0
-    )
+    if (type === "antigravity" && (compareSemver(version, "0.34.71") ?? -1) < 0)
       return formatOutdatedComputerError(type, computer);
     requestWorkerPersistence =
       deps.requestWorkerPersistence === true &&
       metadata?.worker_persists_status === true;
     usesHarnessField =
       metadata?.external_fork_context === true ||
-      (compareSemver(metadata?.lettaCodeVersion ?? "", "0.34.40") ?? -1) >= 0;
+      (compareSemver(version, "0.34.40") ?? -1) >= 0;
     supportsReasoningEffort =
       metadata?.launch_subagent_reasoning_effort === true ||
-      (compareSemver(metadata?.lettaCodeVersion ?? "", "0.34.84") ?? -1) >= 0;
+      (compareSemver(version, "0.34.84") ?? -1) >= 0;
     selected = resolved.environment;
     connectionId = resolved.connectionId;
     deviceId = resolved.environment.deviceId;
@@ -473,6 +473,7 @@ export async function launchRemoteExternalCodingAgent(
   let follower = createFollower();
   follower.attach(client);
   const { githubRepositories, sandboxSize } = params.cloudOptions ?? {};
+  const skillRepos = githubRepositories?.map(({ repo }) => repo);
   const runtime = toWorkerRuntimeScope(parentScope);
   const sendLaunch = (requestId: string) =>
     client.launchSubagent(
@@ -490,11 +491,8 @@ export async function launchRemoteExternalCodingAgent(
             ? { reasoning_effort: params.reasoningEffort }
             : {}),
           ...(params.mcp ? { mcp: params.mcp } : {}),
-          ...(githubRepositories?.length && {
-            cloud_skill_repositories: githubRepositories.map(
-              ({ repo }) => repo,
-            ),
-          }),
+          ...(forwardedSkills && { forwarded_skills: forwardedSkills }),
+          ...(skillRepos?.length && { cloud_skill_repositories: skillRepos }),
         },
         tool_call_id: toolCallId,
         notify: "caller",

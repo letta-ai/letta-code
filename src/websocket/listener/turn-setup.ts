@@ -531,6 +531,7 @@ export async function prepareListenerTurn(params: {
   const availableSkills = (
     await buildClientSkillsPayload({
       agentId: agentId ?? parentAgentId,
+      conversationId,
       workingDirectory,
       skillsDirectory: listenerOptions?.skillsDirectory,
       skillSources: runtime.skillSources,
@@ -552,6 +553,7 @@ export async function prepareListenerTurn(params: {
     runtime.executionSettings?.preload_skills ?? [],
     {
       agentId: agentId ?? parentAgentId,
+      conversationId,
       workingDirectory,
       skillsDirectory: listenerOptions?.skillsDirectory,
       skillSources: runtime.skillSources,

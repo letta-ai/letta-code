@@ -3,6 +3,7 @@ import { isRuntimeExecutionSettings } from "@/runtime-execution-settings";
 import type { SyncCommand } from "@/types/input-command";
 import type { RuntimeStartCommand } from "@/types/runtime-start-protocol";
 import { isTerminalConsumerId } from "@/types/turn-finished-protocol";
+import { isForwardedSkillFiles } from "@/utils/forwarded-skill-files";
 import {
   isInlineExternalTools,
   isRuntimeStartExternalToolsGroup,
@@ -46,6 +47,8 @@ export function isRuntimeStartCommand(
       typeof c.mode_is_default === "boolean") &&
     (c.execution_settings === undefined ||
       isRuntimeExecutionSettings(c.execution_settings)) &&
+    (c.forwarded_skills === undefined ||
+      isForwardedSkillFiles(c.forwarded_skills)) &&
     (c.workspace_sandbox === undefined ||
       isRuntimeStartWorkspaceSandbox(c.workspace_sandbox)) &&
     (c.skill_sources === undefined || isSkillSourceArray(c.skill_sources)) &&

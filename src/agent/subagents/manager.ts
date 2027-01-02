@@ -37,6 +37,10 @@ import { SUBAGENT_FILE_PATHS_ENV } from "@/tools/impl/agent-files";
 import { debugLog, debugWarn } from "@/utils/debug";
 import { getErrorMessage } from "@/utils/error";
 import {
+  type ForwardedSkillFile,
+  SUBAGENT_FORWARDED_SKILLS_ENV,
+} from "@/utils/forwarded-skill-files";
+import {
   electronRunAsNodeEnv,
   resolveLettaCliLauncher,
 } from "@/utils/letta-cli-launcher";
@@ -269,6 +273,7 @@ async function executeSubagent(
   onSpawn?: () => void,
   reasoningEffort?: string,
   filePaths?: string[],
+  forwardedSkills?: ForwardedSkillFile[],
 ): Promise<SubagentResult> {
   const withModel = (result: SubagentResult): SubagentResult =>
     model ? { ...result, model } : result;
@@ -408,6 +413,7 @@ async function executeSubagent(
       childEnv[SUBAGENT_FILE_PATHS_ENV] = JSON.stringify(filePaths);
     const receipt = await launchSameComputerListenerSubagent({
       filePaths,
+      forwardedSkills,
       backend: activeBackend,
       connectionId: childEnv[LISTENER_CONNECTION_ENV],
       environment,
@@ -447,6 +453,8 @@ async function executeSubagent(
       );
     }
 
+    delete childEnv[SUBAGENT_FORWARDED_SKILLS_ENV];
+    if (forwardedSkills?.length) childEnv[SUBAGENT_FORWARDED_SKILLS_ENV] = "1";
     const cliArgs = buildSubagentArgs(
       type,
       config,
@@ -492,9 +500,7 @@ async function executeSubagent(
       cwd: subagentWorkingDirectory,
       env: childEnv,
     });
-    const spawnLauncher = sandbox
-      ? { command: sandbox.command, args: sandbox.args }
-      : launcher;
+    const spawnLauncher = sandbox ?? launcher;
     const spawnEnv = {
       ...childEnv,
       ...sandbox?.sandboxEnv,
@@ -538,7 +544,14 @@ async function executeSubagent(
       });
       const proc = runningProcess.process;
       proc.stdin.on("error", () => {});
-      proc.stdin.end(boundedUserPrompt);
+      proc.stdin.end(
+        forwardedSkills?.length
+          ? JSON.stringify({
+              prompt: boundedUserPrompt,
+              forwarded_skills: forwardedSkills,
+            })
+          : boundedUserPrompt,
+      );
 
       proc.once("spawn", () => {
         updateSubagent(subagentId, { status: "running" });
@@ -598,6 +611,39 @@ async function executeSubagent(
 
     const stderr = Buffer.concat(stderrChunks).toString("utf-8").trim();
 
+    const retry = (
+      retryModel: string | null,
+      agentId?: string,
+      conversationId?: string,
+    ) =>
+      executeSubagent(
+        type,
+        config,
+        retryModel,
+        userPrompt,
+        subagentId,
+        true,
+        signal,
+        agentId,
+        conversationId,
+        maxTurns,
+        parentAgentIdOverride,
+        transcriptPath,
+        memoryScope,
+        systemPromptOverride,
+        environment,
+        actingUserIdOverride,
+        parentAgentName,
+        parentModelLimits,
+        parentConversationId,
+        clientMessageId,
+        cloudOptions,
+        onSpawn,
+        reasoningEffort,
+        filePaths,
+        forwardedSkills,
+      );
+
     if (exitCode !== 0) {
       if (
         !isRetry &&
@@ -609,32 +655,7 @@ async function executeSubagent(
           agentId: parentAgentIdOverride,
         });
         if (primaryModel) {
-          return executeSubagent(
-            type,
-            config,
-            primaryModel,
-            userPrompt,
-            subagentId,
-            true,
-            signal,
-            undefined,
-            undefined,
-            maxTurns,
-            parentAgentIdOverride,
-            transcriptPath,
-            memoryScope,
-            systemPromptOverride,
-            environment,
-            actingUserIdOverride,
-            parentAgentName,
-            parentModelLimits,
-            parentConversationId,
-            clientMessageId,
-            cloudOptions,
-            onSpawn,
-            reasoningEffort,
-            filePaths,
-          );
+          return retry(primaryModel);
         }
       }
 
@@ -643,32 +664,7 @@ async function executeSubagent(
           "subagent",
           `Subagent ${subagentId} lost stdout before its result envelope; retrying once`,
         );
-        return executeSubagent(
-          type,
-          config,
-          model,
-          userPrompt,
-          subagentId,
-          true,
-          signal,
-          existingAgentId,
-          existingConversationId,
-          maxTurns,
-          parentAgentIdOverride,
-          transcriptPath,
-          memoryScope,
-          systemPromptOverride,
-          environment,
-          actingUserIdOverride,
-          parentAgentName,
-          parentModelLimits,
-          parentConversationId,
-          clientMessageId,
-          cloudOptions,
-          onSpawn,
-          reasoningEffort,
-          filePaths,
-        );
+        return retry(model, existingAgentId, existingConversationId);
       }
 
       const propagatedError = state.finalError?.trim();
@@ -755,32 +751,7 @@ async function executeSubagent(
           "subagent",
           `Subagent ${subagentId} stdout ends mid-line with no result envelope; retrying once`,
         );
-        return executeSubagent(
-          type,
-          config,
-          model,
-          userPrompt,
-          subagentId,
-          true,
-          signal,
-          existingAgentId,
-          existingConversationId,
-          maxTurns,
-          parentAgentIdOverride,
-          transcriptPath,
-          memoryScope,
-          systemPromptOverride,
-          environment,
-          actingUserIdOverride,
-          parentAgentName,
-          parentModelLimits,
-          parentConversationId,
-          clientMessageId,
-          cloudOptions,
-          onSpawn,
-          reasoningEffort,
-          filePaths,
-        );
+        return retry(model, existingAgentId, existingConversationId);
       }
     }
     return withModel(result);
@@ -817,6 +788,7 @@ async function spawnSubagentInContext(
   onSpawn?: () => void,
   reasoningEffort?: string | null,
   filePaths?: string[],
+  forwardedSkills?: ForwardedSkillFile[],
 ): Promise<SubagentResult> {
   const launchActingUserId =
     actingUserId !== undefined
@@ -978,6 +950,7 @@ async function spawnSubagentInContext(
     onSpawn,
     effectiveReasoningEffort,
     filePaths,
+    forwardedSkills,
   );
 }
 

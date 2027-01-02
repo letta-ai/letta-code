@@ -39,6 +39,8 @@ import {
 } from "@/tools/secret-substitution";
 import type { SubagentStartupErrorCode } from "@/types/subagent-protocol";
 import { debugLog } from "@/utils/debug";
+import type { ForwardedSkillFile } from "@/utils/forwarded-skill-files";
+import { stageForwardedSkills } from "@/utils/forwarded-skill-files";
 import type { Base64ImageContentPart } from "@/utils/message-image-normalization";
 import { withNativeCliPath } from "@/utils/native-cli-env";
 import type { SecretEntries } from "@/utils/secrets-store";
@@ -101,6 +103,7 @@ export interface ExternalCodingAgentRunOptions extends ExternalWorkerListeners {
   resumeSessionId?: string;
   cwd?: string;
   cloudSkillRepositories?: string[];
+  forwardedSkills?: ForwardedSkillFile[];
   mcpReminder?: string;
   signal?: AbortSignal;
   onStarted?: (agentId: string) => void;
@@ -661,12 +664,14 @@ export function scrubWorkerListeners(
   listeners: ExternalWorkerListeners,
   secretEnv: Record<string, string>,
 ): ExternalWorkerListeners {
-  if (Object.keys(secretEnv).length === 0) return listeners;
+  const { onModelOutput, onToolCall, onText, onToolResult, onReasoning } =
+    listeners;
+  if (Object.keys(secretEnv).length === 0)
+    return { onModelOutput, onToolCall, onText, onToolResult, onReasoning };
   const redactions = captureSecretRedactions(undefined, secretEnv);
   const scrub = <T>(value: T) => scrubSecretsDeep(value, redactions);
-  const { onToolCall, onText, onToolResult, onReasoning } = listeners;
   return {
-    onModelOutput: listeners.onModelOutput,
+    onModelOutput,
     onToolCall: onToolCall && ((call) => onToolCall(scrub(call))),
     onText: onText && ((text, phase) => onText(scrub(text), phase)),
     onToolResult: onToolResult && ((result) => onToolResult(scrub(result))),
@@ -687,8 +692,24 @@ export async function runExternalCodingAgent(
     secretEnv.GEMINI_API_KEY = env.GEMINI_API_KEY;
   if (options.type === "claude-code" && options.reasoningEffort !== undefined)
     delete env.CLAUDE_CODE_EFFORT_LEVEL;
+  await using forwardedSkills = await stageForwardedSkills(
+    options.forwardedSkills,
+  );
+  const forwardedSkillsId = forwardedSkills?.id;
+  const onStarted = options.onStarted;
   options = {
     ...options,
+    ...(forwardedSkills && {
+      onStarted: (agentId: string) => {
+        if (
+          options.parentConversationId ||
+          options.type === "cursor" ||
+          options.type === "antigravity"
+        )
+          forwardedSkills.retain();
+        onStarted?.(agentId);
+      },
+    }),
     ...scrubWorkerListeners(options, secretEnv),
     mcpReminder,
   };
@@ -703,6 +724,7 @@ export async function runExternalCodingAgent(
         conversationId: options.parentConversationId,
         actingUserId: captureActingUserId,
         cloudSkillRepositories: options.cloudSkillRepositories,
+        forwardedSkillsId,
         cwd,
         model: options.model,
         reasoningEffort: options.reasoningEffort,
@@ -740,8 +762,8 @@ export async function runExternalCodingAgent(
     };
   }
   if (options.type === "antigravity")
-    return runAntigravityTurn(
-      { ...options, cwd, traceContext },
+    return await runAntigravityTurn(
+      { ...options, cwd, traceContext, forwardedSkillsId },
       env,
       secretEnv,
     );
@@ -791,10 +813,10 @@ export async function runExternalCodingAgent(
   };
   const skillRoots = resolveExternalCodingAgentSkillRoots(
     cwd,
-    options.parentAgentId,
     options.cloudSkillRepositories,
     deps.env ?? process.env,
     options.type,
+    forwardedSkillsId,
   );
   if (options.type === "opencode") {
     const result = await runOpenCodeTurn(
@@ -815,10 +837,11 @@ export async function runExternalCodingAgent(
     return scrubExternalWorkerResult(result, secretEnv);
   }
   if (options.type === "cursor") {
-    return runCursorTurn(
+    return await runCursorTurn(
       {
         ...options,
         cwd,
+        forwardedSkillsId,
         sessionName: options.description,
         onStarted: (sessionId) =>
           options.onStarted?.(formatExternalCodingAgentId("cursor", sessionId)),
