@@ -8,6 +8,7 @@ import { scrubSecretsFromString } from "@/tools/secret-substitution";
 import { type AgentFile, externalFileInput } from "./agent-files";
 import { sendAntigravityMessage } from "./antigravity-session";
 import { sendClaudeMessage } from "./claude-stream-session";
+import { waitForCloudRepositoryClones } from "./cloud-repository-wait";
 import { sendCodexMessage } from "./codex-app-server";
 import { sendCursorMessage } from "./cursor-session";
 import {
@@ -66,6 +67,7 @@ type ResumeExternalTurn = {
   beforeStart?: () => Promise<void>;
   openStatusWriter?: OpenSubagentStatusWriter;
   workerEnv?: ExternalWorkerResumeEnvDependencies;
+  waitForCloudRepositoryClones?: typeof waitForCloudRepositoryClones;
   sendClaude?: typeof sendClaudeMessage;
   sendCodex?: typeof sendCodexMessage;
   sendCursor?: typeof sendCursorMessage;
@@ -148,6 +150,12 @@ async function resumeExternalTurn(
     owner,
   } = turn;
   signal?.throwIfAborted();
+  if (owner?.cloudSkillRepositories?.length) {
+    const waitForClones =
+      turn.waitForCloudRepositoryClones ?? waitForCloudRepositoryClones;
+    await waitForClones(owner.cloudSkillRepositories, { signal });
+    signal?.throwIfAborted();
+  }
   const cwd = owner?.cwd ?? getCurrentWorkingDirectory();
   const { env, secretEnv, mcpReminder } = await buildExternalWorkerResumeEnv(
     turn,

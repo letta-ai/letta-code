@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { waitForCloudRepositoryClones } from "./cloud-repository-wait";
 import {
   clearNativeSessionCaptureForTests,
   findNativeSessionPath,
@@ -10,6 +12,7 @@ import {
 } from "./native-session-capture";
 
 import {
+  clearNativeSessionOwnersForTests,
   persistNativeSessionOwner,
   readNativeSessionOwner,
 } from "./native-session-owner";
@@ -62,5 +65,35 @@ test("native owner survives listener state loss and cannot be reassigned", async
     if (previous === undefined) delete process.env.LETTA_CONFIG_DIR;
     else process.env.LETTA_CONFIG_DIR = previous;
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("restored owners wait for clones beyond the ten launch repositories", async () => {
+  const lockDirectory = await mkdtemp(join(tmpdir(), "owner-clones-"));
+  const marker = join(lockDirectory, "extra.pending");
+  const projects = Array.from({ length: 10 }, (_, i) => `project-${i}`);
+  const scope = { agentId: "agent-parent", conversationId: "conv-parent" };
+  try {
+    for (const name of [".", "..", "../project", " project", "project "]) {
+      persistNativeSessionOwner("codex", name, {
+        ...scope,
+        cloudSkillRepositories: [...projects, name],
+      });
+      expect(() => readNativeSessionOwner("codex", name)).toThrow();
+    }
+    persistNativeSessionOwner("codex", "restored", {
+      ...scope,
+      cloudSkillRepositories: [...projects, "extra"],
+    });
+    const owner = readNativeSessionOwner("codex", "restored");
+    await writeFile(marker, "");
+    await waitForCloudRepositoryClones(owner?.cloudSkillRepositories ?? [], {
+      lockDirectory,
+      poll: () => rm(marker),
+    });
+    expect(await Bun.file(marker).exists()).toBe(false);
+  } finally {
+    clearNativeSessionOwnersForTests();
+    await rm(lockDirectory, { recursive: true, force: true });
   }
 });

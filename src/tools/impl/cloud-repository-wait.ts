@@ -3,8 +3,9 @@ import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { isCloudRepositoryNames } from "@/utils/cloud-repository-roots";
+import { isCloudRepositoryName } from "@/utils/cloud-repository-roots";
 
+export const CLOUD_REPOSITORY_CLONE_TIMEOUT_MS = 300_000;
 const LOCK_DIRECTORY = "/tmp/letta-github-repository-locks";
 const exec = promisify(execFile);
 
@@ -20,7 +21,7 @@ export async function waitForCloudRepositoryClones(
   {
     signal,
     lockDirectory = LOCK_DIRECTORY,
-    timeoutMs = 300_000,
+    timeoutMs = CLOUD_REPOSITORY_CLONE_TIMEOUT_MS,
     poll = (signal) => delay(100, undefined, { signal }),
   }: {
     signal?: AbortSignal;
@@ -49,7 +50,7 @@ export async function waitForCloudRepositoryClones(
   try {
     await Promise.all(
       [...new Set(repositories)].map(async (repo) => {
-        if (!isCloudRepositoryNames([repo])) return;
+        if (!isCloudRepositoryName(repo)) return;
         const lock = join(lockDirectory, `${repo}.lock`);
         const pending = join(lockDirectory, `${repo}.pending`);
         while (!waitSignal.aborted) {
