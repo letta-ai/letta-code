@@ -12,8 +12,13 @@ import type { Stream } from "@letta-ai/letta-client/core/streaming";
 import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
 import type { Backend } from "@/backend";
 import { notifyConversationCompacted } from "@/backend/compaction-events";
+import { runWithRuntimeContext } from "@/runtime-context";
 import { parseSkillDeltaReminder } from "@/test-utils/skill-delta-reminder";
-import { prepareToolExecutionContextForSpecificTools } from "@/tools/manager";
+import { skill } from "@/tools/impl/skill";
+import {
+  prepareToolExecutionContextForSpecificTools,
+  releaseToolExecutionContext,
+} from "@/tools/manager";
 import {
   inheritForkClientSkillsBaseline,
   planClientSkillsRequest,
@@ -160,13 +165,7 @@ describe("client_skills baseline persistence", () => {
     expect(other.reminder).toBeNull();
   });
 
-  test("skills are advertised only to requests whose toolset can load them", async () => {
-    const skillsDirectory = join(root, "skills");
-    mkdirSync(join(skillsDirectory, "alpha"), { recursive: true });
-    writeFileSync(
-      join(skillsDirectory, "alpha", "SKILL.md"),
-      "---\nname: alpha\ndescription: A\n---\nBody\n",
-    );
+  function captureRequests() {
     const backend = backendFor("srv");
     const requests: Array<{ client_skills: unknown[]; messages: unknown[] }> =
       [];
@@ -176,6 +175,88 @@ describe("client_skills baseline persistence", () => {
         async *[Symbol.asyncIterator]() {},
       } as unknown as Stream<LettaStreamingResponse>;
     };
+    return { backend, requests };
+  }
+
+  test("detached tool steps keep the parent's skills while other listener turns start and finish", async () => {
+    const previousConfig = process.env.LETTA_CONFIG_DIR;
+    let contextId: string | undefined;
+    process.env.LETTA_CONFIG_DIR = root;
+    try {
+      const parent = "agent-local-parent";
+      const conversationId = "conv-detached";
+      const runtimeContext = {
+        agentId: conversationId,
+        conversationId,
+        executionSettings: {
+          agent_role: "subagent" as const,
+          parent_agent_id: parent,
+          allowed_tools: [],
+          disallowed_tools: [],
+          disable_memory_guard: false,
+        },
+      };
+      for (const [owner, name] of [
+        [parent, "alpha"],
+        ["agent-local-other", "bravo"],
+      ] as const) {
+        const dir = join(root, "agents", owner, "memory", "skills", name);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(
+          join(dir, "SKILL.md"),
+          `---\nname: ${name}\ndescription: Test\n---\nBody\n`,
+        );
+      }
+      const { backend, requests } = captureRequests();
+      const preparedToolContext =
+        await prepareToolExecutionContextForSpecificTools(["Skill"], {
+          runtimeContext,
+        });
+      contextId = preparedToolContext.contextId;
+      const result = {
+        type: "tool" as const,
+        tool_call_id: "call-1",
+        tool_return: "ok",
+        status: "success" as const,
+      };
+      for (const agentId of [parent, null, "agent-local-other", parent]) {
+        await runWithRuntimeContext({ agentId }, () =>
+          sendMessageStreamWithBackend(
+            backend,
+            conversationId,
+            [{ type: "approval", approvals: [result] }],
+            {
+              workingDirectory: root,
+              skillSources: ["project"],
+              preparedToolContext,
+            },
+          ),
+        );
+      }
+      expect(requests.map((request) => request.messages.length)).toEqual([
+        1, 1, 1, 1,
+      ]);
+      expect(requests[0]?.client_skills).toEqual([
+        expect.objectContaining({ name: "alpha" }),
+      ]);
+      await runWithRuntimeContext(runtimeContext, () =>
+        skill({ skill: "alpha" }, { attachedRepositories: [] }),
+      );
+    } finally {
+      if (contextId) releaseToolExecutionContext(contextId);
+      if (previousConfig === undefined) delete process.env.LETTA_CONFIG_DIR;
+      else process.env.LETTA_CONFIG_DIR = previousConfig;
+    }
+  });
+
+  test("skills are advertised only to requests whose toolset can load them", async () => {
+    const skillsDirectory = join(root, "skills");
+    mkdirSync(join(skillsDirectory, "alpha"), { recursive: true });
+    writeFileSync(
+      join(skillsDirectory, "alpha", "SKILL.md"),
+      "---\nname: alpha\ndescription: A\n---\nBody\n",
+    );
+    const { backend, requests } = captureRequests();
     const send = async (clientToolAllowlist: string[]) => {
       const preparedToolContext =
         await prepareToolExecutionContextForSpecificTools(
