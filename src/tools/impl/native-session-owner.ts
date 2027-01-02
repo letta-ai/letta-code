@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { isCloudRepositoryNames } from "@/utils/cloud-repository-roots";
+import { isCloudRepositoryName } from "@/utils/cloud-repository-roots";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 
 type NativeSessionSource =
@@ -48,7 +48,8 @@ export function readNativeSessionOwner(
       validRestorePosition(owner.restoredByteOffset) &&
       validRestorePosition(owner.restoredChunkIndex) &&
       (owner.cloudSkillRepositories === undefined ||
-        isCloudRepositoryNames(owner.cloudSkillRepositories))
+        (Array.isArray(owner.cloudSkillRepositories) &&
+          owner.cloudSkillRepositories.every(isCloudRepositoryName)))
     )
       return owner;
     throw new Error("Invalid native session owner record");
