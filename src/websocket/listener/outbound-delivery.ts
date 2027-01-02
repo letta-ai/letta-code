@@ -4,6 +4,7 @@ export interface OutboundMessageDelivery {
   receipts: Array<{
     connectionId: string | null;
     generation?: object;
+    accepted?: boolean;
     sent?: boolean;
     settlement: Promise<OutboundFrameSettlement>;
     writable?: () => boolean;

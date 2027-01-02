@@ -331,6 +331,7 @@ export function emitProtocolV2Message(
     isCurrent?: () => boolean;
     claim?: () => boolean;
     resyncNotice?: boolean;
+    disconnectOnOverflow?: boolean;
   },
 ): OutboundMessageDelivery {
   const listener = getListenerRuntime(runtime);
@@ -398,6 +399,7 @@ export function emitProtocolV2Message(
       receipts.push({
         connectionId: connection?.id ?? null,
         generation: connection ?? undefined,
+        accepted: false,
         settlement: Promise.resolve("dropped"),
         cancel() {},
       });
@@ -446,7 +448,8 @@ export function emitProtocolV2Message(
         );
       },
       onGateRejected: envelope?.ready ? () => failGate(connection) : undefined,
-      disconnectOnOverflow: frameClass === "critical",
+      disconnectOnOverflow:
+        frameClass === "critical" && envelope?.disconnectOnOverflow !== false,
       onSendError: (error) => {
         invalidateDeviceStatus(connection?.writer ?? socket, runtimeScope);
         debugWarn("Listen V2", `Failed to emit ${message.type}`, error);
@@ -679,6 +682,8 @@ export function emitSubagentStateUpdate(
   emitProtocolV2Message(socket, runtime, message, scope, routing);
 }
 
+type DeltaDeliveryOptions = { disconnectOnOverflow?: boolean };
+
 export function emitCanonicalMessageDelta(
   socket: ListenerTransport,
   runtime: RuntimeCarrier,
@@ -688,8 +693,17 @@ export function emitCanonicalMessageDelta(
     conversation_id?: string | null;
   },
   routing: ListenerMessageRouting = TO_SUBSCRIBERS,
+  options?: DeltaDeliveryOptions,
 ): OutboundMessageDelivery {
-  return emitStreamDelta(socket, runtime, delta, scope, undefined, routing);
+  return emitStreamDelta(
+    socket,
+    runtime,
+    delta,
+    scope,
+    undefined,
+    routing,
+    options,
+  );
 }
 
 export function emitRetryDelta(
@@ -726,20 +740,28 @@ export function emitStatusDelta(
   params: {
     message: string;
     level: StatusMessage["level"];
+    disconnectOnOverflow?: boolean;
     runId?: string | null;
     agentId?: string | null;
     conversationId?: string | null;
   },
-): void {
+): OutboundMessageDelivery {
   const delta: StatusMessage = {
     ...createLifecycleMessageBase("status", params.runId),
     message: params.message,
     level: params.level,
   };
-  emitCanonicalMessageDelta(socket, runtime, delta, {
-    agent_id: params.agentId,
-    conversation_id: params.conversationId,
-  });
+  return emitCanonicalMessageDelta(
+    socket,
+    runtime,
+    delta,
+    {
+      agent_id: params.agentId,
+      conversation_id: params.conversationId,
+    },
+    TO_SUBSCRIBERS,
+    { disconnectOnOverflow: params.disconnectOnOverflow },
+  );
 }
 
 export function emitInterruptedStatusDelta(
@@ -770,6 +792,7 @@ export function emitStreamDelta(
   },
   subagentId?: string,
   routing: ListenerMessageRouting = TO_SUBSCRIBERS,
+  options?: DeltaDeliveryOptions,
 ): OutboundMessageDelivery {
   const message: Omit<
     StreamDeltaMessage,
@@ -779,5 +802,13 @@ export function emitStreamDelta(
     delta,
     ...(subagentId ? { subagent_id: subagentId } : {}),
   };
-  return emitProtocolV2Message(socket, runtime, message, scope, routing);
+  return emitProtocolV2Message(
+    socket,
+    runtime,
+    message,
+    scope,
+    routing,
+    true,
+    options,
+  );
 }

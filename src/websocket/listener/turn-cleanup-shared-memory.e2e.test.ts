@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { getRepositoryMountDir } from "@/agent/memory-git";
 import { __testSetBackend, type Backend } from "@/backend";
 import { settingsManager } from "@/settings-manager";
+import type { StreamDeltaMessage } from "@/types/protocol_v2";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { createRuntime } from "./lifecycle";
 import { runListenerTurnCleanup } from "./turn-cleanup";
@@ -70,7 +71,7 @@ afterAll(async () => {
   await settingsManager.reset();
 });
 
-test("completed listener turn cleanup pushes an attached shared-memory commit", async () => {
+test("listener cleanup warns once for a rejected shared-memory push and retries after recovery", async () => {
   const root = mkdtempSync(join(tmpdir(), "sm-"));
   tempDirs.push(root);
   const remote = join(root, "remote.git");
@@ -126,14 +127,31 @@ test("completed listener turn cleanup pushes an attached shared-memory commit", 
   ]);
 
   const listener = createRuntime();
+  const warnings: StreamDeltaMessage[] = [];
+  listener.transport = {
+    kind: "runtime",
+    bufferedAmount: 0,
+    isOpen: () => true,
+    send(payload: string) {
+      const message = JSON.parse(payload);
+      if (
+        message.type === "stream_delta" &&
+        message.delta.message_type === "status" &&
+        message.delta.level === "warning"
+      ) {
+        warnings.push(message);
+      }
+    },
+  };
   const runtime = getOrCreateScopedRuntime(listener, AGENT_ID, "conv-e2e");
-  await runListenerTurnCleanup({
-    runtime,
-    agentId: AGENT_ID,
-    normalizedAgentId: AGENT_ID,
-    conversationId: "conv-e2e",
-    finalized: true,
-  });
+  const cleanup = () =>
+    runListenerTurnCleanup({
+      runtime,
+      agentId: AGENT_ID,
+      normalizedAgentId: AGENT_ID,
+      conversationId: "conv-e2e",
+      finalized: true,
+    });
 
   const postTurnRemote = join(
     root,
@@ -143,6 +161,20 @@ test("completed listener turn cleanup pushes an attached shared-memory commit", 
     "repositories",
     `${REPOSITORY_NAME}.git`,
   );
+  const hook = join(postTurnRemote, "hooks", "pre-receive");
+  writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  await cleanup();
+  await cleanup();
+  expect(git(postTurnRemote, ["rev-parse", "main"])).toBe(remoteShaBefore);
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toMatchObject({
+    runtime: { agent_id: AGENT_ID, conversation_id: "conv-e2e" },
+    delta: { message: expect.stringContaining(REPOSITORY_NAME) },
+  });
+
+  rmSync(hook);
+  await cleanup();
+  expect(warnings).toHaveLength(1);
   expect(remoteShaBefore).not.toBe(localSha);
   expect(git(postTurnRemote, ["rev-parse", "main"])).toBe(localSha);
   expect(git(mount, ["rev-list", "--count", "@{u}..HEAD"])).toBe("0");

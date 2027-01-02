@@ -56,12 +56,17 @@ export interface MemorySyncNoticeOptions {
   includeBlocked?: boolean;
 }
 
+interface MemorySyncNotice {
+  text: string;
+  release(): void;
+}
+
 export interface MemorySyncNoticeTracker {
   evaluate(
     agentId: string,
     result: MemorySyncResult,
     options?: MemorySyncNoticeOptions,
-  ): string | null;
+  ): MemorySyncNotice | null;
   clear(repoKey?: string): void;
 }
 
@@ -70,7 +75,9 @@ export interface RunPostTurnMemorySyncParams {
   conversationId?: string | null;
   actingUserId?: string | null;
   isEnabled?: (agentId: string) => boolean;
-  emitWarning?: (text: string) => void | Promise<void>;
+  emitWarning?: (
+    text: string,
+  ) => boolean | void | Promise<void> | { delivered: Promise<boolean> };
   includeBlockedWarnings?: boolean;
   noticeTracker?: MemorySyncNoticeTracker;
   onMemoryPushed?: () => void;
@@ -145,14 +152,14 @@ function getFailureStateKey(
 }
 
 export function createMemorySyncNoticeTracker(): MemorySyncNoticeTracker {
-  const reportedByRepo = new Map<string, string>();
+  const reportedByRepo = new Map<string, { failureState: string }>();
 
   return {
     evaluate(
       agentId: string,
       result: MemorySyncResult,
       options: MemorySyncNoticeOptions = {},
-    ): string | null {
+    ): MemorySyncNotice | null {
       const repoKey = getMemorySyncRepoKey(agentId, result);
       if (RECOVERY_STATUSES.has(result.status)) {
         reportedByRepo.delete(repoKey);
@@ -167,12 +174,19 @@ export function createMemorySyncNoticeTracker(): MemorySyncNoticeTracker {
         return null;
       }
 
-      if (reportedByRepo.get(repoKey) === failureState) {
+      if (reportedByRepo.get(repoKey)?.failureState === failureState) {
         return null;
       }
 
-      reportedByRepo.set(repoKey, failureState);
-      return formatMemorySyncWarning(result);
+      const entry = { failureState };
+      reportedByRepo.set(repoKey, entry);
+      return {
+        text: formatMemorySyncWarning(result),
+        release() {
+          if (reportedByRepo.get(repoKey) === entry)
+            reportedByRepo.delete(repoKey);
+        },
+      };
     },
     clear(repoKey?: string): void {
       if (repoKey === undefined) {
@@ -194,7 +208,7 @@ async function reportSyncResult(
   agentId: string,
   result: MemorySyncResult,
   options: {
-    emitWarning?: (text: string) => void | Promise<void>;
+    emitWarning?: RunPostTurnMemorySyncParams["emitWarning"];
     includeBlockedWarnings?: boolean;
     tracker: MemorySyncNoticeTracker;
   },
@@ -216,8 +230,21 @@ async function reportSyncResult(
   const warning = options.tracker.evaluate(agentId, result, {
     includeBlocked: options.includeBlockedWarnings,
   });
-  if (warning) {
-    await options.emitWarning(warning);
+  if (!warning) return;
+  try {
+    const emitted = options.emitWarning(warning.text);
+    if (emitted === false) {
+      warning.release();
+    } else if (typeof emitted === "object" && "delivered" in emitted) {
+      void emitted.delivered.then((sent) => {
+        if (!sent) warning.release();
+      }, warning.release);
+    } else {
+      await emitted;
+    }
+  } catch (error) {
+    warning.release();
+    throw error;
   }
 }
 
