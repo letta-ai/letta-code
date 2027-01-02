@@ -16,6 +16,7 @@ import {
   type sendClaudeMessage,
   stopClaudeSession,
 } from "@/tools/impl/claude-stream-session";
+import { waitForCloudRepositoryClones } from "@/tools/impl/cloud-repository-wait";
 import {
   hasActiveCodexTurn,
   type sendCodexMessage,
@@ -61,7 +62,24 @@ const responses = new Map<
   { expiresAt: number; response: Promise<SubagentMessageResponse> }
 >();
 
-const resumeStarts = new Map<string, Promise<void>>();
+const resumeStarts = new Map<
+  string,
+  {
+    started: Promise<void>;
+    signal: AbortSignal;
+    waitForClones: typeof waitForCloudRepositoryClones;
+  }
+>();
+
+function sharedCloneWait(
+  wait = waitForCloudRepositoryClones,
+): typeof waitForCloudRepositoryClones {
+  let clones: Promise<void> | undefined;
+  return (repositories, options) => {
+    clones ??= wait(repositories, options);
+    return clones;
+  };
+}
 
 function dedupeKey(command: SubagentMessageCommand): string {
   return JSON.stringify([
@@ -172,6 +190,7 @@ export async function handleSubagentMessageCommand(
     hasActiveTurn?: () => boolean;
     reserveCapture?: typeof reserveNativeSessionCapture;
     workerEnv?: ExternalWorkerResumeEnvDependencies;
+    waitForCloudRepositoryClones?: typeof waitForCloudRepositoryClones;
     now?: () => number;
   } = {},
 ): Promise<SubagentMessageResponse> {
@@ -231,6 +250,14 @@ export async function handleSubagentMessageCommand(
       const source = target.type === "claude-code" ? "claude_code" : "codex";
       const context = runtimeContext(parent, command);
       const progress = bufferExternalWorkerProgress();
+      const resumeKey = JSON.stringify([
+        command.runtime.agent_id,
+        command.agent_id,
+      ]);
+      const pending = resumeStarts.get(resumeKey);
+      const waitForClones =
+        pending?.waitForClones ??
+        sharedCloneWait(deps.waitForCloudRepositoryClones);
       const send = (signal?: AbortSignal) =>
         runOutsideRuntimeContext(() =>
           runWithRuntimeContext(context, async () => {
@@ -250,6 +277,7 @@ export async function handleSubagentMessageCommand(
               owner: owner?.agentId === parent.agentId ? owner : undefined,
               listeners: progress.listeners,
               workerEnv: deps.workerEnv,
+              waitForCloudRepositoryClones: waitForClones,
               sendClaude: deps.sendClaude,
               sendCodex: deps.sendCodex,
               sendCursor: deps.sendCursor,
@@ -308,16 +336,15 @@ export async function handleSubagentMessageCommand(
             : target.type === "cursor"
               ? hasActiveCursorTurn(command.runtime.agent_id, sessionId)
               : hasActiveAntigravityTurn(command.runtime.agent_id, sessionId));
-      const resumeKey = JSON.stringify([
-        command.runtime.agent_id,
-        command.agent_id,
-      ]);
-      const pending = resumeStarts.get(resumeKey);
-      const reserveStart = () => {
+      const reserveStart = (signal: AbortSignal) => {
         const started = Promise.withResolvers<void>();
-        resumeStarts.set(resumeKey, started.promise);
+        resumeStarts.set(resumeKey, {
+          started: started.promise,
+          signal,
+          waitForClones,
+        });
         void started.promise.then(() => {
-          if (resumeStarts.get(resumeKey) === started.promise)
+          if (resumeStarts.get(resumeKey)?.started === started.promise)
             resumeStarts.delete(resumeKey);
         });
         return started;
@@ -329,7 +356,7 @@ export async function handleSubagentMessageCommand(
           controller.abort(new Error("Stopped by parent"));
           await interruptTurn?.();
         };
-        const started = reserveStart();
+        const started = reserveStart(controller.signal);
         const completion = Promise.resolve().then(async () => {
           try {
             const receipt = await send(controller.signal);
@@ -376,10 +403,10 @@ export async function handleSubagentMessageCommand(
         };
       }
 
-      const waiting = pending && reserveStart();
+      const waiting = pending && reserveStart(pending.signal);
       try {
-        if (pending) await pending;
-        const receipt = await send();
+        if (pending) await pending.started;
+        const receipt = await send(pending?.signal);
         if (receipt.mode === "steered" || receipt.mode === "continued")
           return {
             ...base,

@@ -3,6 +3,8 @@ import type { AppServerClient } from "@/app-server-client";
 import { ComputerResolutionError } from "@/backend/api/environments";
 import { getErrorMessage } from "@/utils/error";
 import { REMOTE_SUBAGENT_MESSAGE_TIMEOUT_MS } from "./claude-steer-timeouts";
+import { CLOUD_REPOSITORY_CLONE_TIMEOUT_MS } from "./cloud-repository-wait";
+import { cloudWorkerConversationId } from "./remote-external-worker-computer";
 
 export const REMOTE_FOLLOW_UP_OFFLINE_BACKOFFS_MS = [
   1_000, 2_000, 4_000, 8_000,
@@ -42,13 +44,17 @@ export async function sendRemoteFollowUpWithReconnect(
   signal?: AbortSignal,
   delayMs?: number,
 ) {
+  const timeoutMs = cloudWorkerConversationId(
+    computer,
+    command.runtime.agent_id,
+  )
+    ? REMOTE_SUBAGENT_MESSAGE_TIMEOUT_MS + CLOUD_REPOSITORY_CLONE_TIMEOUT_MS
+    : REMOTE_SUBAGENT_MESSAGE_TIMEOUT_MS;
   let retrying = false;
   signal?.throwIfAborted();
   try {
     try {
-      return await client.sendSubagentMessage(command, {
-        timeoutMs: REMOTE_SUBAGENT_MESSAGE_TIMEOUT_MS,
-      });
+      return await client.sendSubagentMessage(command, { timeoutMs });
     } catch (error) {
       if (
         !(error instanceof Error) ||
@@ -60,9 +66,7 @@ export async function sendRemoteFollowUpWithReconnect(
       const reconnected = await reconnect(connect, signal, delayMs);
       attach(reconnected);
       signal?.throwIfAborted();
-      return await reconnected.sendSubagentMessage(command, {
-        timeoutMs: REMOTE_SUBAGENT_MESSAGE_TIMEOUT_MS,
-      });
+      return await reconnected.sendSubagentMessage(command, { timeoutMs });
     }
   } catch (error) {
     signal?.throwIfAborted();
@@ -75,7 +79,7 @@ export async function sendRemoteFollowUpWithReconnect(
       error.message === `Timed out waiting for ${command.request_id}`
     )
       throw new RemoteFollowUpTimeoutError(
-        `${computer} didn't confirm the follow-up within ${Math.round(REMOTE_SUBAGENT_MESSAGE_TIMEOUT_MS / 1000)}s. The message may not have been delivered; check the worker's output, or send it again.`,
+        `${computer} didn't confirm the follow-up within ${Math.round(timeoutMs / 1000)}s. The message may not have been delivered; check the worker's output, or send it again.`,
       );
     if (retrying)
       throw new RemoteFollowUpUnconfirmedError(getErrorMessage(error), {

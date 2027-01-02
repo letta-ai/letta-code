@@ -1,4 +1,4 @@
-import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { afterEach, expect, jest, mock, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { createAppServerClient } from "@/app-server-client";
 import { ComputerResolutionError } from "@/backend/api/environments";
@@ -20,6 +20,7 @@ import { send_agent_message } from "./send-agent-message";
 const originalBaseUrl = process.env.LETTA_BASE_URL;
 
 afterEach(() => {
+  jest.useRealTimers();
   mock.restore();
   if (originalBaseUrl === undefined) delete process.env.LETTA_BASE_URL;
   else process.env.LETTA_BASE_URL = originalBaseUrl;
@@ -480,4 +481,46 @@ test("aborting offline backoff stops the follow-up before another lookup", async
   expect(trackError).not.toHaveBeenCalled();
   expect(lookups()).toBe(2);
   expect(requests).toHaveLength(1);
+});
+
+test("a cloud steer can wait through the full repository clone deadline", async () => {
+  jest.useFakeTimers();
+  const result = await sendRemoteExternalCodingAgentMessage(
+    {
+      agentId: formatExternalCodingAgentId("claude-code", sessionId, deviceId),
+      parentScope: { agentId: "agent-parent", conversationId: "conv-parent" },
+      message: "Continue",
+    },
+    {
+      resolveComputer: async () => resolvedComputer,
+      connect: async () =>
+        createAppServerClient({
+          url: "ws://worker.example.test",
+          WebSocket: class extends EventEmitter {
+            readyState = 1;
+            constructor(_url: string) {
+              super();
+            }
+            send(data: string) {
+              const command = JSON.parse(data);
+              if (command.type !== "subagent_message") return;
+              jest.advanceTimersByTime(300_001);
+              this.emit(
+                "message",
+                JSON.stringify({
+                  type: "subagent_message_response",
+                  request_id: command.request_id,
+                  success: true,
+                  delivery: "steered",
+                }),
+              );
+            }
+            close() {
+              this.readyState = 3;
+            }
+          },
+        }),
+    },
+  );
+  expect(result).toEqual({ delivery: "steered" });
 });

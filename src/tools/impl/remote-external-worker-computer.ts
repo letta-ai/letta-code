@@ -149,13 +149,8 @@ export async function resolveRemoteLaunchWithRetry({
   }
 }
 
-export async function resolveQualifiedComputer(
-  deviceId: string,
-  scope: { agentId: string },
-  resumeOnly = false,
-  restoreWorker?: SandboxWorkerRestore,
-) {
-  const prefix = `sandbox-${scope.agentId}-`;
+export function cloudWorkerConversationId(deviceId: string, agentId: string) {
+  const prefix = `sandbox-${agentId}-`;
   const suffix = deviceId.startsWith(prefix)
     ? deviceId
         .slice(prefix.length)
@@ -163,6 +158,16 @@ export async function resolveQualifiedComputer(
           /^(conv-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-linux-vm$/i,
         )
     : null;
+  return suffix?.[1];
+}
+
+export async function resolveQualifiedComputer(
+  deviceId: string,
+  scope: { agentId: string },
+  resumeOnly = false,
+  restoreWorker?: SandboxWorkerRestore,
+) {
+  const conversationId = cloudWorkerConversationId(deviceId, scope.agentId);
   let environment: EnvironmentConnection | undefined;
   try {
     environment = await getEnvironmentConnection(deviceId);
@@ -170,7 +175,7 @@ export async function resolveQualifiedComputer(
     if (
       !(
         resumeOnly &&
-        suffix &&
+        conversationId &&
         error instanceof ApiRequestError &&
         error.status === 404
       )
@@ -187,9 +192,9 @@ export async function resolveQualifiedComputer(
   )
     return { connectionId: environment.connectionId, environment };
 
-  if (suffix && (!environment || environment.deviceId === deviceId)) {
+  if (conversationId && (!environment || environment.deviceId === deviceId)) {
     const resolved = await resolveAgentSandboxConnectionId(scope.agentId, {
-      conversationId: suffix[1],
+      conversationId,
       resumeOnly,
       restoreWorker,
     });

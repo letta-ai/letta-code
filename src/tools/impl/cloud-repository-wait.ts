@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { isCloudRepositoryNames } from "@/utils/cloud-repository-roots";
 
+export const CLOUD_REPOSITORY_CLONE_TIMEOUT_MS = 300_000;
 const LOCK_DIRECTORY = "/tmp/letta-github-repository-locks";
 const exec = promisify(execFile);
 
@@ -20,7 +21,7 @@ export async function waitForCloudRepositoryClones(
   {
     signal,
     lockDirectory = LOCK_DIRECTORY,
-    timeoutMs = 300_000,
+    timeoutMs = CLOUD_REPOSITORY_CLONE_TIMEOUT_MS,
     poll = (signal) => delay(100, undefined, { signal }),
   }: {
     signal?: AbortSignal;

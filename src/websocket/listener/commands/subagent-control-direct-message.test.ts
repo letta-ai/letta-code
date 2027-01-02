@@ -1,6 +1,8 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { clearAllSubagents } from "@/agent/subagent-state";
 import * as api from "@/backend/api/subagents";
 import { trackExternalFollowupCompletion } from "@/tools/impl/external-coding-agent-task";
@@ -9,14 +11,17 @@ import { persistNativeSessionOwner } from "@/tools/impl/native-session-owner";
 import { backgroundTasks } from "@/tools/impl/process_manager";
 import { createRuntime } from "@/websocket/listener/lifecycle";
 import { createConversationRuntime } from "@/websocket/listener/runtime";
-import { handleSubagentMessageCommand } from "./subagent-control";
+import {
+  handleSubagentMessageCommand,
+  handleSubagentStopCommand,
+} from "./subagent-control";
 
 const workerEnv = {
   resolveSecretEnv: async () => ({}),
   resolveMcpReminder: async () => undefined,
 };
 
-function fixture() {
+function fixture(cloudSkillRepositories?: string[]) {
   const sessionId = randomUUID();
   const runtime = {
     agent_id: "agent-a",
@@ -26,6 +31,7 @@ function fixture() {
   persistNativeSessionOwner("claude_code", sessionId, {
     agentId: runtime.agent_id,
     conversationId: runtime.conversation_id,
+    cloudSkillRepositories,
   });
   const command = {
     type: "subagent_message" as const,
@@ -216,3 +222,87 @@ test.each([
   expect(result.success).toBe(false);
   expect(send).not.toHaveBeenCalled();
 });
+
+test.each(["resume", "stop"])(
+  "a restored worker and its pending steer share one clone wait on %s",
+  async (action) => {
+    const { command, parent, sessionId } = fixture(["project"]);
+    const directory = await mkdtemp(join(tmpdir(), "worker-clone-"));
+    const skills = join(directory, "skills");
+    const waiting = Promise.withResolvers<AbortSignal | undefined>();
+    const cloned = Promise.withResolvers<void>();
+    const done = Promise.withResolvers<void>();
+    const sent: string[] = [];
+    const roots: (string[] | undefined)[] = [];
+    const send = (message: string) =>
+      handleSubagentMessageCommand(
+        { ...command, message, request_id: randomUUID() },
+        parent,
+        {
+          workerEnv: {
+            ...workerEnv,
+            env: { LETTA_EXTERNAL_SKILLS_DIRECTORY: skills },
+          },
+          waitForCloudRepositoryClones: async (repositories, options) => {
+            if (!options?.signal || repositories.join() !== "project")
+              throw new Error("Missing clone context");
+            waiting.resolve(options.signal);
+            options.signal.addEventListener("abort", () => cloned.resolve(), {
+              once: true,
+            });
+            await cloned.promise;
+            if (action === "resume") await mkdir(skills);
+          },
+          sendClaude: async ({ prompt, skillRoots }) => {
+            sent.push(prompt);
+            roots.push(skillRoots);
+            waiting.resolve(undefined);
+            if (prompt === "steer") return { mode: "steered", sessionId };
+            return {
+              mode: "resumed",
+              sessionId,
+              interrupt: async () => done.resolve(),
+              completion: done.promise.then(() => ({
+                agentId: command.agent_id,
+                success: true,
+                report: "Done",
+              })),
+            };
+          },
+        },
+      );
+    try {
+      expect(await send("resume")).toMatchObject({ delivery: "resumed" });
+      const signal = await waiting.promise;
+      expect(sent).toEqual([]);
+      const steer = send("steer");
+      if (action === "stop") {
+        const result = await handleSubagentStopCommand(
+          {
+            type: "subagent_stop",
+            runtime: command.runtime,
+            request_id: randomUUID(),
+            agent_id: command.agent_id,
+          },
+          parent,
+        );
+        expect(result.stopped).toBe(true);
+        expect(signal?.aborted).toBe(true);
+        expect(await steer).toMatchObject({ success: false });
+        expect(sent).toEqual([]);
+      } else {
+        cloned.resolve();
+        expect(await steer).toMatchObject({ delivery: "steered" });
+        expect(sent).toEqual(["resume", "steer"]);
+        expect(roots[0]).toContain(skills);
+      }
+    } finally {
+      cloned.resolve();
+      done.resolve();
+      await Promise.all(
+        [...backgroundTasks.values()].map((task) => task.completion),
+      );
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
