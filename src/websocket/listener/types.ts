@@ -40,8 +40,11 @@ import type {
 import type { GroupedMap } from "@/utils/grouped-map";
 import type { inputRequestId } from "./timing";
 import type { ListenerTransport } from "./transport";
-
-import type { TurnLease, TurnLifecycle } from "./turn-lifecycle";
+import type {
+  TurnInterruptionCause,
+  TurnLease,
+  TurnLifecycle,
+} from "./turn-lifecycle";
 
 export interface CronTurnStart {
   message: IncomingMessage;
@@ -314,6 +317,7 @@ export type ConversationRuntime = {
   approvalMessageIdByToolCallId: Map<string, string>;
   pendingInterruptedResults: Array<ApprovalResult> | null;
   pendingInterruptedContext: {
+    cause?: TurnInterruptionCause;
     agentId: string | null;
     conversationId: string;
     continuationEpoch: number;

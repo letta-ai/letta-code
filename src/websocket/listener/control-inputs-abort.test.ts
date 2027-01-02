@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Stream } from "@letta-ai/letta-client/core/streaming";
 import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
+import { INTERRUPT_RECOVERY_ALERT } from "@/agent/prompt-assets";
 import { __testSetBackend } from "@/backend";
 import {
   createAssistantMessageStream,
@@ -10,9 +11,11 @@ import { LocalBackend } from "@/backend/local/local-backend";
 import { TestDirectory } from "@/test-utils/test-fs";
 import { handleAbortMessageInput } from "./control-inputs";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
+import { populateInterruptQueue } from "./interrupts";
 import { createRuntime } from "./lifecycle";
 import { setActiveRuntime } from "./runtime";
 import type { ListenerTransport } from "./transport";
+import { consumeTurnRecoveryInput } from "./turn-setup";
 import { finishListenerTurn } from "./turn-terminal";
 import type { StartListenerOptions } from "./types";
 
@@ -162,6 +165,17 @@ async function exerciseCancellation(withAgentOwner: boolean): Promise<void> {
       stop_reason: "cancelled",
     });
 
+    const resume = () =>
+      consumeTurnRecoveryInput(runtime, agent?.id ?? null, conversation.id)
+        .messagesToSend;
+    expect(resume()).toEqual([
+      expect.objectContaining({
+        role: "user",
+        content: INTERRUPT_RECOVERY_ALERT,
+      }),
+    ]);
+    expect(resume()).toEqual([]);
+
     const followUp = await backend.createConversationMessageStream(
       conversation.id,
       {
@@ -301,4 +315,33 @@ test("abort parks a stale ready queue when no turn or approval is pending", asyn
   } finally {
     setActiveRuntime(null);
   }
+});
+
+test("transport loss preserves tool results without a user interruption reminder", () => {
+  const listener = createRuntime();
+  const runtime = getOrCreateScopedRuntime(listener, "agent", "conv");
+  const lease = runtime.turnLifecycle.begin({
+    origin: "message",
+    workingDirectory: process.cwd(),
+  });
+  const result = {
+    type: "tool" as const,
+    tool_call_id: "call",
+    status: "success" as const,
+    tool_return: "done",
+  };
+  runtime.turnLifecycle.markTransportInterruption(lease);
+  populateInterruptQueue(runtime, {
+    agentId: "agent",
+    conversationId: "conv",
+    lastExecutionResults: [result],
+    lastExecutingToolCallIds: [],
+    lastNeedsUserInputToolCallIds: [],
+  });
+  runtime.turnLifecycle.finish(lease, "cancelled");
+  expect(
+    consumeTurnRecoveryInput(runtime, "agent", "conv").messagesToSend,
+  ).toEqual([
+    expect.objectContaining({ type: "approval", approvals: [result] }),
+  ]);
 });

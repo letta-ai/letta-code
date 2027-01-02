@@ -41,6 +41,7 @@ async function waitFor(
 }
 
 describe("listener auth lifecycle", () => {
+  const originalManaged = process.env.LETTA_MANAGED_CLOUD_RUNTIME;
   const originalHome = process.env.HOME;
   const originalDisableCron = process.env.LETTA_DISABLE_CRON_SCHEDULER;
   const originalDisableMods = process.env.LETTA_DISABLE_MODS;
@@ -104,6 +105,7 @@ describe("listener auth lifecycle", () => {
     connectionChannels = [];
     authorizations = [];
     messagesByConnection = new WeakMap();
+    delete process.env.LETTA_MANAGED_CLOUD_RUNTIME;
     server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     await new Promise<void>((resolve) => server.once("listening", resolve));
     const address = server.address() as AddressInfo;
@@ -149,6 +151,9 @@ describe("listener auth lifecycle", () => {
     await settingsManager.reset();
     await removeTestDir(testHome);
 
+    if (originalManaged === undefined)
+      delete process.env.LETTA_MANAGED_CLOUD_RUNTIME;
+    else process.env.LETTA_MANAGED_CLOUD_RUNTIME = originalManaged;
     process.env.HOME = originalHome;
     if (originalDisableCron === undefined) {
       delete process.env.LETTA_DISABLE_CRON_SCHEDULER;
@@ -247,6 +252,65 @@ describe("listener auth lifecycle", () => {
     return messagesByConnection.get(socket) ?? [];
   }
 
+  for (const channel of ["control", "stream"]) {
+    test.each([4001, 401])(
+      `managed ${channel} stops on %i without reconnecting`,
+      async (code) => {
+        process.env.LETTA_MANAGED_CLOUD_RUNTIME = "1";
+        process.env.LETTA_API_KEY = "sandbox-key";
+        const outcome = Promise.withResolvers<string>();
+        await startClient({
+          supportsSplitStatusChannels: true,
+          onRetrying: () => outcome.resolve("retry"),
+          onNeedsReregister: () => outcome.resolve("register"),
+          onDisconnected: () => outcome.resolve("disconnected"),
+          onError: outcome.reject,
+        });
+        if (code === 401) {
+          const listener = getActiveRuntime();
+          const peer =
+            channel === "control" ? listener?.socket : listener?.streamSocket;
+          if (!peer) throw new Error("missing handshake socket");
+          peer.emit("unexpected-response", null, { statusCode: code });
+        } else {
+          await waitFor(
+            isClientInitialized,
+            "split listener did not initialize",
+          );
+          connections[lastConnectionIndexForChannel(channel)]?.close(
+            4001,
+            "Authentication expired",
+          );
+        }
+        expect(await outcome.promise).toBe("disconnected");
+        expect(getActiveRuntime()).toBeNull();
+      },
+    );
+  }
+
+  test("managed 1006 reconnects and picks up a rotated key after 4001", async () => {
+    process.env.LETTA_MANAGED_CLOUD_RUNTIME = "1";
+    process.env.LETTA_API_KEY = "first-key";
+    await startClient();
+    await waitFor(isClientInitialized, "listener did not initialize");
+    connections[0]?.terminate();
+    await waitFor(
+      () => connections.length === 2 && isClientInitialized(),
+      "1006 did not reconnect",
+    );
+    process.env.LETTA_API_KEY = "second-key";
+    connections[1]?.close(4001, "Authentication expired");
+    await waitFor(
+      () => connections.length === 3 && isClientInitialized(),
+      "rotated credentials did not reconnect",
+    );
+    expect(authorizations).toEqual([
+      "Bearer first-key",
+      "Bearer first-key",
+      "Bearer second-key",
+    ]);
+  });
+
   test("refreshes missing credentials on a real socket reconnect", async () => {
     await startClient();
     await waitFor(
@@ -268,7 +332,7 @@ describe("listener auth lifecycle", () => {
       expires_in: 3600,
     });
 
-    connections[0]?.close(1000, "reconnect");
+    connections[0]?.close(4001, "Authentication expired");
     await waitFor(
       () => connections.length === 2 && isClientInitialized(),
       "listener did not reconnect with refreshed credentials",

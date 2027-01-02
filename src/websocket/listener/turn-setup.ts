@@ -88,6 +88,33 @@ export type ListenerTurnSetupResult =
       overrideModel?: string;
     };
 
+export function consumeTurnRecoveryInput(
+  runtime: ConversationRuntime,
+  agentId: string | null,
+  conversationId: string,
+) {
+  const messagesToSend: Array<MessageCreate | ApprovalCreate> = [];
+  const cause = hasInterruptedCacheForScope(runtime.listener, {
+    agent_id: agentId,
+    conversation_id: conversationId,
+  })
+    ? runtime.pendingInterruptedContext?.cause
+    : undefined;
+  const consumed = consumeInterruptQueue(runtime, agentId, conversationId);
+  if (consumed) messagesToSend.push(consumed.approvalMessage);
+  if (cause === "explicit_user") {
+    messagesToSend.push({
+      role: "user",
+      content: INTERRUPT_RECOVERY_ALERT,
+      otid: crypto.randomUUID(),
+    });
+  }
+  return {
+    messagesToSend,
+    queuedInterruptedToolCallIds: consumed?.interruptedToolCallIds ?? [],
+  };
+}
+
 export async function prepareListenerTurn(params: {
   msg: IncomingMessage;
   runtime: ConversationRuntime;
@@ -174,24 +201,8 @@ export async function prepareListenerTurn(params: {
     msg.suppressActingUserFallback,
   );
 
-  const messagesToSend: Array<MessageCreate | ApprovalCreate> = [];
-  let queuedInterruptedToolCallIds: string[] = [];
-  const wasInterrupted = hasInterruptedCacheForScope(runtime.listener, {
-    agent_id: agentId,
-    conversation_id: conversationId,
-  });
-  const consumed = consumeInterruptQueue(runtime, agentId, conversationId);
-  if (consumed) {
-    messagesToSend.push(consumed.approvalMessage);
-    queuedInterruptedToolCallIds = consumed.interruptedToolCallIds;
-  }
-  if (wasInterrupted) {
-    messagesToSend.push({
-      role: "user",
-      content: INTERRUPT_RECOVERY_ALERT,
-      otid: crypto.randomUUID(),
-    });
-  }
+  const { messagesToSend, queuedInterruptedToolCallIds } =
+    consumeTurnRecoveryInput(runtime, agentId, conversationId);
   messagesToSend.push(...ensureTurnInputMessageOtids(msg.messages));
 
   let inboundUserTranscriptLines =
