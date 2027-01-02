@@ -33,6 +33,10 @@ import {
   createStartupBackend,
   openHeadlessConversation,
 } from "@/headless-startup-backend";
+import {
+  appendHeadlessTranscript,
+  seedTranscriptUserLine,
+} from "@/headless-transcript";
 import { enqueueMessageLine, parseUserLine } from "@/queue/queued-message-line";
 import { getTerminalTelemetrySurface, telemetry } from "@/telemetry";
 import {
@@ -112,6 +116,7 @@ import {
   type ConversationCreateBody,
   getBackend,
 } from "./backend";
+import { stripSystemReminders } from "./cli/app/system-reminders";
 import type { ParsedCliArgs } from "./cli/args";
 import {
   normalizeConversationShorthandFlags,
@@ -137,7 +142,6 @@ import {
   AUTO_REFLECTION_DESCRIPTION,
   launchReflectionSubagent,
 } from "./cli/helpers/reflection-launcher";
-import { appendTranscriptDeltaJsonl } from "./cli/helpers/reflection-transcript";
 import {
   type DrainStreamHook,
   drainStreamWithResume,
@@ -1866,11 +1870,22 @@ export async function handleHeadlessCommand(
   }
 
   const responseState = createHeadlessResponseState();
+  const recordDelegatedTurn =
+    launchProfile === "default" &&
+    isSubagent &&
+    isResumingAgent &&
+    !isStatelessSession &&
+    agent.id !== process.env.LETTA_PARENT_AGENT_ID &&
+    settingsManager.isMemfsEnabled(agent.id);
+  const userOtid = randomUUID();
+  if (recordDelegatedTurn) {
+    seedTranscriptUserLine(buffers, userOtid, stripSystemReminders(prompt));
+  }
   let currentInput: Array<MessageCreate | ApprovalCreate> = [
     {
       role: "user",
       content: await agentFileContent(contentParts, files),
-      otid: randomUUID(),
+      otid: userOtid,
     },
   ];
   const recoveredApprovalResults: ApprovalResult[] =
@@ -2783,6 +2798,9 @@ export async function handleHeadlessCommand(
   sessionStats.updateUsageFromBuffers(buffers);
 
   const lines = toLines(buffers);
+  if (recordDelegatedTurn) {
+    await appendHeadlessTranscript(agent.id, conversationId, lines);
+  }
   const reversed = [...lines].reverse();
 
   const lastAssistant = reversed.find(
@@ -3759,18 +3777,11 @@ async function runBidirectionalMode(
         const buffers = createBuffers(agent.id);
         const startTime = performance.now();
         const userOtid = randomUUID();
-        const userTranscriptText = extractTelemetryInputText(userContent);
-        if (userTranscriptText.length > 0) {
-          const userLineId = `user-${userOtid}`;
-          buffers.byId.set(userLineId, {
-            kind: "user",
-            id: userLineId,
-            text: userTranscriptText,
-            otid: userOtid,
-          });
-          buffers.userLineIdByOtid.set(userOtid, userLineId);
-          buffers.order.push(userLineId);
-        }
+        seedTranscriptUserLine(
+          buffers,
+          userOtid,
+          extractTelemetryInputText(userContent),
+        );
         let numTurns = 0;
         let lastStopReason: StopReasonType | null = null;
         let sawStreamError = false;
@@ -4193,18 +4204,7 @@ async function runBidirectionalMode(
             : "success";
 
         if (subtype === "success" && lastStopReason === "end_turn") {
-          try {
-            await appendTranscriptDeltaJsonl(agent.id, conversationId, lines);
-          } catch (transcriptError) {
-            debugWarn(
-              "memory",
-              `Failed to append transcript delta: ${
-                transcriptError instanceof Error
-                  ? transcriptError.message
-                  : String(transcriptError)
-              }`,
-            );
-          }
+          await appendHeadlessTranscript(agent.id, conversationId, lines);
           try {
             await maybeLaunchPostTurnReflection({
               agentId: agent.id,

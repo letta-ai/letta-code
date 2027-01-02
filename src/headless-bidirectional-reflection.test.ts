@@ -5,6 +5,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  parseHeadlessStreamJsonEvents,
+  runHeadlessCli,
+} from "@/test-utils/headless-cli-runner";
 import { createIsolatedCliTestEnv } from "@/test-utils/test-process-env";
 
 type JsonObject = Record<string, unknown>;
@@ -55,6 +59,68 @@ afterAll(async () => {
     tempRoots.map((root) => rm(root, { recursive: true, force: true })),
   );
 });
+
+test("records a delegated turn for on-demand reflection only on the existing agent", async () => {
+  const root = await mkdtemp(join(tmpdir(), "letta-delegated-reflection-"));
+  tempRoots.push(root);
+  const transcripts = join(root, "transcripts");
+  mkdirSync(transcripts);
+  const env = createIsolatedCliTestEnv({
+    HOME: root,
+    LETTA_LOCAL_BACKEND_DIR: join(root, "local-backend"),
+    LETTA_LOCAL_BACKEND_EXECUTOR: "deterministic-reflection",
+    LETTA_TRANSCRIPT_ROOT: transcripts,
+    LETTA_FS_SANDBOX: "0",
+    USER_CWD: root,
+  });
+  async function run(args: string[], childEnv: NodeJS.ProcessEnv) {
+    const result = await runHeadlessCli({
+      cwd: root,
+      env: childEnv,
+      args: ["--backend", "local", "--output-format", "stream-json", ...args],
+    });
+    expect(result.code, result.stderr).toBe(0);
+    const turn = parseHeadlessStreamJsonEvents(result.stdout).find(
+      (event) => event.type === "result",
+    );
+    expect(turn?.subtype).toBe("success");
+    return {
+      agent: String(turn?.agent_id),
+      conversation: String(turn?.conversation_id),
+    };
+  }
+
+  const specialist = await run(["--new-agent", "-p", "setup"], env);
+  const delegated = {
+    ...env,
+    LETTA_CODE_AGENT_ROLE: "subagent",
+    LETTA_SUBAGENT_LAUNCH: "1",
+    LETTA_SUBAGENT_LAUNCH_PROFILE: "default",
+    LETTA_PARENT_AGENT_ID: "agent-parent",
+  };
+  await run(["--new-agent", "-p", "scratch"], delegated);
+  expect(readdirSync(transcripts)).toEqual([]);
+
+  const prompt = "<system-reminder>delegated</system-reminder>\n\nuse UTC";
+  const turn = await run(
+    ["--agent", specialist.agent, "--new", "-p", prompt],
+    delegated,
+  );
+  expect(turn.agent).toBe(specialist.agent);
+  expect(readdirSync(transcripts)).toEqual([specialist.agent]);
+  const dir = join(transcripts, specialist.agent, turn.conversation);
+  const entries = readTranscriptLines(dir).map((line) => JSON.parse(line));
+  expect(entries).toHaveLength(2);
+  expect(entries).toMatchObject([
+    { kind: "user", text: "use UTC" },
+    { kind: "assistant", text: "pong" },
+  ]);
+  expect(entries[1].source_message_id).toBeTruthy();
+  const state = readReflectionState(dir);
+  expect(state?.total_completed_steps).toBe(1);
+  expect(state?.steps_since_last_successful_reflection).toBe(1);
+  expect(state?.last_reflection_started_at).toBeUndefined();
+}, 60_000);
 
 describe("headless bidirectional auto-reflection", () => {
   test("records completed turns and launches step-count reflection from transcript state", async () => {
