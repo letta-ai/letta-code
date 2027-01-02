@@ -41,6 +41,7 @@ export async function launchSameComputerListenerSubagent(
     launchProfile?: string;
     sandbox?: SubagentSandboxProfile;
     ephemeral: boolean;
+    preparedDetached?: boolean;
     fork: boolean;
     existingAgentId?: string;
     existingConversationId?: string;
@@ -121,14 +122,21 @@ export async function launchSameComputerListenerSubagent(
           backend,
           existingConversationId,
         );
-        if (target.detached) return null;
-        const { agent } = await prepareResumedAgentModel({
-          agent: target.agent,
-          createsConversation: false,
-          localModelCatalog: backend.capabilities.localModelCatalog,
-        });
-        clearHeadlessClientToolRules(agent);
-        agentId = agent.id;
+        if (target.detached) {
+          if (!options.preparedDetached) return null;
+          agentId = null;
+          parentAgentId = target.parentAgentId ?? options.parentAgentId;
+        } else {
+          if (options.preparedDetached)
+            throw new Error("Expected a detached worker conversation");
+          const { agent } = await prepareResumedAgentModel({
+            agent: target.agent,
+            createsConversation: false,
+            localModelCatalog: backend.capabilities.localModelCatalog,
+          });
+          clearHeadlessClientToolRules(agent);
+          agentId = agent.id;
+        }
         conversationId = existingConversationId;
       } else if (existingAgentId) {
         const { agent, conversationModel } = await prepareResumedAgentModel({
@@ -179,7 +187,7 @@ export async function launchSameComputerListenerSubagent(
       }
 
       options.signal?.throwIfAborted();
-      if (!options.ephemeral) {
+      if (!options.ephemeral && !options.preparedDetached) {
         await applySubagentReasoningEffort(
           backend,
           agentId,

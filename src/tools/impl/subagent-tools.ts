@@ -33,7 +33,7 @@ function invalidArgument(
   );
 }
 
-function toLaunchArgs(
+export function toLaunchArgs(
   args: SubagentToolArgs,
   field: "task" | "missing_context" = "task",
 ): { args: LaunchArgs } | { error: string } {

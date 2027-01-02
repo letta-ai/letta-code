@@ -16,6 +16,7 @@ import type {
   LoopState,
   WsProtocolCommand,
 } from "@/types/protocol_v2";
+import { resolveListenerLaunchTarget } from "./headless-environment-response";
 import {
   cancelListenerInput,
   launchListenerConversation,
@@ -139,6 +140,81 @@ const backend = {
   retrieveRun: async (id: string) =>
     ({ id, status: "completed", stop_reason: "end_turn" }) as Run,
 };
+
+test.each(["", "named computer", "cloud"])(
+  "routes a detached conversation without adopting its parent identity (%j)",
+  async (selector) => {
+    const conversationScope = { ...scope, agent_id: null };
+    const environment = {
+      id: "connection-target",
+      connectionId: "conn-target",
+      connectionName: selector,
+      organizationId: "org-fixture",
+      deviceId: "device-fixture",
+      podId: null,
+      connectedAt: null,
+      lastHeartbeat: null,
+      lastSeenAt: 0,
+      firstSeenAt: 0,
+    };
+    const remote = { connectionId: "conn-target", environment };
+    const resolveComputer = mock(async () => remote);
+    const resolveCloudSandbox = mock(async () => remote);
+    const target = await resolveListenerLaunchTarget({
+      selector,
+      agentId: "agent-parent",
+      conversationId: scope.conversation_id,
+      inheritedConnectionId: "conn-target",
+      resolveComputer,
+      resolveCloudSandbox,
+    });
+    if ("error" in target) throw new Error(target.error);
+    if (selector === "cloud") {
+      expect(resolveCloudSandbox).toHaveBeenCalledWith("agent-parent", {
+        conversationId: scope.conversation_id,
+      });
+    } else if (selector) {
+      expect(resolveComputer).toHaveBeenCalledWith(selector);
+    }
+    const wire = transport(true, conversationScope);
+    const result = await launchListenerConversation(
+      {
+        connectionId: target.connectionId,
+        scope: conversationScope,
+        parentAgentId: "agent-parent",
+        content: "Continue the previous turn.",
+        backend,
+        settings,
+        mode: "standard",
+        noWait: true,
+      },
+      {
+        client: wire.client,
+        enqueue: async (input) => {
+          expect(wire.commands[0]).toMatchObject({
+            type: "runtime_start",
+            conversation_id: scope.conversation_id,
+          });
+          expect(wire.commands[0]).not.toHaveProperty("agent_id");
+          expect(input.agentId).toBe("agent-parent");
+          return {
+            ...receipt(input.clientMessageId),
+            agent_id: input.agentId ?? null,
+          };
+        },
+      },
+    );
+    expect(result).toMatchObject({
+      status: "queued",
+      receipt: {
+        agent_id: null,
+        parent_agent_id: "agent-parent",
+        conversation_id: scope.conversation_id,
+        connection_id: "conn-target",
+      },
+    });
+  },
+);
 
 test("an older listener cannot silently discard child restrictions", async () => {
   const wire = transport(false);
