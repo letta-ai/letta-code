@@ -9,6 +9,8 @@ import {
   conversationStateFile,
 } from "@/agent/client-skills-baseline-store";
 import * as memoryPostTurnSync from "@/agent/memory-post-turn-sync";
+import { getAllSubagentConfigs } from "@/agent/subagents";
+import { forkParentConversation } from "@/agent/subagents/fork-conversation";
 import { __testSetBackend } from "@/backend";
 import { LocalBackend } from "@/backend/local/local-backend";
 import { settingsManager } from "@/settings-manager";
@@ -32,6 +34,7 @@ let backend: LocalBackend;
 let agentId: string;
 let secretNames: string[];
 let contextIds: string[] | null;
+let cloneIds: boolean;
 let failSend: boolean;
 let vaultAvailable: boolean;
 let requests: string[];
@@ -51,6 +54,7 @@ beforeEach(async () => {
   __testSetBackend(backend);
   secretNames = ["FIRST_KEY"];
   contextIds = ["message-system", "message-first"];
+  cloneIds = false;
   failSend = false;
   requests = [];
   vaultAvailable = true;
@@ -85,7 +89,9 @@ beforeEach(async () => {
       async (...args) =>
         ({
           ...(await retrieve(...args)),
-          in_context_message_ids: contextIds,
+          in_context_message_ids: cloneIds
+            ? contextIds?.map((id) => `${args[0]}-${id}`)
+            : contextIds,
         }) as Awaited<ReturnType<typeof retrieve>>,
     ),
     spyOn(backend, "createConversationMessageStream").mockImplementation(
@@ -271,4 +277,56 @@ test("a v1 file without a session key refreshes only the device information", as
 
   expect(await connect(conversationId)()).toEqual(["session"]);
   expect(await connect(conversationId)()).toEqual([]);
+});
+
+async function fork(parentConversationId: string) {
+  const config = (await getAllSubagentConfigs(root)).fork;
+  if (!config) throw new Error("Missing fork config");
+  const child = await forkParentConversation(
+    { backend, parentAgentId: agentId, parentConversationId, config },
+    { resolveModelOverride: async () => null },
+  );
+  return child.id;
+}
+
+test("a fork inherits delivered sections and refreshes them after compaction", async () => {
+  const parent = await newConversation();
+  expect(await connect(parent)()).toEqual(ALL);
+
+  const child = await fork(parent);
+  contextIds = ["message-fork-system", "message-first"];
+  const turn = connect(child);
+  expect(await turn()).toEqual([]);
+  expect(requests.at(-1)).toContain(child);
+
+  contextIds = ["message-fork-system", "message-summary"];
+  expect(await turn()).toEqual(ALL);
+});
+
+test("a fork compares current metadata and environment with its own snapshot", async () => {
+  cloneIds = true;
+  const parent = await newConversation();
+  expect(await connect(parent)()).toEqual(ALL);
+  const child = await fork(parent);
+  secretNames.push("SECOND_KEY");
+  await backend.updateAgent(agentId, { name: "Renamed" });
+  const cwd = join(root, "state");
+  expect(await connect(child, cwd)()).toEqual(["agent", "secrets", "session"]);
+  expect(await connect(parent)()).toEqual(["agent", "secrets"]);
+});
+
+test("a fork with a different first context message sends all sections", async () => {
+  const parent = await newConversation();
+  expect(await connect(parent)()).toEqual(ALL);
+  const child = await fork(parent);
+  contextIds = ["message-fork-system", "message-summary"];
+  expect(await connect(child)()).toEqual(ALL);
+});
+
+test("a fork cannot inherit a rejected parent send", async () => {
+  const parent = await newConversation();
+  failSend = true;
+  await connect(parent)();
+  failSend = false;
+  expect(await connect(await fork(parent))()).toEqual(ALL);
 });
