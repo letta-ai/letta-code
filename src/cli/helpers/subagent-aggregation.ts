@@ -1,9 +1,8 @@
 import {
-  clearSubagentsByIds,
   getSubagentByToolCallId,
   getSubagents,
   getSubagentToolCount,
-  updateSubagent,
+  type SubagentState,
 } from "@/agent/subagent-state";
 import type { StaticSubagent } from "@/cli/components/SubagentGroupStatic.js";
 import type { Line } from "./accumulator.js";
@@ -100,47 +99,31 @@ export function collectFinishedTaskToolCalls(
 }
 
 export function createSubagentGroupItem(
-  taskToolCalls: TaskToolCallInfo[],
+  subagents: readonly SubagentState[],
 ): SubagentGroupItem {
   const agents: StaticSubagent[] = [];
-
-  for (const tc of taskToolCalls) {
-    const subagent = getSubagentByToolCallId(tc.toolCallId);
-    if (subagent) {
-      agents.push({
-        id: subagent.id,
-        type: subagent.type,
-        description: subagent.description,
-        status:
-          subagent.isBackground &&
-          (subagent.status === "pending" || subagent.status === "running")
-            ? "running"
-            : (subagent.status as "completed" | "error"),
-        toolCount: getSubagentToolCount(subagent),
-        totalTokens: subagent.totalTokens,
-        agentURL: subagent.agentURL,
-        error: subagent.error,
-        model: subagent.model,
-        isBackground: subagent.isBackground,
-      });
-    }
+  for (const subagent of subagents) {
+    agents.push({
+      id: subagent.id,
+      type: subagent.type,
+      description: subagent.description,
+      status:
+        subagent.isBackground &&
+        (subagent.status === "pending" || subagent.status === "running")
+          ? "running"
+          : (subagent.status as "completed" | "error"),
+      toolCount: getSubagentToolCount(subagent),
+      totalTokens: subagent.totalTokens,
+      agentURL: subagent.agentURL,
+      error: subagent.error,
+      model: subagent.model,
+      isBackground: subagent.isBackground,
+    });
   }
 
   return {
     kind: "subagent_group",
-    id: `subagent-group-${Date.now().toString(36)}`,
+    id: `subagent-group-${agents.map((agent) => agent.id).join(":")}`,
     agents,
   };
-}
-
-export function finalizeSubagentGroup(group: SubagentGroupItem): void {
-  const finishedIds: string[] = [];
-  for (const agent of group.agents) {
-    if (agent.isBackground && agent.status === "running") {
-      updateSubagent(agent.id, { silent: true });
-    } else {
-      finishedIds.push(agent.id);
-    }
-  }
-  clearSubagentsByIds(finishedIds);
 }

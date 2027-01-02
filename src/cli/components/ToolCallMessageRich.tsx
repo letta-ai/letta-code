@@ -5,6 +5,7 @@ import { parseAskUserQuestionReceipt } from "@/ask-user-question";
 import type { AdvancedDiffSuccess } from "@/cli/helpers/diff";
 import {
   formatArgsDisplay,
+  normalizePatchPath,
   parsePatchInput,
   parsePatchOperations,
 } from "@/cli/helpers/format-args-display.js";
@@ -13,6 +14,10 @@ import {
   formatMemoryReadSummary,
   summarizeMemoryRead,
 } from "@/cli/helpers/memory-read-summary";
+import {
+  projectTaskTodos,
+  type TaskTodo,
+} from "@/cli/helpers/task-tool-transcript";
 import {
   getDisplayToolName,
   isFileEditTool,
@@ -54,7 +59,6 @@ import {
   WriteRenderer,
 } from "./DiffRenderer.js";
 import { MarkdownDisplay } from "./MarkdownDisplay.js";
-import { MemoryDiffRenderer } from "./MemoryDiffRenderer.js";
 import { PlanRenderer } from "./PlanRenderer.js";
 import {
   parseSendAgentMessageDisplay,
@@ -92,6 +96,7 @@ type ToolCallLine = {
   unifiedExecCommandDisplay?: string;
   resultText?: string;
   resultOk?: boolean;
+  taskTodos?: TaskTodo[];
   phase: "streaming" | "ready" | "running" | "finished";
   streaming?: StreamingState;
 };
@@ -99,12 +104,16 @@ type ToolCallLine = {
 export const ToolCallMessage = memo(
   ({
     line,
+    remote = false,
+    groupedTask = false,
     precomputedDiffs,
     isStreaming,
     expandedToolCallId,
     lastShellToolCallId,
   }: {
     line: ToolCallLine;
+    remote?: boolean;
+    groupedTask?: boolean;
     precomputedDiffs?: Map<string, AdvancedDiffSuccess>;
     isStreaming?: boolean;
     expandedToolCallId?: string | null;
@@ -122,10 +131,11 @@ export const ToolCallMessage = memo(
 
       if (isTaskTool(rawName)) {
         const isFinished = line.phase === "finished";
-        const subagent = line.toolCallId
-          ? getSubagentByToolCallId(line.toolCallId)
-          : undefined;
-        if (subagent) {
+        const subagent =
+          !remote && line.toolCallId
+            ? getSubagentByToolCallId(line.toolCallId)
+            : undefined;
+        if (subagent || groupedTask) {
           return null;
         }
         if (!isFinished) {
@@ -380,20 +390,32 @@ export const ToolCallMessage = memo(
         }
 
         if (isTaskCrudTool(rawName) && line.resultOk !== false) {
-          try {
-            const tasks = listTasks();
-            if (tasks.length > 0) {
-              const safeTodos = tasks.map((t) => ({
-                content: t.subject,
-                status: (t.status === "deleted" ? "completed" : t.status) as
-                  | "pending"
-                  | "in_progress"
-                  | "completed",
-                id: t.taskId,
-              }));
-              return <TodoRenderer todos={safeTodos} />;
-            }
-          } catch {}
+          const transcriptTodos =
+            line.taskTodos ??
+            (remote ? projectTaskTodos([line]).get(line.id) : undefined);
+          if (transcriptTodos) {
+            return transcriptTodos.length > 0 ? (
+              <TodoRenderer todos={transcriptTodos} />
+            ) : (
+              <Text dimColor>{prefix}No tasks</Text>
+            );
+          }
+          if (!remote) {
+            try {
+              const tasks = listTasks();
+              if (tasks.length > 0) {
+                const safeTodos = tasks.map((t) => ({
+                  content: t.subject,
+                  status: (t.status === "deleted" ? "completed" : t.status) as
+                    | "pending"
+                    | "in_progress"
+                    | "completed",
+                  id: t.taskId,
+                }));
+                return <TodoRenderer todos={safeTodos} />;
+              }
+            } catch {}
+          }
         }
 
         if (
@@ -427,15 +449,6 @@ export const ToolCallMessage = memo(
               return <PlanRenderer plan={safePlan} explanation={explanation} />;
             }
           } catch {}
-        }
-
-        if (isMemoryTool(rawName) && line.resultOk !== false && line.argsText) {
-          const memoryDiff = (
-            <MemoryDiffRenderer argsText={line.argsText} toolName={rawName} />
-          );
-          if (memoryDiff) {
-            return memoryDiff;
-          }
         }
 
         if (isQuestionTool(rawName) && line.resultOk !== false) {
@@ -476,18 +489,26 @@ export const ToolCallMessage = memo(
           );
         }
 
-        if (
-          isFileEditTool(rawName) &&
-          line.resultOk !== false &&
-          line.argsText
-        ) {
-          const diff = line.toolCallId
-            ? precomputedDiffs?.get(line.toolCallId)
-            : undefined;
-
+        const toolDiff = line.toolCallId
+          ? precomputedDiffs?.get(line.toolCallId)
+          : undefined;
+        if (isFileEditTool(rawName) && line.resultOk !== false) {
           try {
-            const parsedArgs = JSON.parse(line.argsText);
-            const filePath = parsedArgs.file_path || "";
+            const parsedArgs = JSON.parse(argsText || "{}");
+            const filePath = parsedArgs.file_path || toolDiff?.fileName || "";
+
+            if (toolDiff) {
+              return (
+                <AdvancedDiffRenderer
+                  precomputed={toolDiff}
+                  kind="edit"
+                  filePath={filePath}
+                  oldString={parsedArgs.old_string || ""}
+                  newString={parsedArgs.new_string || ""}
+                  replaceAll={parsedArgs.replace_all}
+                />
+              );
+            }
 
             if (parsedArgs.edits && Array.isArray(parsedArgs.edits)) {
               const edits = parsedArgs.edits.map(
@@ -505,19 +526,6 @@ export const ToolCallMessage = memo(
               );
             }
 
-            if (diff) {
-              return (
-                <AdvancedDiffRenderer
-                  precomputed={diff}
-                  kind="edit"
-                  filePath={filePath}
-                  oldString={parsedArgs.old_string || ""}
-                  newString={parsedArgs.new_string || ""}
-                  replaceAll={parsedArgs.replace_all}
-                />
-              );
-            }
-
             if (parsedArgs.old_string !== undefined) {
               return (
                 <EditRenderer
@@ -531,31 +539,23 @@ export const ToolCallMessage = memo(
           } catch {}
         }
 
-        if (
-          isFileWriteTool(rawName) &&
-          line.resultOk !== false &&
-          line.argsText
-        ) {
-          const diff = line.toolCallId
-            ? precomputedDiffs?.get(line.toolCallId)
-            : undefined;
-
+        if (isFileWriteTool(rawName) && line.resultOk !== false) {
           try {
-            const parsedArgs = JSON.parse(line.argsText);
-            const filePath = parsedArgs.file_path || "";
+            const parsedArgs = JSON.parse(argsText || "{}");
+            const filePath = parsedArgs.file_path || toolDiff?.fileName || "";
             const content = parsedArgs.content || "";
 
-            if (filePath && content) {
-              if (diff) {
-                return (
-                  <AdvancedDiffRenderer
-                    precomputed={diff}
-                    kind="write"
-                    filePath={filePath}
-                    content={content}
-                  />
-                );
-              }
+            if (toolDiff) {
+              return (
+                <AdvancedDiffRenderer
+                  precomputed={toolDiff}
+                  kind="write"
+                  filePath={filePath}
+                  content={content}
+                />
+              );
+            }
+            if (filePath && typeof parsedArgs.content === "string") {
               return <WriteRenderer filePath={filePath} content={content} />;
             }
           } catch {}
@@ -571,7 +571,7 @@ export const ToolCallMessage = memo(
                 return (
                   <Box flexDirection="column">
                     {operations.map((op) => {
-                      const key = `${line.toolCallId}:${op.path}`;
+                      const key = `${line.toolCallId}:${normalizePatchPath(op.path)}`;
                       const diff = precomputedDiffs?.get(key);
 
                       if (op.kind === "add") {

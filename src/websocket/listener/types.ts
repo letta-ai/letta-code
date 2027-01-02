@@ -17,6 +17,7 @@ import type {
 import type { SharedReminderState } from "@/reminders/state";
 import type { RuntimeWorkspaceSandbox } from "@/runtime-context";
 import type { RuntimeExecutionSettings } from "@/runtime-execution-settings";
+import type { TelemetrySurface } from "@/telemetry";
 import type { TurnToolSelection } from "@/tools/tool-policy";
 import type { ToolsetName, ToolsetPreference } from "@/tools/toolset";
 import type { AppServerProtocolCommand } from "@/types/app-server-protocol";
@@ -38,6 +39,7 @@ import type {
   ServiceCommandResponse,
 } from "@/types/service-protocol";
 import type { GroupedMap } from "@/utils/grouped-map";
+import type { ListenerMemorySyncNotices } from "./memory-sync-notices";
 import type { inputRequestId } from "./timing";
 import type { ListenerTransport } from "./transport";
 
@@ -50,6 +52,7 @@ export interface CronTurnStart {
 }
 
 export interface StartListenerOptions {
+  keepRuntimeOnDisconnect?: boolean;
   bootTiming?: {
     registerStartedAt: number;
     registeredAt: number;
@@ -373,6 +376,7 @@ export type PendingTurnTerminal = {
 };
 
 export type ListenerRuntime = {
+  previousTelemetrySurface?: TelemetrySurface;
   waitForCronProjection?: (ids: readonly string[]) => Promise<void>;
   cronOccurrences?: {
     started: CronOccurrenceLog<CronTurnStart>["started"];
@@ -447,6 +451,7 @@ export type ListenerRuntime = {
     string,
     import("@/websocket/listener/worktree-watcher").WorktreeWatcherState
   >;
+  memorySyncNotices?: ListenerMemorySyncNotices;
   memfsSyncedAgents: Map<string, Promise<boolean>>;
   secretsHydrationByAgent: Map<string, Promise<void>>;
   secretsHydrationFreshnessByAgent: Map<string, number>;

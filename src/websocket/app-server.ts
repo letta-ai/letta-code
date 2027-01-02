@@ -5,7 +5,6 @@ import type { Duplex } from "node:stream";
 import WebSocket, { WebSocketServer } from "ws";
 import { loadPermissions } from "@/permissions/loader";
 import { settingsManager } from "@/settings-manager";
-import { getListenerTelemetrySurface, telemetry } from "@/telemetry";
 import { loadTools } from "@/tools/manager";
 import {
   type AppServerWebsocketAuthSettings,
@@ -24,6 +23,7 @@ import { createMissedPongWatchdog } from "@/websocket/listener/heartbeat";
 import {
   attachOpenListenerSocket,
   createRuntime,
+  initListenerTelemetry,
   stopRuntime,
 } from "@/websocket/listener/lifecycle";
 import { reloadListenerModAdapter } from "@/websocket/listener/mod-adapter";
@@ -59,7 +59,7 @@ export interface AppServerListeningInfo {
 }
 
 export interface AppServerHandle extends AppServerListeningInfo {
-  close: () => Promise<void>;
+  close: (options?: { waitForHttpDrain?: boolean }) => Promise<void>;
 }
 
 export interface ParsedAppServerListenUrl {
@@ -405,10 +405,7 @@ export async function startAppServer(
     }
     throw error;
   }
-  if (ownsRuntime) {
-    telemetry.setSurface(getListenerTelemetrySurface());
-    telemetry.init();
-  }
+  if (ownsRuntime) initListenerTelemetry(runtime);
 
   const address = getRequiredAddressInfo(server);
   const baseUrl = `ws://${listen.host}:${address.port}`;
@@ -420,7 +417,7 @@ export async function startAppServer(
 
   return {
     ...resolvedInfo,
-    close: async () => {
+    close: async ({ waitForHttpDrain = true } = {}) => {
       clearInterval(heartbeatInterval);
       if (options.openaiApi) {
         closeOpenAiBridgeRuntime();
@@ -432,8 +429,12 @@ export async function startAppServer(
         stopRuntime(runtime, true);
         setActiveRuntime(null);
       }
+      wss.close();
+      if (!waitForHttpDrain) {
+        server.close();
+        return;
+      }
       await new Promise<void>((resolve, reject) => {
-        wss.close();
         const timeout = setTimeout(resolve, 1000);
         server.close((serverError) => {
           clearTimeout(timeout);

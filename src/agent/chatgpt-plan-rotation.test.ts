@@ -11,7 +11,12 @@ import {
   selectChatGPTQuotaFailoverHandle,
 } from "@/agent/turn-recovery-policy";
 import { __testSetBackend, APIBackend } from "@/backend";
+import {
+  clearModelProviderCache,
+  listModelProviders,
+} from "@/backend/api/providers";
 import type { ChatGPTUsageSnapshot } from "@/providers/chatgpt-usage-service";
+import { settingsManager } from "@/settings-manager";
 
 const FULL_DETAIL =
   'ChatGPT rate limit exceeded: {"error":{"type":"usage_limit_reached","message":"You have hit your usage limit.","plan_type":"plus","resets_at":1700000000,"resets_in_seconds":3600}}';
@@ -33,6 +38,7 @@ describe("quota-aware plan rotation over HTTP", () => {
       ]);
       const checked: string[] = [];
       const updates: string[] = [];
+      let providerListRequests = 0;
       const controller = new AbortController();
       const server = Bun.serve({
         port: 0,
@@ -50,6 +56,13 @@ describe("quota-aware plan rotation over HTTP", () => {
                 }),
               ),
             );
+          }
+          if (path === "/v1/providers") {
+            providerListRequests++;
+            const name = updates.length ? "after-rotation" : "before-rotation";
+            return Response.json([
+              { id: name, name, provider_type: "chatgpt_oauth" },
+            ]);
           }
           if (path === "/v1/providers/chatgpt-usage") {
             const provider = url.searchParams.get("provider_name") ?? "";
@@ -94,7 +107,17 @@ describe("quota-aware plan rotation over HTTP", () => {
       });
       __testSetBackend(new APIBackend({ getClient: async () => client }));
       clearAvailableModelsCache();
+      clearModelProviderCache();
+      const originalBaseUrl = process.env.LETTA_BASE_URL;
+      const originalApiKey = process.env.LETTA_API_KEY;
+      const wasReady = settingsManager.isReady;
+      process.env.LETTA_BASE_URL = server.url.origin;
+      process.env.LETTA_API_KEY = "test-key";
       try {
+        await settingsManager.initialize();
+        expect((await listModelProviders()).map(({ name }) => name)).toEqual([
+          "before-rotation",
+        ]);
         const result = await rotateChatGPTPlanOnQuotaLimit({
           agentId: "agent-rotation",
           conversationId: "conv-first",
@@ -118,7 +141,18 @@ describe("quota-aware plan rotation over HTTP", () => {
           expect(conversations.get("conv-first")).toBe(PRIMARY_HANDLE);
         }
         expect(conversations.get("conv-second")).toBe(PRIMARY_HANDLE);
+        const rotated = result !== null;
+        expect((await listModelProviders()).map(({ name }) => name)).toEqual([
+          rotated ? "after-rotation" : "before-rotation",
+        ]);
+        expect(providerListRequests).toBe(rotated ? 2 : 1);
       } finally {
+        if (originalBaseUrl === undefined) delete process.env.LETTA_BASE_URL;
+        else process.env.LETTA_BASE_URL = originalBaseUrl;
+        if (originalApiKey === undefined) delete process.env.LETTA_API_KEY;
+        else process.env.LETTA_API_KEY = originalApiKey;
+        clearModelProviderCache();
+        if (!wasReady) await settingsManager.reset();
         server.stop(true);
         clearAvailableModelsCache();
         __testSetBackend(null);

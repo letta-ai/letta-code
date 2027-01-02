@@ -1,4 +1,5 @@
 import { clearMcpOriginatorTokens } from "@/agent/mcp-originator-tokens";
+import { telemetry } from "@/telemetry";
 import { retireFiniteMonitors } from "@/tools/impl/monitor";
 import { rejectPendingApprovalResolvers } from "./approval";
 import { disposeBrowserDeviceMcpOAuthOperationsForRuntime } from "./commands/browser-device-mcp-oauth";
@@ -20,6 +21,10 @@ export function stopRuntime(
   suppressCallbacks: boolean,
 ): void {
   runtime.intentionallyClosed = true;
+  if (runtime.previousTelemetrySurface !== undefined) {
+    telemetry.setSurface(runtime.previousTelemetrySurface);
+    delete runtime.previousTelemetrySurface;
+  }
   clearMcpOriginatorTokens();
   disposeBrowserDeviceMcpOAuthOperationsForRuntime(runtime);
   notifyStreamObserversRuntimeStopped(runtime);

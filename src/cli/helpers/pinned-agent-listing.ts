@@ -95,7 +95,7 @@ export async function listPinnedAgentsForCurrentUser(
   }> = [];
   if (modes.has("local")) {
     favoriteAgents.push(
-      ...listLocalAgentsFromDisk()
+      ...(await listLocalAgentsFromDisk())
         .filter((agent) =>
           getAgentTags(agent).includes(LOCAL_DESKTOP_FAVORITE_TAG),
         )

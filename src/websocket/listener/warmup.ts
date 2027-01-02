@@ -7,7 +7,10 @@ import { getRipgrepPath } from "@/tools/impl/ripgrep-manager";
 import { debugWarn } from "@/utils/debug";
 import { ensureMemfsSyncedForAgent } from "./memfs-sync";
 import { ensureListenerAgentModAdapter } from "./mod-adapter";
-import { emitDeviceStatusUpdateIfChanged } from "./protocol-outbound";
+import {
+  emitDeviceStatusUpdateIfChanged,
+  emitMemorySyncWarning,
+} from "./protocol-outbound";
 import { ensureSecretsHydratedForAgent } from "./secrets-sync";
 import type { ListenerTurnTiming } from "./timing";
 import { isListenerTransportOpen } from "./transport";
@@ -87,7 +90,12 @@ export async function ensureListenerWarmStateForTurn(
 
   try {
     const syncStartedAt = performance.now();
-    const sync = warmupDeps.ensureMemfsSyncedForAgent(listener, agentId);
+    const sync = warmupDeps.ensureMemfsSyncedForAgent(
+      listener,
+      agentId,
+      (message) =>
+        emitMemorySyncWarning(listener, agentId, scope.conversationId, message),
+    );
     if (timing) {
       const recordSync = () => {
         timing.memfsSyncMs = Math.round(performance.now() - syncStartedAt);

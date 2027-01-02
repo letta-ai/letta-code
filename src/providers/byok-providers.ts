@@ -6,6 +6,7 @@ import {
   deleteProvider as deleteProviderRequest,
   getProviderById as getProviderByIdRequest,
   getProviderByName as getProviderByNameRequest,
+  listModelProviders as listApiModelProviders,
   listProviders as listApiProviders,
   type ProviderResponse,
   removeProviderByName as removeProviderByNameRequest,
@@ -637,6 +638,14 @@ export async function listProviders(
     return listLocalProviders();
   }
   return listApiProviders();
+}
+
+export async function listModelProviders(
+  forceRefresh?: boolean,
+): Promise<ProviderResponse[]> {
+  return useLocalProviderStore()
+    ? listLocalProviders()
+    : listApiModelProviders(forceRefresh);
 }
 
 export async function getConnectedProviders(

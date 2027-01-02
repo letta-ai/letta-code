@@ -65,7 +65,7 @@ function createTestRuntime(transport: MockTransport) {
 }
 
 function stream(
-  chunks: LettaStreamingResponse[],
+  chunks: Iterable<LettaStreamingResponse>,
   error?: Error,
 ): Stream<LettaStreamingResponse> {
   return {
@@ -289,6 +289,46 @@ describe("listener stream resume policy", () => {
     } finally {
       runtime.turnLifecycle.finish(turnLease, "cancelled");
     }
+  });
+
+  test("a superseded turn cannot publish a late stream chunk", async () => {
+    const transport = new MockTransport();
+    const runtime = createTestRuntime(transport);
+    const options = {
+      origin: "message" as const,
+      workingDirectory: process.cwd(),
+    };
+    const turnLease = runtime.turnLifecycle.begin(options);
+    const msgRunIds: string[] = [];
+    function* lateChunks() {
+      runtime.turnLifecycle.requestCancellation({ cause: "transport" });
+      runtime.turnLifecycle.finish(turnLease, "cancelled");
+      const replacement = runtime.turnLifecycle.begin(options);
+      runtime.turnLifecycle.setRunId(replacement, "new-run");
+      yield ping("old-run", 1);
+      yield stop("old-run", 2, "end_turn");
+    }
+    await drainTurnStreamWithEmission(
+      stream(lateChunks()),
+      createBuffers("agent-1"),
+      transport,
+      runtime,
+      {
+        agentId: "agent-1",
+        conversationId: "conversation-1",
+        turnLease,
+        msgRunIds,
+        runId: undefined,
+        turnCorrelation: {
+          resolveClientMessageIds: () => [],
+          appendDequeuedBatch: () => {},
+          observeRun: () => {},
+        },
+      },
+    );
+    expect(transport.sent).toEqual([]);
+    expect(msgRunIds).toEqual([]);
+    expect(runtime.activeRunId).toBe("new-run");
   });
 
   test("turn drain retries the run stream after the first resume fails", async () => {

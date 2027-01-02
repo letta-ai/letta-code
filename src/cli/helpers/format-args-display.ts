@@ -52,6 +52,10 @@ export type PatchOperation =
     }
   | { kind: "delete"; path: string };
 
+export function normalizePatchPath(path: string): string {
+  return path.replaceAll("\\", "/");
+}
+
 export function parsePatchOperations(input: string): PatchOperation[] {
   if (!input) return [];
 

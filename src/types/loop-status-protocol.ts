@@ -6,6 +6,7 @@ export interface StatusMessage extends UmiLifecycleMessageBase {
   message_type: "status";
   message: string;
   level: "info" | "success" | "warning";
+  kind?: "memory_sync_warning";
 }
 
 export interface RetryMessage extends UmiLifecycleMessageBase {

@@ -3,12 +3,14 @@ import { settingsManager } from "@/settings-manager";
 import { isMemoryUnavailable } from "@/utils/memory-access";
 import { releaseChannelRuntimeToolsForTurn } from "./channel-runtime-tools";
 import { TO_SUBSCRIBERS } from "./connection";
+import { listenerMemorySyncNotices } from "./memory-sync-notices";
 import {
   persistPermissionModeMapForRuntime,
   pruneConversationPermissionModeStateIfDefault,
 } from "./permission-mode";
 import {
   emitDeviceStatusIfOpen,
+  emitMemorySyncWarning,
   emitProtocolV2Message,
 } from "./protocol-outbound";
 import { isListenerTransportOpen } from "./transport";
@@ -54,6 +56,9 @@ export async function runListenerTurnCleanup(params: {
       isEnabled: (id) =>
         !isMemoryUnavailable(id) && settingsManager.isMemfsEnabled(id),
       debugLabel: "Post-turn listener memory sync",
+      noticeTracker: listenerMemorySyncNotices(runtime.listener).postTurn,
+      emitWarning: (message) =>
+        emitMemorySyncWarning(runtime, agentId, conversationId, message),
       onMemoryPushed: () => {
         const transport = runtime.listener.transport ?? runtime.listener.socket;
         if (!transport || !isListenerTransportOpen(transport)) return;

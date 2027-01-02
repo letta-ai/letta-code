@@ -47,6 +47,8 @@ export async function drainTurnStreamWithEmission(
   const { agentId, conversationId, turnLease, turnCorrelation, msgRunIds } =
     params;
   const turnAbortSignal = turnLease.signal;
+  const ownsTurn = () =>
+    !turnAbortSignal.aborted && runtime.turnLifecycle.isCurrent(turnLease);
   let runIdSent = false;
   let runId = params.runId;
 
@@ -59,10 +61,7 @@ export async function drainTurnStreamWithEmission(
     async ({ chunk, shouldOutput, errorInfo }) => {
       const nextSlice = listenerWorkBudget.enter();
       if (nextSlice) await nextSlice;
-      if (
-        turnAbortSignal.aborted ||
-        !runtime.turnLifecycle.isCurrent(turnLease)
-      ) {
+      if (!ownsTurn()) {
         return { shouldOutput: false, shouldAccumulate: false };
       }
       const maybeRunId = (chunk as { run_id?: unknown }).run_id;
