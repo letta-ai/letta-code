@@ -6,6 +6,10 @@ import {
   trackChildSend,
   trackPersistedChildSend,
 } from "@/agent/subagents/child-send-tracking";
+import {
+  lookupDetachedConversationParentAddress,
+  resolveEffectiveAgentId,
+} from "@/agent/subagents/ephemeral-subagent";
 import { type Backend, getBackend } from "@/backend";
 import {
   buildAgentMessageRecoveryCommands,
@@ -178,8 +182,22 @@ export async function send_agent_message(
     if (!args.message?.trim()) throw new Error("Message must not be empty.");
     const files = await validateAgentFiles(args.file_paths);
     const context = getRuntimeContext();
-    const senderAgentId = validateAddress(
+    const env = getRuntimeExecutionEnv(process.env, context?.executionSettings);
+    const effectiveAgentId = resolveEffectiveAgentId(
       context?.agentId ?? undefined,
+      env,
+    );
+    const detachedParent =
+      context?.detachedParentAddress ??
+      ((!effectiveAgentId || effectiveAgentId.startsWith("conv-")) &&
+      context?.conversationId
+        ? await lookupDetachedConversationParentAddress(
+            context.conversationId,
+            deps.backend ?? getBackend(),
+          )
+        : undefined);
+    const senderAgentId = validateAddress(
+      detachedParent?.agentId ?? effectiveAgentId,
       "agent",
     );
     const senderConversationId = validateAddress(
@@ -402,7 +420,14 @@ export async function send_agent_message(
     const parent =
       args.agent_id || args.conversation_id
         ? undefined
-        : resolveParentAddress(context?.executionSettings);
+        : detachedParent?.conversationId
+          ? detachedParent
+          : resolveParentAddress(context?.executionSettings);
+    if (!args.agent_id && !args.conversation_id && detachedParent && !parent) {
+      throw new Error(
+        "Cannot recover the parent conversation for this ephemeral subagent. Supply conversation_id explicitly; the parent agent ID alone does not identify the launching conversation.",
+      );
+    }
     const agentId = parent?.agentId ?? args.agent_id;
     const conversationId = parent?.conversationId ?? args.conversation_id;
     const externalOnly = isExternalAgentHarnessOnly();
